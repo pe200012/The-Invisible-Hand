@@ -67,6 +67,12 @@ class LootDispatchManager private constructor() {
             useSourceFleetCargo: Boolean,
             selectionSpec: LootDispatchCargoSelectionSpec
         ): MarketChoice? = get().findBestMarketChoiceForDispatchInternal(dispatchId, useSourceFleetCargo, selectionSpec)
+        internal fun findMarketChoiceForDispatchTarget(
+            dispatchId: String,
+            marketId: String,
+            useSourceFleetCargo: Boolean,
+            selectionSpec: LootDispatchCargoSelectionSpec
+        ): MarketChoice? = get().findMarketChoiceForDispatchTargetInternal(dispatchId, marketId, useSourceFleetCargo, selectionSpec)
         internal fun dismissDispatch(dispatchId: String, returnTransferredCargo: Boolean, reason: String) =
             get().dismissDispatchInternal(dispatchId, returnTransferredCargo, reason)
         internal fun findMarketById(marketId: String?): MarketAPI? = get().findMarketByIdInternal(marketId)
@@ -98,6 +104,7 @@ class LootDispatchManager private constructor() {
         val marketId: String,
         val marketName: String,
         val estimatedRevenue: Float,
+        val estimatedProfit: Float,
         val estimatedDays: Float,
         val score: Float
     )
@@ -360,6 +367,26 @@ class LootDispatchManager private constructor() {
             useSourceFleetCargo = useSourceFleetCargo,
             selectionSpec = selectionSpec
         ).firstOrNull()
+    }
+
+    private fun findMarketChoiceForDispatchTargetInternal(
+        dispatchId: String,
+        marketId: String,
+        useSourceFleetCargo: Boolean,
+        selectionSpec: LootDispatchCargoSelectionSpec
+    ): MarketChoice? {
+        val record = records()[dispatchId] ?: return null
+        val evaluationFleet = if (useSourceFleetCargo) {
+            findFleetByIdInternal(record.sourceFleetId)
+        } else {
+            findFleetByIdInternal(record.dispatchFleetId)
+        } ?: return null
+
+        val selections = collectSellableSelections(evaluationFleet.cargo, selectionSpec)
+        if (selections.isEmpty()) return null
+
+        return evaluateMarketChoices(evaluationFleet, selections)
+            .firstOrNull { it.marketId == marketId }
     }
 
     private fun buildCommodityPickerCargoInternal(
@@ -730,8 +757,9 @@ class LootDispatchManager private constructor() {
             val distLY = Misc.getDistanceLY(sourceFleet, entity)
             val travelCost = (supplyCostPerDay * days * supplyBasePrice) + (fuelCostPerLY * distLY * fuelBasePrice)
             val estimatedSell = estimateSellRevenue(market, selections)
-            val score = estimatedSell - travelCost
-            choices += MarketChoice(market.id, market.name, estimatedSell, days, score)
+            val estimatedProfit = estimatedSell - travelCost
+            val score = estimatedProfit
+            choices += MarketChoice(market.id, market.name, estimatedSell, estimatedProfit, days, score)
         }
         return choices
     }

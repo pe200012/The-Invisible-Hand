@@ -139,4 +139,69 @@ class LootDispatchMenuStateTest {
             state.planBestRoute()
         )
     }
+
+    @Test
+    fun `target profit feedback is hidden without both target and non-empty explicit selection`() {
+        val selection = LootDispatchCargoSelectionSpec(
+            mapOf(LootDispatchCargoKey.Commodity("ore") to 50f)
+        )
+        val state = LootDispatchMenuState()
+
+        assertEquals(
+            LootDispatchTargetProfitFeedbackPlan.Hidden,
+            state.planTargetProfitFeedback()
+        )
+
+        state.setTargetMarket("jangala", "Jangala")
+
+        assertEquals(
+            LootDispatchTargetProfitFeedbackPlan.Hidden,
+            state.planTargetProfitFeedback()
+        )
+
+        state.setSelectedCargo(LootDispatchCargoSelectionSpec(emptyMap()))
+
+        assertEquals(
+            LootDispatchTargetProfitFeedbackPlan.Hidden,
+            state.planTargetProfitFeedback()
+        )
+
+        val secondState = LootDispatchMenuState()
+        secondState.setSelectedCargo(selection)
+
+        assertEquals(
+            LootDispatchTargetProfitFeedbackPlan.Hidden,
+            secondState.planTargetProfitFeedback()
+        )
+    }
+
+    @Test
+    fun `target profit feedback uses explicit selection and respects transfer state`() {
+        val selection = LootDispatchCargoSelectionSpec(
+            mapOf(LootDispatchCargoKey.Commodity("ore") to 50f)
+        )
+        val state = LootDispatchMenuState()
+        state.setTargetMarket("jangala", "Jangala")
+        state.setSelectedCargo(selection)
+
+        assertEquals(
+            LootDispatchTargetProfitFeedbackPlan.Ready(
+                targetMarketId = "jangala",
+                selectionSpec = selection,
+                useSourceFleetCargo = true
+            ),
+            state.planTargetProfitFeedback()
+        )
+
+        state.markCargoTransferred()
+
+        assertEquals(
+            LootDispatchTargetProfitFeedbackPlan.Ready(
+                targetMarketId = "jangala",
+                selectionSpec = selection,
+                useSourceFleetCargo = false
+            ),
+            state.planTargetProfitFeedback()
+        )
+    }
 }

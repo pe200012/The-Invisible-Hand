@@ -18,6 +18,15 @@ internal sealed interface LootDispatchBestRoutePlan {
     ) : LootDispatchBestRoutePlan
 }
 
+internal sealed interface LootDispatchTargetProfitFeedbackPlan {
+    data object Hidden : LootDispatchTargetProfitFeedbackPlan
+    data class Ready(
+        val targetMarketId: String,
+        val selectionSpec: LootDispatchCargoSelectionSpec,
+        val useSourceFleetCargo: Boolean
+    ) : LootDispatchTargetProfitFeedbackPlan
+}
+
 internal data class LootDispatchDismissPlan(
     val shouldMoveFleetAway: Boolean,
     val shouldReturnTransferredCargo: Boolean
@@ -69,6 +78,19 @@ internal class LootDispatchMenuState {
             return LootDispatchBestRoutePlan.EmptyCargoSelection
         }
         return LootDispatchBestRoutePlan.Ready(
+            selectionSpec = selection,
+            useSourceFleetCargo = !hasTransferredCargo
+        )
+    }
+
+    fun planTargetProfitFeedback(): LootDispatchTargetProfitFeedbackPlan {
+        val marketId = targetMarketId ?: return LootDispatchTargetProfitFeedbackPlan.Hidden
+        val selection = selectedCargo ?: return LootDispatchTargetProfitFeedbackPlan.Hidden
+        if (selection.isEmpty()) {
+            return LootDispatchTargetProfitFeedbackPlan.Hidden
+        }
+        return LootDispatchTargetProfitFeedbackPlan.Ready(
+            targetMarketId = marketId,
             selectionSpec = selection,
             useSourceFleetCargo = !hasTransferredCargo
         )

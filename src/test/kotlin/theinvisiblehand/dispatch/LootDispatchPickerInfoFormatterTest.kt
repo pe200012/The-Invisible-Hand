@@ -11,6 +11,7 @@ class LootDispatchPickerInfoFormatterTest {
             marketId = "jangala",
             marketName = "Jangala",
             estimatedRevenue = 12345f,
+            estimatedProfit = 10000f,
             estimatedDays = 4.5f,
             score = 10000f
         )

@@ -51,6 +51,37 @@ class LootDispatchTransferDialogPlugin(
         optionPanel.addOption(LootDispatchDialogMenuOptions.labels()[4], DialogOption.DISMISS)
     }
 
+    private fun showEstimatedProfit(choice: LootDispatchManager.MarketChoice) {
+        val estimatedProfitText = LootDispatchTargetSelectionFormatter.estimatedProfitText(choice) ?: return
+        val profitColor = if (choice.estimatedProfit >= 0f) {
+            Misc.getPositiveHighlightColor()
+        } else {
+            Misc.getNegativeHighlightColor()
+        }
+        textPanel.addPara(
+            "Estimated profit: %s",
+            profitColor,
+            estimatedProfitText
+        )
+    }
+
+    private fun showSelectedTargetEstimatedProfit(choiceOverride: LootDispatchManager.MarketChoice? = null) {
+        when (val plan = menuState.planTargetProfitFeedback()) {
+            LootDispatchTargetProfitFeedbackPlan.Hidden -> return
+            is LootDispatchTargetProfitFeedbackPlan.Ready -> {
+                val choice = choiceOverride?.takeIf { it.marketId == plan.targetMarketId }
+                    ?: LootDispatchManager.findMarketChoiceForDispatchTarget(
+                        dispatchId = dispatchId,
+                        marketId = plan.targetMarketId,
+                        useSourceFleetCargo = plan.useSourceFleetCargo,
+                        selectionSpec = plan.selectionSpec
+                    )
+                    ?: return
+                showEstimatedProfit(choice)
+            }
+        }
+    }
+
     private fun beginDestinationSelection() {
         val choices = LootDispatchManager.listMarketChoicesForDispatch(
             dispatchId,
@@ -110,12 +141,18 @@ class LootDispatchTransferDialogPlugin(
                         return
                     }
 
+                    val choice = choiceByEntityId[entity.id]
                     menuState.setTargetMarket(marketId, market.name)
+                    val feedback = LootDispatchTargetSelectionFormatter.forManualSelection(
+                        marketName = market.name,
+                        choice = choice
+                    )
                     textPanel.addPara(
-                        "Target market set to ${market.name}.",
+                        feedback.selectionLine,
                         Misc.getHighlightColor(),
                         market.name
                     )
+                    showSelectedTargetEstimatedProfit(choice)
                     showMenuOptions()
                 }
 
@@ -190,11 +227,16 @@ class LootDispatchTransferDialogPlugin(
                 }
 
                 menuState.setTargetMarket(choice.marketId, choice.marketName)
+                val feedback = LootDispatchTargetSelectionFormatter.forBestRouteSelection(
+                    marketName = choice.marketName,
+                    choice = choice
+                )
                 textPanel.addPara(
-                    "Best route selected: ${choice.marketName}.",
+                    feedback.selectionLine,
                     Misc.getHighlightColor(),
                     choice.marketName
                 )
+                showSelectedTargetEstimatedProfit(choice)
                 showMenuOptions()
             }
         }
@@ -247,6 +289,7 @@ class LootDispatchTransferDialogPlugin(
                             selectedUnits.toString(),
                             selectedStacks.toString()
                         )
+                        showSelectedTargetEstimatedProfit()
                     }
                     showMenuOptions()
                 }
