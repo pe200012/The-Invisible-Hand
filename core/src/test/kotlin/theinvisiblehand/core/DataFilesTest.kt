@@ -3,6 +3,8 @@ package theinvisiblehand.core
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.Test
 import theinvisiblehand.core.autotrade.IdleReason
 import theinvisiblehand.core.settings.SettingDefs
@@ -28,6 +30,15 @@ class DataFilesTest {
     private val chinese by lazy { strings("localization/zh_CN/data/strings/strings.json") }
 
     @Test
+    fun `LunaLib finds the mod's author and icon`() {
+        val modInfo = loadJson("mod_info.json")
+        assertTrue(modInfo.optString("author").isNotBlank(), "mod_info.json has no author")
+        val iconPath = loadJson("data/config/LunaSettingsConfig.json")
+            .getJSONObject(modInfo.getString("id")).getString("iconPath")
+        assertTrue(File(root, iconPath).isFile, "LunaLib icon $iconPath does not exist")
+    }
+
+    @Test
     fun `shipped config file holds exactly the defaults`() {
         val json = loadJson("data/config/tih_config.json")
         val source = SettingsSource { path ->
@@ -41,21 +52,22 @@ class DataFilesTest {
         }
         val fromFile = SettingsSnapshot.resolve(source)
         val mismatches = SettingDefs.ALL.filter { fromFile[it] != it.default }.map { "${it.path}=${fromFile[it]}" }
-        assertEquals(emptyList<String>(), mismatches)
+        assertEquals(emptyList<String>(), mismatches, "data/config/tih_config.json must hold the SettingDefs defaults (path=value in the file)")
 
         val missing = SettingDefs.ALL.filter { source.raw(it.path) == null }.map { it.path }
-        assertEquals(emptyList<String>(), missing, "settings absent from tih_config.json")
+        assertEquals(emptyList<String>(), missing, "settings missing from data/config/tih_config.json; add them with their SettingDefs default")
     }
 
     @Test
     fun `translations cover the same keys with the same placeholders`() {
-        assertEquals(english.keys.sorted(), chinese.keys.sorted())
+        assertEquals(emptyList<String>(), (english.keys - chinese.keys).sorted(), "keys missing from localization/zh_CN/data/strings/strings.json")
+        assertEquals(emptyList<String>(), (chinese.keys - english.keys).sorted(), "keys only in the Chinese table")
         val placeholder = Regex("%(\\d+)\\$[sd]")
         val mismatched = english.keys.filter { key ->
             placeholder.findAll(english.getValue(key)).map { it.value }.toSet() !=
                 placeholder.findAll(chinese.getValue(key)).map { it.value }.toSet()
         }
-        assertEquals(emptyList<String>(), mismatched)
+        assertEquals(emptyList<String>(), mismatched, "English and Chinese texts must use the same %N\$s placeholders")
     }
 
     @Test
@@ -69,14 +81,38 @@ class DataFilesTest {
         used += SettingTab.entries.filter { it != SettingTab.HIDDEN }.map { "settings.tab.${it.id}" }
         used += SettingDefs.ALL.filter { it.tab != SettingTab.HIDDEN }.flatMap { listOf("settings.${it.path}.name", "settings.${it.path}.desc") }
 
-        assertEquals(emptyList<String>(), used.filter { it !in english })
+        assertEquals(
+            emptyList<String>(), used.filter { it !in english },
+            "text keys the code uses (directly, or through SettingDefs, SettingTab and IdleReason) but data/strings/strings.json lacks; add them to both string tables",
+        )
     }
 
     @Test
     fun `strings avoid stray percent signs`() {
         // The game formats text again before display; a bare % would break it.
         val stray = Regex("%(?!\\d+\\$[sd])")
-        assertEquals(emptyList<String>(), (english + chinese.mapKeys { "zh:" + it.key }).filter { stray.containsMatchIn(it.value) }.keys.toList())
+        assertEquals(
+            emptyList<String>(), (english + chinese.mapKeys { "zh:" + it.key }).filter { stray.containsMatchIn(it.value) }.keys.toList(),
+            "texts with a bare %; write the word instead (percent, 百分之) or use a %N\$s placeholder",
+        )
+    }
+
+    @Test
+    fun `README_CONFIG txt describes every setting`() {
+        val file = File(root, "data/config/README_CONFIG.txt")
+        val expected = CONFIG_README_HEADER + SettingDefs.ALL.filter { it.tab != SettingTab.HIDDEN }.joinToString("\n\n", postfix = "\n") {
+            "${it.path}  (default: ${formatDefault(it.default)})\n  ${english["settings.${it.path}.name"]}: ${english["settings.${it.path}.desc"]}"
+        }
+        if (file.readText() == expected) return
+        // Locally the build keeps the file current; CI fails so a stale file never ships.
+        if (System.getenv("CI") == "true") fail<Unit>("data/config/README_CONFIG.txt is out of date; run ./gradlew :core:test and commit it")
+        file.writeText(expected)
+    }
+
+    private fun formatDefault(value: Any): String = when (value) {
+        is Double -> if (value % 1.0 == 0.0) value.toLong().toString() else value.toString()
+        is List<*> -> value.joinToString(", ", "[", "]") { "\"$it\"" }
+        else -> value.toString()
     }
 
     @Test
@@ -86,8 +122,8 @@ class DataFilesTest {
             val zh = csvRows(File(root, "localization/zh_CN/$path"))
             assertEquals(en.first(), zh.first(), "$path header")
             val id = en.first().indexOf("id")
-            assertEquals(en.map { it[id] }, zh.map { it[id] }, path)
-            assertEquals(en.map { it.size }, zh.map { it.size }, path)
+            assertEquals(en.map { it[id] }, zh.map { it[id] }, "localization/zh_CN/$path must have the same rows, in the same order, as $path")
+            assertEquals(en.map { it.size }, zh.map { it.size }, "localization/zh_CN/$path must have the same columns as $path")
         }
     }
 
@@ -112,5 +148,17 @@ class DataFilesTest {
         }
         if (field.isNotEmpty() || row.isNotEmpty()) { row.add(field.toString()); rows.add(row) }
         return rows.filter { r -> r.any { it.isNotBlank() } }
+    }
+
+    private companion object {
+        val CONFIG_README_HEADER = """
+            |THE INVISIBLE HAND - CONFIGURATION
+            |
+            |Settings live in data/config/tih_config.json. If LunaLib is installed, the same settings
+            |appear in its in-game menu, and values saved there take precedence over the file.
+            |Changes in LunaLib apply immediately; changes to the file apply after restarting the game.
+            |
+            |
+        """.trimMargin()
     }
 }

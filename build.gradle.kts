@@ -68,6 +68,7 @@ dependencies {
     compileOnly(gameJars)
 
     testImplementation(gameJars)
+    testImplementation(testFixtures(project(":core")))
     testImplementation(platform("org.junit:junit-bom:5.11.4"))
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
@@ -130,7 +131,10 @@ val verifyModMetadata by tasks.registering {
             if (changelogTop != modVersion) add("${changelog.name} starts with v$changelogTop")
         }
         if (problems.isNotEmpty()) {
-            throw GradleException("mod.version is $major.$minor.$patch but " + problems.joinToString("; "))
+            throw GradleException(
+                "mod.version in gradle.properties is $major.$minor.$patch but " + problems.joinToString("; ") +
+                    ". Set them to the same version; the top CHANGELOG.md heading is \"## v$modVersion\".",
+            )
         }
     }
 }

@@ -39,7 +39,7 @@ interface CoordinatorView {
 
 /**
  * The trading state of one fleet, and the state machine that advances it.
- * Persisted; see the rules at the top of AgentState.kt.
+ * Persisted; PersistenceContractTest guards its fields.
  */
 class AutoTradeAgent(
     val fleetId: String,

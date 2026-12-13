@@ -19,12 +19,6 @@ idle.relocationEnabled  (default: true)
 idle.relocateAfterDays  (default: 10)
   Days Before Relocating: How many days a fleet idles without a route before it relocates.
 
-idle.relocationRadiusLy  (default: 10)
-  Relocation Radius (light-years): Markets within this distance of each other count as one trading region when choosing where to relocate.
-
-idle.noticeCooldownDays  (default: 5)
-  Idle Notification Interval (days): Minimum days between two idle messages for the same fleet.
-
 notifications.buy  (default: false)
   Purchase Notifications: Show a message when a fleet buys cargo.
 
@@ -48,6 +42,9 @@ notifications.firstPurchase  (default: true)
 
 notifications.summaryDays  (default: 7)
   Report Interval (days): Every this many days, show one report on all trade fleets: trades, profit, best fleet and idle fleets. 0 turns reports off.
+
+idle.noticeCooldownDays  (default: 5)
+  Idle Notification Interval (days): Minimum days between two idle messages for the same fleet.
 
 dispatch.maxActive  (default: 2)
   Maximum Dispatch Fleets: How many loot dispatch fleets can be out at once.
@@ -81,6 +78,9 @@ tradeOnlyImbalances  (default: false)
 
 priceTradeMinMargin  (default: 0.1)
   Price Trade Safety Margin: A trade that goes beyond a market's excess or shortage must earn at least this share of its purchase cost after travel costs, because prices can shift before the cargo arrives. 0.1 means 10 percent.
+
+idle.relocationRadiusLy  (default: 10)
+  Relocation Radius (light-years): Markets within this distance of each other count as one trading region when choosing where to relocate.
 
 multiHopLookaheadDepth  (default: 2)
   Lookahead Depth: Number of trade legs planned ahead (1 to 3). Higher is smarter and slower.

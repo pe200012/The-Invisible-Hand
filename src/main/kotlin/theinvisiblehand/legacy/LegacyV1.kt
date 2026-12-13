@@ -9,8 +9,6 @@
  * would then fail. Shells whose v1 fields could hold game objects (markets in TradeRoute) therefore
  * keep all of those fields. TIHTradeCoordinator held only strings and numbers, so its shell has no
  * fields and its whole subtree (Reservation, PlanningBudgetQueue) is skipped.
- *
- * Do not rename, move or remove anything in this file.
  */
 package theinvisiblehand
 

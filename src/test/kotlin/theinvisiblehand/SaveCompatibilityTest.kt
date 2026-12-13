@@ -10,6 +10,11 @@ import theinvisiblehand.core.autotrade.AgentPhase
 import theinvisiblehand.core.autotrade.AutoTradeAgent
 import theinvisiblehand.core.dispatch.DispatchRecord
 import theinvisiblehand.core.dispatch.DispatchStage
+import theinvisiblehand.abilities.LootDispatchAbilityPlugin
+import theinvisiblehand.autotrade.AutoTradeIntel
+import theinvisiblehand.autotrade.AutoTradeManager
+import theinvisiblehand.dispatch.LootDispatchManager
+import theinvisiblehand.testing.PersistenceContract
 import theinvisiblehand.AutoTradeIntel as LegacyIntel
 
 /**
@@ -137,17 +142,26 @@ class SaveCompatibilityTest {
     }
 
     @Test
-    fun `classes stored in saves keep their names and fields`() {
-        val frozen = mapOf(
-            "theinvisiblehand.AutoTradeTask" to listOf("tradeActionText"),
-            "theinvisiblehand.abilities.LootDispatchAbilityPlugin" to emptyList(),
-            "theinvisiblehand.autotrade.AutoTradeManager" to listOf("agents", "intels", "lastSummaryAt"),
-            "theinvisiblehand.autotrade.AutoTradeIntel" to listOf("fleetId", "fleetName", "stopReasonKey"),
-            "theinvisiblehand.dispatch.LootDispatchManager" to listOf("records"),
+    fun `game-layer classes stored in saves match persisted-classes txt`() {
+        val root = java.io.File(System.getProperty("tih.repoRoot") ?: error("tih.repoRoot not set"))
+        val legacy = setOf(TradeFleetScript::class.java, LegacyIntel::class.java, TradeRoute::class.java, TradePlan::class.java)
+        val contract = PersistenceContract(
+            roots = listOf(
+                AutoTradeManager::class.java, LootDispatchManager::class.java, AutoTradeIntel::class.java,
+                AutoTradeTask::class.java, LootDispatchAbilityPlugin::class.java,
+                TIHTradeCoordinator::class.java, TradeRecord::class.java,
+            ) + legacy,
+            owns = { !it.name.startsWith("theinvisiblehand.core.") },
+            snapshot = java.io.File(root, "src/test/resources/persisted-classes.txt"),
+            mayHoldGameObjects = { it in legacy },
         )
-        for ((name, fields) in frozen) {
-            val type = Class.forName(name)
-            for (field in fields) assertNotNull(type.getDeclaredField(field), "$name.$field")
+        val problems = contract.problems().toMutableList()
+        val coreSnapshot = java.io.File(root, "core/src/test/resources/persisted-classes.txt").readText()
+        for (c in contract.foreignClasses) {
+            if (!coreSnapshot.contains(c.name + ":") && !coreSnapshot.contains(c.name + " =")) {
+                problems += "${c.name} is stored by the game layer; add it to the roots of the core PersistenceContractTest."
+            }
         }
+        assertTrue(problems.isEmpty()) { problems.joinToString("\n\n") + "\n\nWhole snapshot as it reads now:\n" + contract.render() }
     }
 }

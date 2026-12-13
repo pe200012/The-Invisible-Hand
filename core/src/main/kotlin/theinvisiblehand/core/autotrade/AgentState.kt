@@ -3,13 +3,7 @@ package theinvisiblehand.core.autotrade
 import theinvisiblehand.core.trade.TradeLeg
 import java.io.Serializable
 
-/*
- * Classes in this file are written into save files by XStream.
- *  - Never rename or move them; a missing class makes old saves fail to load.
- *  - Removing a field is safe (the game ignores unknown elements). Adding one is safe only if
- *    readResolve() gives it a value, because XStream bypasses constructors and initializers.
- *  - Store IDs and numbers only, never game objects.
- */
+// Classes in this file are written into saves; PersistenceContractTest guards them.
 
 enum class AgentPhase {
     /** Travelling to the market the player chose before trading starts. */

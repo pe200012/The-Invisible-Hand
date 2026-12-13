@@ -33,7 +33,7 @@ enum class DispatchStage {
 }
 
 /**
- * One loot dispatch. Persisted; the rules at the top of AgentState.kt apply.
+ * One loot dispatch. Persisted; PersistenceContractTest guards its fields.
  */
 class DispatchRecord(
     val id: String,
