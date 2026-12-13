@@ -1,0 +1,162 @@
+package theinvisiblehand.core.settings
+
+import theinvisiblehand.core.settings.SettingDefs as D
+
+/** Route search and scoring parameters. */
+data class SearchSettings(
+    val minProfitPerDay: Float,
+    val creditsUsageFraction: Float,
+    val maxSourcesPerCommodity: Int,
+    val maxDestsPerCommodity: Int,
+    val quantityQuadratic: Int,
+    val quantityLinear: Int,
+    val excessBonusMax: Float,
+    val deficitBonusMax: Float,
+    val disruptionBonus: Float,
+    val uncertaintyPenaltyPerDay: Float,
+    val commodityBlacklist: Set<String>,
+    val marketBlacklist: Set<String>,
+    val tradeFuel: Boolean,
+)
+
+data class PlanningSettings(
+    val lookaheadDepth: Int,
+    val beamWidth: Int,
+    val candidatesPerHop: Int,
+    val futureDiscountPerHop: Float,
+)
+
+data class CoordinationSettings(
+    val enabled: Boolean,
+    val replanCooldownDays: Float,
+    val planningSlotSpacingDays: Float,
+)
+
+data class IdleSettings(
+    val relocationEnabled: Boolean,
+    val relocateAfterDays: Float,
+    val relocationRadiusLy: Float,
+    val noticeCooldownDays: Float,
+)
+
+data class NotificationSettings(
+    val buy: Boolean,
+    /** Announce each fleet's first purchase after auto-trade starts, even when [buy] is off. */
+    val firstPurchase: Boolean,
+    /** Days between summary reports; 0 turns them off. */
+    val summaryDays: Float,
+    val sell: Boolean,
+    val offload: Boolean,
+    val idle: Boolean,
+    val relocation: Boolean,
+    val dispatch: Boolean,
+)
+
+data class ResupplySettings(
+    val minProfitBuffer: Float,
+    val suppliesThreshold: Float,
+    val suppliesTarget: Float,
+    val fuelThreshold: Float,
+    val fuelTarget: Float,
+)
+
+data class DispatchSettings(
+    val maxActive: Int,
+    val protectedCommodities: Set<String>,
+)
+
+data class BehaviorSettings(
+    val cacheRefreshDays: Float,
+    val travelCacheMaxEntries: Int,
+    val historyMaxSize: Int,
+    val historyDisplayCount: Int,
+    val tradeModDurationDays: Float,
+    val arrivalDistance: Float,
+    val taskTimeLimitDays: Float,
+)
+
+/** Typed, cross-validated view of a [SettingsSnapshot]. */
+data class TIHSettings(
+    val search: SearchSettings,
+    val planning: PlanningSettings,
+    val coordination: CoordinationSettings,
+    val idle: IdleSettings,
+    val notifications: NotificationSettings,
+    val resupply: ResupplySettings,
+    val dispatch: DispatchSettings,
+    val behavior: BehaviorSettings,
+) {
+    companion object {
+        val DEFAULTS: TIHSettings = from(SettingsSnapshot.DEFAULTS)
+
+        fun from(s: SettingsSnapshot): TIHSettings {
+            val suppliesThreshold = s[D.RESUPPLY_SUPPLIES_THRESHOLD].toFloat()
+            val fuelThreshold = s[D.RESUPPLY_FUEL_THRESHOLD].toFloat()
+            val historyMax = s[D.HISTORY_MAX_SIZE]
+            return TIHSettings(
+                search = SearchSettings(
+                    minProfitPerDay = s[D.MIN_PROFIT_PER_DAY].toFloat(),
+                    creditsUsageFraction = (s[D.MAX_CREDITS_USAGE_PERCENT] / 100.0).toFloat(),
+                    maxSourcesPerCommodity = s[D.ROUTE_MAX_SOURCES],
+                    maxDestsPerCommodity = s[D.ROUTE_MAX_DESTS],
+                    quantityQuadratic = s[D.QUANTITY_QUADRATIC],
+                    quantityLinear = s[D.QUANTITY_LINEAR],
+                    excessBonusMax = s[D.EXCESS_BONUS_MAX].toFloat(),
+                    deficitBonusMax = s[D.DEFICIT_BONUS_MAX].toFloat(),
+                    disruptionBonus = s[D.DISRUPTION_BONUS].toFloat(),
+                    uncertaintyPenaltyPerDay = s[D.UNCERTAINTY_PENALTY_PER_DAY].toFloat(),
+                    commodityBlacklist = s[D.COMMODITY_BLACKLIST].toSet(),
+                    marketBlacklist = s[D.MARKET_BLACKLIST].toSet(),
+                    tradeFuel = s[D.TRADE_FUEL],
+                ),
+                planning = PlanningSettings(
+                    lookaheadDepth = s[D.LOOKAHEAD_DEPTH],
+                    beamWidth = s[D.BEAM_WIDTH],
+                    candidatesPerHop = s[D.CANDIDATES_PER_HOP],
+                    futureDiscountPerHop = s[D.FUTURE_DISCOUNT_PER_HOP].toFloat(),
+                ),
+                coordination = CoordinationSettings(
+                    enabled = s[D.COORDINATION_ENABLED],
+                    replanCooldownDays = s[D.REPLAN_COOLDOWN_DAYS].toFloat(),
+                    planningSlotSpacingDays = s[D.PLANNING_SLOT_SPACING_DAYS].toFloat(),
+                ),
+                idle = IdleSettings(
+                    relocationEnabled = s[D.RELOCATION_ENABLED],
+                    relocateAfterDays = s[D.RELOCATE_AFTER_DAYS].toFloat(),
+                    relocationRadiusLy = s[D.RELOCATION_RADIUS_LY].toFloat(),
+                    noticeCooldownDays = s[D.IDLE_NOTICE_COOLDOWN_DAYS].toFloat(),
+                ),
+                notifications = NotificationSettings(
+                    buy = s[D.NOTIFY_BUY],
+                    firstPurchase = s[D.NOTIFY_FIRST_PURCHASE],
+                    summaryDays = s[D.SUMMARY_DAYS].toFloat(),
+                    sell = s[D.NOTIFY_SELL],
+                    offload = s[D.NOTIFY_OFFLOAD],
+                    idle = s[D.NOTIFY_IDLE],
+                    relocation = s[D.NOTIFY_RELOCATION],
+                    dispatch = s[D.NOTIFY_DISPATCH],
+                ),
+                resupply = ResupplySettings(
+                    minProfitBuffer = s[D.RESUPPLY_MIN_PROFIT_BUFFER].toFloat(),
+                    suppliesThreshold = suppliesThreshold,
+                    suppliesTarget = maxOf(s[D.RESUPPLY_SUPPLIES_TARGET].toFloat(), suppliesThreshold),
+                    fuelThreshold = fuelThreshold,
+                    fuelTarget = maxOf(s[D.RESUPPLY_FUEL_TARGET].toFloat(), fuelThreshold),
+                ),
+                dispatch = DispatchSettings(
+                    maxActive = s[D.DISPATCH_MAX_ACTIVE],
+                    protectedCommodities = s[D.DISPATCH_PROTECTED_COMMODITIES].toSet(),
+                ),
+                behavior = BehaviorSettings(
+                    cacheRefreshDays = s[D.CACHE_REFRESH_DAYS].toFloat(),
+                    travelCacheMaxEntries = s[D.TRAVEL_CACHE_MAX_ENTRIES],
+                    historyMaxSize = historyMax,
+                    historyDisplayCount = minOf(s[D.HISTORY_DISPLAY_COUNT], historyMax),
+                    tradeModDurationDays = s[D.TRADE_MOD_DURATION].toFloat(),
+                    arrivalDistance = s[D.ARRIVAL_DISTANCE].toFloat(),
+                    taskTimeLimitDays = s[D.TASK_TIME_LIMIT].toFloat(),
+                ),
+            )
+        }
+    }
+}

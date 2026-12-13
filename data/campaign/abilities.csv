@@ -1,2 +1,2 @@
 name,id,type,tags,activationDays,activationCooldown,durationDays,deactivationDays,deactivationCooldown,unlockedAtStart,defaultForAIFleet,musicSuppression,uiOn,uiOff,uiLoop,worldOn,worldOff,worldLoop,icon,plugin,ai,desc,sortOrder
-Loot Dispatch,tih_loot_dispatch,DURATION,,0.1,0,0,0,0,TRUE,FALSE,,ui_remote_survey_on,,,,,,graphics/icons/trade.png,theinvisiblehand.abilities.LootDispatchAbilityPlugin,,Dispatches a temporary fleet to sell loot and return to your fleet,920
+Loot Dispatch,tih_loot_dispatch,DURATION,,0.1,0,0,0,0,TRUE,FALSE,,ui_remote_survey_on,,,,,,graphics/icons/loot-dispatch.png,theinvisiblehand.abilities.LootDispatchAbilityPlugin,,Calls a freighter group that sells the loot you choose at a market and brings back what it cannot sell.,920

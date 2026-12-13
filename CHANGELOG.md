@@ -1,5 +1,30 @@
 # Changelog
 
+## v2.0.0
+Rewrite of the whole mod. Saves from v0.1.0 to v1.0.2 load as they are; fleets that were auto-trading keep trading, and their trade history carries over.
+
+### Added
+- **Loot Dispatch** ability: call a freighter group, choose the loot to sell and a market (or let it pick the most profitable one). It sells there, sends you the credits and brings back anything it could not sell. AI cores and special items are never taken; the protected list is configurable.
+- **Auto-trade, starting from a market...**: the task group flies to a market you pick, then starts trading. Useful for groups far from the core worlds.
+- **Idle relocation**: a fleet that finds no route for 10 days moves to the busiest nearby group of markets and tries again.
+- **Notification toggles** for purchases, sales, offloading, idling, relocation and loot dispatch. Purchase notifications are off by default, except each fleet's first purchase after auto-trade starts, which confirms the fleet is working.
+- **Weekly report**: one message covering all trade fleets, with trades, profit, the best fleet and any idle fleets. The interval is configurable; 0 turns it off.
+- **Fuel trading** within the fleet's free fuel tank space.
+- Commodity and market blacklists in the settings.
+- Chinese translation, available as a separate download.
+- More fleet details in the intel entry: location, cargo and fuel capacity, burn level.
+
+### Fixed
+- The minimum profit per day setting had no effect; routes always used 100 credits per day.
+- The intel entry disappeared unless it was marked important.
+- Stopping auto-trade left the task group waiting 99999 days at an unknown destination; it now orbits the nearest market.
+- Offloading sold the fleet's crew and marines.
+- Fleets could wait forever for the shared trade budget; planning now only picks routes that fit the budget left by other fleets.
+
+### Changed
+- LunaLib settings are grouped into General, Notifications, Loot Dispatch and Advanced tabs. Values saved in v1 are kept.
+- `multiFleetReservationExpiryDays` and the unused `impactPenalty` settings are removed.
+
 ## v1.0.2
 ### Fixed
 - Fixed crash when stopping auto-trade on saves upgraded to v1.0.1

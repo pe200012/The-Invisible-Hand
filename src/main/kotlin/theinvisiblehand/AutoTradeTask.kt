@@ -4,22 +4,12 @@ import exerelin.campaign.intel.specialforces.SpecialForcesRouteAI.SpecialForcesT
 import exerelin.campaign.intel.specialforces.SpecialForcesRouteAI.TaskType
 
 /**
- * Subclass of SpecialForcesTask that overrides getText() to show
- * auto-trade status in the Nexerelin intel panel instead of default task text.
+ * The Nexerelin task a special task group holds while auto-trading. Nexerelin shows [getText] in its
+ * intel panel. Saved inside Nexerelin's intel: never rename or move this class or its field.
  */
 class AutoTradeTask(priority: Float) : SpecialForcesTask(TaskType.WAIT_ORBIT, priority) {
 
-    init {
-        // Prevent Nexerelin from expiring the route segment and picking a new task.
-        // Default is 45 days — after which notifyRouteFinished() replaces our task,
-        // the intel ends, and SpecialForcesAssignmentAI despawns the fleet.
-        time = TIHConfig.taskTimeLimit
-    }
+    var tradeActionText: String = ""
 
-    @Volatile
-    var tradeActionText: String = "Auto-trading"
-
-    override fun getText(): String {
-        return tradeActionText
-    }
+    override fun getText(): String = tradeActionText
 }

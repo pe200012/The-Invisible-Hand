@@ -1,94 +1,86 @@
 {
-  "# Trade Routing": "Basic trade route evaluation settings",
+  # The Invisible Hand settings. With LunaLib installed, change them in-game instead
+  # (Settings in the campaign menu, or F2); LunaLib values take precedence over this file.
+  # See README_CONFIG.txt for what each value does. Missing or invalid values use the defaults.
+
+  # --- General ---
   "minProfitPerDay": 100,
-  "cacheRefreshDays": 1,
   "maxCreditsUsagePercent": 100,
-  "# maxCreditsUsagePercent": "Maximum percent of player credits auto-trading can use",
-
-  "# Multi-fleet Coordination": "Settings for coordinating multiple trade fleets",
   "multiFleetCoordinationEnabled": true,
-  "# multiFleetCoordinationEnabled": "Enable coordination between multiple TIH trade fleets",
-  "multiFleetReservationExpiryDays": 60,
-  "# multiFleetReservationExpiryDays": "Days before fleet reservations expire if not refreshed",
-  "multiFleetReplanCooldownDays": 0.5,
-  "# multiFleetReplanCooldownDays": "Minimum days between replans to reduce thrashing",
-  "multiFleetPlanningSlotSpacingDays": 0.1,
-  "# multiFleetPlanningSlotSpacingDays": "Global spacing between planning computations across all trade fleets (days)",
 
-  "# Route Search Performance": "Caps and caches to reduce planning CPU cost",
+  "idle": {
+    "relocationEnabled": true,
+    "relocateAfterDays": 10,
+    "relocationRadiusLy": 10,
+    "noticeCooldownDays": 5
+  },
+
+  # --- Notifications ---
+  "notifications": {
+    "buy": false,
+    "sell": true,
+    "offload": true,
+    "idle": true,
+    "relocation": true,
+    "dispatch": true,
+    "firstPurchase": true,
+    "summaryDays": 7
+  },
+
+  # --- Loot dispatch ---
+  "dispatch": {
+    "maxActive": 2,
+    "protectedCommodities": ["alpha_core", "beta_core", "gamma_core"]
+  },
+
+  # --- Route search ---
+  "cacheRefreshDays": 1,
   "routeSearchMaxSourcesPerCommodity": 8,
-  "# routeSearchMaxSourcesPerCommodity": "Max source markets considered per commodity",
   "routeSearchMaxDestsPerCommodity": 8,
-  "# routeSearchMaxDestsPerCommodity": "Max destination markets considered per commodity",
   "travelCacheMaxEntries": 5000,
-  "# travelCacheMaxEntries": "Max cached travel-time/distance entries (0 disables caching)",
+  "commodityBlacklist": [],
+  "marketBlacklist": [],
+  "tradeFuel": true,
 
-  "# Multi-hop Planning": "Lookahead planning settings (higher = smarter, slower)",
+  # --- Multi-hop planning ---
   "multiHopLookaheadDepth": 2,
-  "# multiHopLookaheadDepth": "Number of hops to plan ahead (1-3)",
   "multiHopBeamWidth": 5,
-  "# multiHopBeamWidth": "Number of partial plans kept per depth (1-20)",
   "multiHopCandidatesPerHop": 5,
-  "# multiHopCandidatesPerHop": "Top candidate legs expanded per step (1-20)",
   "multiHopFutureDiscountPerHop": 0.85,
-  "# multiHopFutureDiscountPerHop": "Discount applied to later hops (0-1). Lower = prefer immediate profit",
   "multiHopUncertaintyPenaltyPerDay": 0.03,
-  "# multiHopUncertaintyPenaltyPerDay": "Additional uncertainty discount based on travel days (0-1)",
 
-  "# Quantity Scaling": "Formula: (marketSize^2 * quadratic) + (marketSize * linear)",
+  # --- Multi-fleet coordination ---
+  "multiFleetReplanCooldownDays": 0.5,
+  "multiFleetPlanningSlotSpacingDays": 0.1,
+
+  # --- Trade size and scoring ---
   "quantityScaling": {
     "quadratic": 200,
-    "linear": 100,
-    "# Examples": "size 3 = 2100, size 5 = 5500, size 7 = 10500, size 10 = 21000"
+    "linear": 100
   },
-
-  "# Economy Scoring": "Bonuses for exploiting market conditions (as decimal multipliers)",
   "economyScoring": {
     "excessBonusMax": 0.05,
-    "# excessBonusMax": "Max 5% bonus for buying from markets with excess supply",
     "deficitBonusMax": 0.075,
-    "# deficitBonusMax": "Max 7.5% bonus for selling to markets with deficit demand",
-    "disruptionBonus": 0.2,
-    "# disruptionBonus": "20% bonus for selling to disrupted/blockaded markets"
+    "disruptionBonus": 0.2
   },
 
-  "# Market Impact Penalty": "Penalty for over-trading the same routes",
-  "impactPenalty": {
-    "maxPenalty": 0.5,
-    "# maxPenalty": "Max 50% penalty when route is heavily over-traded",
-    "thresholdMultiplier": 2.0,
-    "# thresholdMultiplier": "Penalty = impact / (quantity_cap * this_value)"
-  },
-
-  "# Auto-Resupply": "Automatic supply/fuel refilling at buy markets",
+  # --- Resupply of the trade fleet itself ---
   "resupply": {
     "minProfitBuffer": 5000,
-    "# minProfitBuffer": "Only resupply if total profit exceeds this amount",
     "suppliesThreshold": 0.5,
-    "# suppliesThreshold": "Resupply when supplies drop below this fraction of capacity",
     "suppliesTarget": 1.2,
-    "# suppliesTarget": "Refill to this multiple of threshold",
     "fuelThreshold": 0.5,
-    "# fuelThreshold": "Resupply when fuel drops below this fraction of capacity",
-    "fuelTarget": 0.75,
-    "# fuelTarget": "Refill to this fraction of max fuel"
+    "fuelTarget": 0.75
   },
 
-  "# Trade History": "How much trade history to track and display in intel",
+  # --- History and fleet behaviour ---
   "history": {
     "maxSize": 50,
-    "# maxSize": "Maximum number of trades to keep in history",
-    "displayCount": 10,
-    "# displayCount": "Number of recent trades to show in intel panel"
+    "displayCount": 10
   },
-
-  "# Fleet Behavior": "Low-level fleet behavior settings",
   "fleetBehavior": {
     "tradeModDuration": 30,
-    "# tradeModDuration": "Days that market trade impact persists",
     "arrivalDistance": 300,
-    "# arrivalDistance": "Distance in units to consider 'arrived' at market",
-    "taskTimeLimit": 999999,
-    "# taskTimeLimit": "Prevents Nexerelin from expiring the auto-trade task"
+    "taskTimeLimit": 999999
   }
 }

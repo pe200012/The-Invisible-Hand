@@ -1,243 +1,143 @@
-================================================================================
-  THE INVISIBLE HAND - CONFIGURATION GUIDE
-================================================================================
+THE INVISIBLE HAND - CONFIGURATION
 
-This file explains all configuration options in tih_config.json.
-Edit that file to customize the mod's behavior to your preferences.
+Settings live in data/config/tih_config.json. If LunaLib is installed, the same settings
+appear in its in-game menu, and values saved there take precedence over the file.
+Changes in LunaLib apply immediately; changes to the file apply after restarting the game.
 
-================================================================================
-TRADE ROUTING
-================================================================================
+minProfitPerDay  (default: 100)
+  Minimum Profit per Day: Routes earning less than this many credits per day, after travel costs, are ignored. Lower it if fleets idle in sparse or very large sectors.
 
-minProfitPerDay (default: 100)
-  - Minimum profit per day for a route to be considered
-  - Higher = more selective, only takes very profitable routes
-  - Lower = less selective, will take marginal routes
-  - Recommended range: 50-500
+maxCreditsUsagePercent  (default: 100)
+  Credit Usage Cap (percent): Share of your credits auto-trading may spend on cargo. With multi-fleet coordination, credits already tied up in cargo count toward the cap.
 
-cacheRefreshDays (default: 1)
-  - How often (in game days) to refresh market price data
-  - Lower = more CPU usage but more accurate prices
-  - Higher = less CPU usage but may miss price changes
-  - Recommended range: 0.5-3
+multiFleetCoordinationEnabled  (default: true)
+  Multi-fleet Coordination: Trade fleets share the credit cap and market supply so they do not compete for the same route.
 
-maxCreditsUsagePercent (default: 100)
-  - Maximum percent of player credits auto-trading can allocate
-  - 100 = no budget cap (legacy behavior)
-  - 50 = only half of current credits can be used for purchases
-  - 0 = disables buying by budget
-  - Recommended range: 30-80 for safer reserve management
+idle.relocationEnabled  (default: true)
+  Relocate When Idle: A fleet that finds no route for a while moves to the busiest nearby group of markets and tries again.
 
-multiFleetCoordinationEnabled (default: true)
-  - Enables coordination between multiple TIH trade fleets
-  - When enabled, TIH will reserve market flow (excess/deficit) and enforce a global trading exposure cap
+idle.relocateAfterDays  (default: 10)
+  Days Before Relocating: How many days a fleet idles without a route before it relocates.
 
-multiFleetReservationExpiryDays (default: 60)
-  - Days before a fleet reservation expires if it is not refreshed
-  - Reservations are refreshed while fleets are actively trading
+idle.relocationRadiusLy  (default: 10)
+  Relocation Radius (light-years): Markets within this distance of each other count as one trading region when choosing where to relocate.
 
-multiFleetReplanCooldownDays (default: 0.5)
-  - Minimum days between replans to reduce thrashing
-  - Higher = more stable but slower to react
+idle.noticeCooldownDays  (default: 5)
+  Idle Notification Interval (days): Minimum days between two idle messages for the same fleet.
 
-multiFleetPlanningSlotSpacingDays (default: 0.1)
-  - Global spacing between expensive planning computations across all trade fleets (days)
-  - Higher = smoother CPU usage, slower reaction
-  - Set to 0 to disable global planning throttling
+notifications.buy  (default: false)
+  Purchase Notifications: Show a message when a fleet buys cargo.
 
-routeSearchMaxSourcesPerCommodity (default: 8)
-  - Max source markets considered per commodity during route search
-  - Higher = better route quality, more CPU
+notifications.sell  (default: true)
+  Sale Notifications: Show a message when a fleet sells cargo.
 
-routeSearchMaxDestsPerCommodity (default: 8)
-  - Max destination markets considered per commodity during route search
-  - Higher = better route quality, more CPU
+notifications.offload  (default: true)
+  Offload Notifications: Show a message when a fleet sells leftover cargo before trading.
 
-travelCacheMaxEntries (default: 5000)
-  - Max cached travel-time/distance entries used for route evaluation
-  - Higher = fewer repeated travel calculations, more memory
-  - Set to 0 to disable travel caching
+notifications.idle  (default: true)
+  Idle Notifications: Show a message when a fleet cannot find a route.
 
-multiHopLookaheadDepth (default: 2)
-  - Number of trade hops to plan ahead (1-3)
-  - 1 = single-leg planning (legacy behavior)
-  - 2 = recommended for better positioning
-  - 3 = best quality but heavier CPU
+notifications.relocation  (default: true)
+  Relocation Notifications: Show a message when an idle fleet relocates.
 
-multiHopBeamWidth (default: 5)
-  - Beam search width: number of partial plans kept per depth
-  - Higher = smarter planning, more CPU
+notifications.dispatch  (default: true)
+  Loot Dispatch Notifications: Show messages about loot dispatch fleets.
 
-multiHopCandidatesPerHop (default: 5)
-  - Top candidate legs expanded at each step
-  - Higher = smarter planning, more CPU
+notifications.firstPurchase  (default: true)
+  First Purchase Notification: Announce each fleet's first purchase after auto-trade starts, even when purchase notifications are off.
 
-multiHopFutureDiscountPerHop (default: 0.85)
-  - Discount applied to later hops (0-1)
-  - Lower = prefer immediate profit over distant opportunities
+notifications.summaryDays  (default: 7)
+  Report Interval (days): Every this many days, show one report on all trade fleets: trades, profit, best fleet and idle fleets. 0 turns reports off.
 
-multiHopUncertaintyPenaltyPerDay (default: 0.03)
-  - Additional uncertainty discount based on travel days (0-1)
-  - Higher = more conservative about long travel legs
+dispatch.maxActive  (default: 2)
+  Maximum Dispatch Fleets: How many loot dispatch fleets can be out at once.
 
-================================================================================
-QUANTITY SCALING
-================================================================================
+dispatch.protectedCommodities  (default: ["alpha_core", "beta_core", "gamma_core"])
+  Protected Commodities: Comma-separated commodity IDs a dispatch fleet never takes. Special items are always protected.
 
-Formula: (marketSize^2 * quadratic) + (marketSize * linear)
+cacheRefreshDays  (default: 1)
+  Market Data Refresh (days): How often market prices and supply are re-read for route planning. Lower values are more accurate and use more CPU.
 
-quadratic (default: 10)
-  - Quadratic component of trade quantity scaling
-  - Higher = larger markets can handle much bigger trades
-  - Lower = more uniform trade sizes across market sizes
+routeSearchMaxSourcesPerCommodity  (default: 8)
+  Sources per Commodity: How many of the cheapest markets are considered as sources for each commodity. Raise it in sectors with many markets.
 
-linear (default: 50)
-  - Linear component of trade quantity scaling
-  - Higher = all markets can handle bigger trades
-  - Lower = smaller base trade sizes
+routeSearchMaxDestsPerCommodity  (default: 8)
+  Destinations per Commodity: How many of the best-paying markets are considered as destinations for each commodity.
 
-Examples with defaults (quadratic=10, linear=50):
-  - Size 3 markets: 200 units max
-  - Size 5 markets: 400 units max
-  - Size 7 markets: 700 units max
-  - Size 10 markets: 1300 units max
+travelCacheMaxEntries  (default: 5000)
+  Travel Cache Size: Number of market-to-market travel times kept in memory. 0 disables the cache.
 
-================================================================================
-ECONOMY SCORING BONUSES
-================================================================================
+commodityBlacklist  (default: [])
+  Commodity Blacklist: Comma-separated commodity IDs that fleets never trade.
 
-These are decimal multipliers (0.05 = 5% bonus).
+marketBlacklist  (default: [])
+  Market Blacklist: Comma-separated market IDs that fleets never trade at.
 
-excessBonusMax (default: 0.05)
-  - Max bonus for buying from markets with excess supply
-  - Encourages fleets to help clear supply gluts
-  - Scales with excess quantity (10+ excess = full bonus)
+tradeFuel  (default: true)
+  Trade Fuel: Allow fuel routes. Fuel fills the fleet's free fuel tank space, not its cargo holds.
 
-deficitBonusMax (default: 0.075)
-  - Max bonus for selling to markets with deficit demand
-  - Encourages fleets to help satisfy shortages
-  - Scales with deficit quantity (10+ deficit = full bonus)
+multiHopLookaheadDepth  (default: 2)
+  Lookahead Depth: Number of trade legs planned ahead (1 to 3). Higher is smarter and slower.
 
-disruptionBonus (default: 0.2)
-  - Flat bonus for selling to disrupted/blockaded markets
-  - Helps struggling markets recover faster
-  - Applied in addition to deficit bonuses
+multiHopBeamWidth  (default: 5)
+  Beam Width: Number of partial plans kept at each planning step.
 
-Total possible bonus: ~32.5% if all conditions are met
+multiHopCandidatesPerHop  (default: 5)
+  Candidates per Leg: Number of best legs expanded at each planning step.
 
-================================================================================
-MARKET IMPACT PENALTY
-================================================================================
+multiHopFutureDiscountPerHop  (default: 0.85)
+  Future Leg Discount: Weight of each later leg compared with the one before it (0 to 1). Lower values prefer immediate profit.
 
-NOTE: This section is deprecated and currently not used for route selection.
+multiHopUncertaintyPenaltyPerDay  (default: 0.03)
+  Uncertainty Penalty per Day: Score discount per day of travel; long trips are riskier because prices change on the way.
 
-Discourages over-trading the same routes.
+multiFleetReplanCooldownDays  (default: 0.5)
+  Replan Cooldown (days): Minimum days between two planning attempts of one fleet.
 
-maxPenalty (default: 0.5)
-  - Maximum penalty applied to over-traded routes
-  - 0.5 = up to 50% reduction in route score
-  - Prevents route score from going negative
+multiFleetPlanningSlotSpacingDays  (default: 0.1)
+  Planning Spacing (days): Minimum days between planning attempts of any two fleets, to spread out the CPU cost.
 
-thresholdMultiplier (default: 2.0)
-  - Controls how quickly penalty scales
-  - Penalty = (total_impact) / (quantity_cap * this_value)
-  - 2.0 means penalty hits max at 2x the quantity cap worth of impact
-  - Lower = penalty applies sooner (more route diversity)
-  - Higher = penalty applies later (less route diversity)
+quantityScaling.quadratic  (default: 200)
+  Quantity Scaling (quadratic): The largest trade is size times size times this, plus size times the linear value, using the smaller market's size.
 
-Example: With 2.0 multiplier, a route with quantity cap of 400:
-  - 400 total impact = 25% penalty
-  - 800 total impact = 50% penalty (max)
+quantityScaling.linear  (default: 100)
+  Quantity Scaling (linear): Linear part of the largest trade size; see the quadratic value.
 
-================================================================================
-AUTO-RESUPPLY
-================================================================================
+economyScoring.excessBonusMax  (default: 0.05)
+  Excess Supply Bonus: Score bonus for buying where supply is in excess; 0.05 adds 5 percent.
 
-Trade fleets automatically refill supplies/fuel at buy markets.
+economyScoring.deficitBonusMax  (default: 0.075)
+  Shortage Bonus: Score bonus for selling where there is a shortage.
 
-minProfitBuffer (default: 5000)
-  - Only resupply if total profit exceeds this amount
-  - Prevents spending money before turning a profit
-  - Set to 0 to always resupply (may go into debt early)
+economyScoring.disruptionBonus  (default: 0.2)
+  Disruption Bonus: Score bonus for selling to blockaded or trade-disrupted markets.
 
-suppliesThreshold (default: 0.5)
-  - Resupply when supplies drop below this fraction of capacity
-  - 0.5 = resupply at 50% or lower
+resupply.minProfitBuffer  (default: 5000)
+  Resupply Profit Threshold: A fleet buys supplies and fuel for itself only after it has earned this much in total.
 
-suppliesTarget (default: 1.2)
-  - Refill to this multiple of threshold
-  - 1.2 with threshold 0.5 = refill to 60% of max
+resupply.suppliesThreshold  (default: 0.5)
+  Supplies Threshold: Resupply when supplies fall below this share of cargo capacity (at most 200 units).
 
-fuelThreshold (default: 0.5)
-  - Resupply when fuel drops below this fraction of capacity
+resupply.suppliesTarget  (default: 1.2)
+  Supplies Target: Refill supplies to this multiple of the threshold.
 
-fuelTarget (default: 0.75)
-  - Refill to this fraction of max fuel capacity
+resupply.fuelThreshold  (default: 0.5)
+  Fuel Threshold: Refuel when fuel falls below this share of fuel capacity.
 
-Note: Supplies also have a hard cap of 200 units minimum threshold.
+resupply.fuelTarget  (default: 0.75)
+  Fuel Target: Refuel to this share of fuel capacity.
 
-================================================================================
-TRADE HISTORY
-================================================================================
+history.maxSize  (default: 50)
+  Trade History Size: Number of trades remembered per fleet.
 
-maxSize (default: 50)
-  - Maximum trades to keep in history
-  - Older trades are deleted when limit is reached
-  - Affects save file size and analytics accuracy
+history.displayCount  (default: 10)
+  Trades Shown in Intel: Number of recent trades listed in the fleet's intel entry.
 
-displayCount (default: 10)
-  - Number of recent trades to show in intel panel
-  - Only affects UI, doesn't impact data collection
+fleetBehavior.tradeModDuration  (default: 30)
+  Market Impact Duration (days): How many days a fleet's purchases and sales affect market supply.
 
-================================================================================
-FLEET BEHAVIOR (ADVANCED)
-================================================================================
+fleetBehavior.arrivalDistance  (default: 300)
+  Arrival Distance: Distance at which a fleet counts as having reached a market.
 
-tradeModDuration (default: 30)
-  - Days that market trade impact persists
-  - Affects how long penalty lingers after trading at a market
-  - Vanilla game uses 30 days for most economy mods
-
-arrivalDistance (default: 300)
-  - Distance in units to consider "arrived" at market
-  - Lower = must get closer before executing trades
-  - Higher = executes trades from further away
-
-taskTimeLimit (default: 999999)
-  - Prevents Nexerelin from expiring the auto-trade task
-  - Don't change unless you know what you're doing
-  - Too low and fleet will despawn/get reassigned
-
-================================================================================
-TIPS AND RECOMMENDATIONS
-================================================================================
-
-For MORE profit:
-  - Lower minProfitPerDay to 50-75
-  - Increase quantity scaling (quadratic to 15-20)
-  - Increase economy bonuses (0.1, 0.15, 0.3)
-
-For LESS profit (more balanced):
-  - Raise minProfitPerDay to 200-300
-  - Keep quantity scaling default or lower (quadratic to 5-8)
-  - Keep economy bonuses default or lower
-
-For route DIVERSITY:
-  - Lower impactPenalty thresholdMultiplier to 1.0-1.5
-  - Raise maxPenalty to 0.6-0.7
-  - Fleet will switch routes more frequently
-
-For route STABILITY:
-  - Raise impactPenalty thresholdMultiplier to 3.0-4.0
-  - Lower maxPenalty to 0.3-0.4
-  - Fleet will stick to proven routes longer
-
-================================================================================
-
-If LunaLib is NOT installed: after editing tih_config.json, restart Starsector for changes to take effect.
-If LunaLib is installed: use LunaLib settings UI for live updates without restart.
-
-For questions or issues, report at:
-https://github.com/anthropics/claude-code/issues (or your mod forum)
-
-================================================================================
+fleetBehavior.taskTimeLimit  (default: 999999)
+  Task Time Limit (days): Length of the Nexerelin task that keeps the group trading. Leave it high.

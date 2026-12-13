@@ -1,0 +1,8 @@
+id,trigger,conditions,script,text,options,notes
+tih_commandSF_tradeOpt,Nex_CommandSFOptions,!$entity.tih_trading,"SetTooltip tih_autoTrade_start ""特遣舰队将自行在市场之间倒卖商品，收益直接进入你的账户。""
+SetTooltip tih_autoTrade_startAt ""选择一个市场，特遣舰队先飞往那里再开始自动贸易。适合远离核心星域的特遣舰队。""",,"7:tih_autoTrade_start:自动贸易
+7:tih_autoTrade_startAt:自动贸易（从指定市场出发）……",
+tih_commandSF_tradeOptActive,Nex_CommandSFOptions,$entity.tih_trading,"SetTooltip tih_autoTrade_stop ""停止自动贸易。特遣舰队将在最近的市场待命，等待新命令。""",,7:tih_autoTrade_stop:停止自动贸易,
+tih_commandSF_start,DialogOptionSelected,$option == tih_autoTrade_start,TIH_AutoTrade start,,,
+tih_commandSF_startAt,DialogOptionSelected,$option == tih_autoTrade_startAt,TIH_AutoTrade startAt,,,
+tih_commandSF_stop,DialogOptionSelected,$option == tih_autoTrade_stop,TIH_AutoTrade stop,,,

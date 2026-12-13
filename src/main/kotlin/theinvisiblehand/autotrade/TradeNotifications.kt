@@ -1,0 +1,113 @@
+package theinvisiblehand.autotrade
+
+import com.fs.starfarer.api.Global
+import com.fs.starfarer.api.impl.campaign.intel.MessageIntel
+import com.fs.starfarer.api.util.Misc
+import theinvisiblehand.config.ModSettings
+import theinvisiblehand.core.autotrade.AgentEvent
+import theinvisiblehand.core.autotrade.AgentEventSink
+import theinvisiblehand.core.autotrade.TradeFleet
+import theinvisiblehand.core.autotrade.TradeSummary
+import theinvisiblehand.game.Fleets
+import theinvisiblehand.game.Markets
+import theinvisiblehand.text.Text
+import java.awt.Color
+
+/** Logs every agent event and shows the categories the player has not muted. */
+class TradeNotifications(private val intelFor: (String) -> AutoTradeIntel?) : AgentEventSink {
+    private val log = Global.getLogger(TradeNotifications::class.java)
+
+    override fun emit(fleet: TradeFleet, event: AgentEvent) {
+        log.info("${fleet.name} [${fleet.id}]: $event")
+        val enabled = ModSettings.current.notifications
+        val message = when (event) {
+            is AgentEvent.Bought -> if (enabled.buy || (event.firstOfRun && enabled.firstPurchase)) bought(fleet, event) else null
+            is AgentEvent.Sold -> if (enabled.sell) sold(fleet, event) else null
+            is AgentEvent.Offloaded -> if (enabled.offload) offloaded(fleet, event) else null
+            is AgentEvent.Idle -> if (enabled.idle) idle(fleet, event) else null
+            is AgentEvent.Relocating -> if (enabled.relocation) relocating(fleet, event) else null
+            is AgentEvent.Rerouted, is AgentEvent.Replanned -> null
+        } ?: return
+        message.icon = ICON
+        message.sound = SOUND
+        Text.notify(message, intelFor(fleet.id))
+    }
+
+    private fun bought(fleet: TradeFleet, e: AgentEvent.Bought) = titled(fleet).apply {
+        if (e.firstOfRun) Text.line(this, "notify.firstPurchase", emptyList())
+        marketLine(e.marketId)
+        Text.line(this, "notify.bought", listOf(e.quantity to hl(), Text.commodityName(e.commodityId) to hl()))
+        Text.line(this, "notify.cost", listOf(Text.credits(e.cost) to hl()))
+    }
+
+    private fun sold(fleet: TradeFleet, e: AgentEvent.Sold) = titled(fleet).apply {
+        marketLine(e.marketId)
+        Text.line(this, "notify.sold", listOf(e.quantity to hl(), Text.commodityName(e.commodityId) to hl()))
+        Text.line(this, "notify.revenue", listOf(Text.credits(e.revenue) to hl(), Text.credits(e.profit) to profitColor(e.profit)))
+    }
+
+    private fun offloaded(fleet: TradeFleet, e: AgentEvent.Offloaded) = titled(fleet).apply {
+        marketLine(e.marketId)
+        Text.line(this, "notify.offloaded", listOf(Text.credits(e.revenue) to hl()))
+    }
+
+    private fun idle(fleet: TradeFleet, e: AgentEvent.Idle) = titled(fleet).apply {
+        Text.line(this, "notify.idle.${e.reason.name}", emptyList())
+        Text.line(
+            this,
+            "notify.idleDetails",
+            listOf(
+                Text.credits(e.minProfitPerDay) to hl(),
+                Text.credits(e.credits) to hl(),
+                Text.credits(e.budget) to hl(),
+            ),
+        )
+    }
+
+    private fun relocating(fleet: TradeFleet, e: AgentEvent.Relocating) = titled(fleet).apply {
+        Text.line(this, "notify.relocating", listOf(marketName(e.marketId) to marketColor(e.marketId)))
+    }
+
+    /** The periodic report covering every auto-trading fleet. */
+    fun summary(summary: TradeSummary, periodDays: Float) {
+        val message = MessageIntel(Text.format("notify.summary.title", Text.days(periodDays)), Misc.getBasePlayerColor())
+        if (summary.trades > 0) {
+            Text.line(message, "notify.summary.trades", listOf(summary.trades to hl(), Text.credits(summary.profit) to profitColor(summary.profit)))
+        } else {
+            Text.line(message, "notify.summary.none", emptyList())
+        }
+        val best = summary.bestFleetId
+        if (best != null && summary.fleets > 1) {
+            Text.line(message, "notify.summary.best", listOf(fleetName(best) to hl(), Text.credits(summary.bestFleetProfit) to profitColor(summary.bestFleetProfit)))
+        }
+        if (summary.idleFleetIds.isNotEmpty()) {
+            val names = summary.idleFleetIds.take(MAX_IDLE_NAMES).joinToString(", ") { fleetName(it) }
+            Text.line(message, "notify.summary.idle", listOf(summary.idleFleetIds.size to Misc.getNegativeHighlightColor(), names to hl()))
+        }
+        message.icon = ICON
+        message.sound = SOUND
+        Text.notify(message, null)
+    }
+
+    private fun fleetName(fleetId: String) = Fleets.byId(fleetId)?.name ?: fleetId
+
+    private fun titled(fleet: TradeFleet) = MessageIntel(fleet.name, Misc.getBasePlayerColor())
+
+    private fun MessageIntel.marketLine(marketId: String) =
+        Text.line(this, "notify.market", listOf(marketName(marketId) to marketColor(marketId)))
+
+    private fun marketName(id: String) = Markets.byId(id)?.name ?: id
+
+    private fun marketColor(id: String): Color = Markets.byId(id)?.textColorForFactionOrPlanet ?: hl()
+
+    private fun hl() = Misc.getHighlightColor()
+
+    private fun profitColor(profit: Float) =
+        if (profit >= 0f) Misc.getPositiveHighlightColor() else Misc.getNegativeHighlightColor()
+
+    companion object {
+        const val ICON = "graphics/icons/trade.png"
+        private const val SOUND = "ui_intel_log_update"
+        private const val MAX_IDLE_NAMES = 3
+    }
+}

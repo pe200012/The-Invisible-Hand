@@ -1,847 +1,328 @@
 package theinvisiblehand.dispatch
 
+import com.fs.starfarer.api.EveryFrameScript
 import com.fs.starfarer.api.Global
-import com.fs.starfarer.api.campaign.CampaignEventListener
+import com.fs.starfarer.api.campaign.CampaignEventListener.FleetDespawnReason
 import com.fs.starfarer.api.campaign.CampaignFleetAPI
-import com.fs.starfarer.api.campaign.CargoAPI
-import com.fs.starfarer.api.campaign.FactionAPI
+import com.fs.starfarer.api.campaign.FleetAssignment
 import com.fs.starfarer.api.campaign.SectorEntityToken
-import com.fs.starfarer.api.campaign.econ.MarketAPI
 import com.fs.starfarer.api.impl.campaign.fleets.FleetFactoryV3
 import com.fs.starfarer.api.impl.campaign.fleets.FleetParamsV3
-import com.fs.starfarer.api.impl.campaign.ids.Commodities
+import com.fs.starfarer.api.impl.campaign.ids.Factions
 import com.fs.starfarer.api.impl.campaign.ids.FleetTypes
-import com.fs.starfarer.api.impl.campaign.ids.Submarkets
-import com.fs.starfarer.api.campaign.SpecialItemData
-import com.fs.starfarer.api.impl.campaign.fleets.RouteLocationCalculator
-import com.fs.starfarer.api.impl.campaign.intel.BaseIntelPlugin
 import com.fs.starfarer.api.impl.campaign.intel.MessageIntel
+import com.fs.starfarer.api.util.IntervalUtil
 import com.fs.starfarer.api.util.Misc
+import theinvisiblehand.config.ModSettings
+import theinvisiblehand.core.dispatch.DispatchRecord
+import theinvisiblehand.core.dispatch.DispatchStage
+import theinvisiblehand.core.dispatch.ManifestLine
+import theinvisiblehand.core.dispatch.singleGoodsName
+import theinvisiblehand.core.time.daysSinceOrInfinity
+import theinvisiblehand.game.CampaignClock
+import theinvisiblehand.game.CargoRules
+import theinvisiblehand.game.Fleets
+import theinvisiblehand.game.Markets
+import theinvisiblehand.text.Text
 import java.io.Serializable
-import kotlin.math.max
-import kotlin.math.min
 
-class LootDispatchManager private constructor() {
-    companion object {
-        private const val PERSIST_KEY = "tih_loot_dispatch_manager"
-        internal const val MEM_KEY_DISPATCH_ID = "\$tih_loot_dispatch_id"
-        internal const val MEM_KEY_SCRIPT_INSTANCE = "\$tih_loot_dispatch_script"
+/**
+ * Spawns and drives loot dispatch fleets. One instance lives in the sector's persistent data and runs
+ * as a sector script. Saved: never rename or move this class.
+ */
+class LootDispatchManager private constructor() : EveryFrameScript, Serializable {
 
-        fun get(): LootDispatchManager {
-            val data = Global.getSector().persistentData
-            val existing = data[PERSIST_KEY] as? LootDispatchManager
-            if (existing != null) return existing
+    enum class RequestResult { REQUESTED, LIMIT_REACHED }
 
-            val created = LootDispatchManager()
-            data[PERSIST_KEY] = created
-            return created
-        }
+    private var records: LinkedHashMap<String, DispatchRecord> = LinkedHashMap()
 
-        fun requestDispatchFromPlayer(sourceFleet: CampaignFleetAPI = Global.getSector().playerFleet): DispatchRequestResult {
-            return get().requestDispatchFromPlayerInternal(sourceFleet)
-        }
+    @Transient
+    private var interval: IntervalUtil? = null
 
-        fun activeDispatchCount(): Int = get().records().size
-        fun restoreAfterLoad() = get().restoreAfterLoad()
-        internal fun listMarketChoicesForDispatch(
-            dispatchId: String,
-            limit: Int = 12,
-            useSourceFleetCargo: Boolean = false,
-            selectionSpec: LootDispatchCargoSelectionSpec? = null
-        ): List<MarketChoice> = get().listMarketChoicesForDispatchInternal(dispatchId, limit, useSourceFleetCargo, selectionSpec)
+    fun activeCount(): Int = records.size
 
-        internal fun buildCommodityPickerCargo(
-            dispatchId: String,
-            useSourceFleetCargo: Boolean = true
-        ): CargoAPI = get().buildCommodityPickerCargoInternal(dispatchId, useSourceFleetCargo)
+    fun record(id: String): DispatchRecord? = records[id]
 
-        internal fun buildCargoSelectionSpec(cargo: CargoAPI): LootDispatchCargoSelectionSpec = get().buildCargoSelectionSpecInternal(cargo)
-        internal fun transferSellableLootFromSource(
-            dispatchId: String,
-            selectionSpec: LootDispatchCargoSelectionSpec? = null
-        ): TransferResult = get().transferSellableLootFromSourceInternal(dispatchId, selectionSpec)
-
-        internal fun launchDispatchToMarket(dispatchId: String, marketId: String): Boolean = get().launchDispatchToMarketInternal(dispatchId, marketId)
-        internal fun findBestMarketChoiceForDispatch(
-            dispatchId: String,
-            useSourceFleetCargo: Boolean,
-            selectionSpec: LootDispatchCargoSelectionSpec
-        ): MarketChoice? = get().findBestMarketChoiceForDispatchInternal(dispatchId, useSourceFleetCargo, selectionSpec)
-        internal fun findMarketChoiceForDispatchTarget(
-            dispatchId: String,
-            marketId: String,
-            useSourceFleetCargo: Boolean,
-            selectionSpec: LootDispatchCargoSelectionSpec
-        ): MarketChoice? = get().findMarketChoiceForDispatchTargetInternal(dispatchId, marketId, useSourceFleetCargo, selectionSpec)
-        internal fun dismissDispatch(dispatchId: String, returnTransferredCargo: Boolean, reason: String) =
-            get().dismissDispatchInternal(dispatchId, returnTransferredCargo, reason)
-        internal fun findMarketById(marketId: String?): MarketAPI? = get().findMarketByIdInternal(marketId)
-        internal fun pickFallbackMarketForCurrentCargo(sourceFleet: CampaignFleetAPI): MarketAPI? = get().pickFallbackMarketForCurrentCargoInternal(sourceFleet)
-        internal fun getRecord(dispatchId: String): DispatchRecord? = get().records()[dispatchId]
-        internal fun findFleetById(fleetId: String?): CampaignFleetAPI? = get().findFleetByIdInternal(fleetId)
-        internal fun updateStage(dispatchId: String, stage: DispatchStage, reason: String) = get().updateStage(dispatchId, stage, reason)
-        internal fun updateTargetMarket(dispatchId: String, marketId: String) = get().updateTargetMarket(dispatchId, marketId)
-        internal fun failDispatch(dispatchId: String, reason: String) = get().failDispatch(dispatchId, reason)
-        internal fun completeDispatch(dispatchId: String, reason: String = "Completed") = get().completeDispatch(dispatchId, reason)
-        internal fun executeSaleAtMarket(dispatchId: String, dispatchFleet: CampaignFleetAPI, market: MarketAPI): SellExecutionResult =
-            get().executeSaleAtMarket(dispatchId, dispatchFleet, market)
-        internal fun mergeAllCargo(from: CargoAPI, to: CargoAPI) = get().mergeAllCargo(from, to)
+    fun request(): RequestResult {
+        if (records.size >= ModSettings.current.dispatch.maxActive) return RequestResult.LIMIT_REACHED
+        val id = "tih_dispatch_${Misc.genUID()}"
+        records[id] = DispatchRecord(id, CampaignClock.now())
+        return RequestResult.REQUESTED
     }
 
-    data class DispatchRequestResult(
-        val success: Boolean,
-        val message: String
-    )
+    override fun advance(amount: Float) {
+        val tick = interval ?: IntervalUtil(TICK_MIN_DAYS, TICK_MAX_DAYS).also { interval = it }
+        tick.advance(Misc.getDays(amount))
+        if (!tick.intervalElapsed()) return
+        val player = Global.getSector().playerFleet ?: return
 
-    data class TransferResult(
-        val success: Boolean,
-        val movedStacks: Int,
-        val movedUnits: Int,
-        val message: String
-    )
-
-    data class MarketChoice(
-        val marketId: String,
-        val marketName: String,
-        val estimatedRevenue: Float,
-        val estimatedProfit: Float,
-        val estimatedDays: Float,
-        val score: Float
-    )
-
-    data class SellExecutionResult(
-        val totalRevenue: Float,
-        val soldUnits: Int,
-        val hasRemainingCargo: Boolean,
-        val soldGoodsLabel: String = ""
-    )
-
-    private enum class SelectionKind {
-        COMMODITY,
-        WEAPON,
-        FIGHTER,
-        SPECIAL
-    }
-
-    internal enum class DispatchStage {
-        PENDING_SPAWN,
-        INTERCEPT_PLAYER,
-        WAITING_TRANSFER,
-        TRAVEL_TO_SELL,
-        SELLING,
-        RETURN_TO_PLAYER,
-        MERGE_BACK,
-        STANDING_DOWN,
-        DONE,
-        FAILED
-    }
-
-    private data class SellableSelection(
-        val key: LootDispatchCargoKey,
-        val kind: SelectionKind,
-        val quantity: Float,
-        val commodityId: String? = null,
-        val weaponId: String? = null,
-        val fighterId: String? = null,
-        val specialData: SpecialItemData? = null,
-        val baseValuePerUnit: Float = 0f
-    )
-
-    internal data class DispatchRecord(
-        var dispatchId: String,
-        var sourceFleetId: String,
-        var dispatchFleetId: String = "",
-        var targetMarketId: String = "",
-        var stage: DispatchStage = DispatchStage.PENDING_SPAWN,
-        var stageReason: String = "Pending spawn",
-        var updatedTimestamp: Long = 0L,
-        var totalRevenueEarned: Float = 0f,
-        var totalUnitsSold: Int = 0,
-        var soldGoodsLabel: String = "",
-        var launchNotificationSent: Boolean = false,
-        var saleNotificationSent: Boolean = false
-    ) : Serializable {
-        companion object {
-            private const val serialVersionUID = 1L
-        }
-
-        fun recordSaleResult(result: SellExecutionResult) {
-            totalRevenueEarned += result.totalRevenue
-            totalUnitsSold += result.soldUnits
-            soldGoodsLabel = when {
-                soldGoodsLabel.isBlank() -> result.soldGoodsLabel
-                result.soldGoodsLabel.isBlank() -> soldGoodsLabel
-                soldGoodsLabel == result.soldGoodsLabel -> soldGoodsLabel
-                else -> "mixed"
+        for (record in records.values.toList()) {
+            try {
+                step(record, player)
+            } catch (e: RuntimeException) {
+                log.error("Loot dispatch ${record.id} failed in ${record.stage}", e)
+                finish(record, notifyKey = "dispatch.notify.failed")
             }
         }
+    }
 
-        fun markCompletedAtMarket(marketName: String, timestamp: Long) {
-            stage = DispatchStage.DONE
-            stageReason = "Finished selling at $marketName"
-            updatedTimestamp = timestamp
+    override fun isDone(): Boolean = false
+
+    override fun runWhilePaused(): Boolean = false
+
+    private fun step(record: DispatchRecord, player: CampaignFleetAPI) {
+        if (record.stage == DispatchStage.PENDING_SPAWN) {
+            if (CampaignClock.daysSince(record.requestedAt) >= SPAWN_DELAY_DAYS) spawn(record, player)
+            return
         }
-
-        fun markStandingDown(reason: String, timestamp: Long) {
-            stage = DispatchStage.STANDING_DOWN
-            stageReason = reason
-            updatedTimestamp = timestamp
+        val fleet = Fleets.byId(record.fleetId)
+        if (fleet == null) {
+            // Destroyed or despawned; whatever it carried is gone.
+            finish(record, notifyKey = if (record.manifestUnits() > 0) "dispatch.notify.lost" else null)
+            return
+        }
+        Fleets.applySafetyFlags(fleet)
+        when (record.stage) {
+            DispatchStage.PENDING_SPAWN -> Unit
+            DispatchStage.INTERCEPTING -> intercept(record, fleet, player)
+            DispatchStage.AWAITING_ORDERS -> awaitOrders(record, fleet, player)
+            DispatchStage.TRAVELING -> travel(record, fleet)
+            DispatchStage.RETURNING -> returnCargo(record, fleet, player)
+            DispatchStage.STANDING_DOWN -> standDown(record, fleet, player)
         }
     }
 
-    @Suppress("UNCHECKED_CAST")
-    private fun records(): MutableMap<String, DispatchRecord> {
-        val data = Global.getSector().persistentData
-        val existing = data["${PERSIST_KEY}_records"] as? MutableMap<String, DispatchRecord>
-        if (existing != null) return existing
-        val created = LinkedHashMap<String, DispatchRecord>()
-        data["${PERSIST_KEY}_records"] = created
-        return created
-    }
+    // --- stages --------------------------------------------------------------------------------
 
-    private fun requestDispatchFromPlayerInternal(sourceFleet: CampaignFleetAPI?): DispatchRequestResult {
-        if (sourceFleet == null) {
-            return DispatchRequestResult(false, "Source fleet not found")
+    private fun spawn(record: DispatchRecord, player: CampaignFleetAPI) {
+        val location = player.containingLocation
+        val fleet = createFleet(player)
+        if (fleet == null || location == null) {
+            finish(record, notifyKey = "dispatch.notify.spawnFailed")
+            return
         }
-        val dispatchId = "tih_dispatch_${Global.getSector().clock.timestamp}_${(Math.random() * 100000).toInt()}"
-        records()[dispatchId] = DispatchRecord(
-            dispatchId = dispatchId,
-            sourceFleetId = sourceFleet.id,
-            updatedTimestamp = Global.getSector().clock.timestamp
-        )
-        scheduleSpawn(dispatchId, sourceFleet.id, 0.1f)
-        return DispatchRequestResult(true, "Loot dispatch requested")
+        location.addEntity(fleet)
+        fleet.setLocation(player.location.x + SPAWN_OFFSET, player.location.y + SPAWN_OFFSET)
+        fleet.memoryWithoutUpdate.set(MEM_DISPATCH_ID, record.id)
+        Fleets.applySafetyFlags(fleet)
+        record.fleetId = fleet.id
+        record.stage = DispatchStage.INTERCEPTING
     }
 
-    private fun scheduleSpawn(dispatchId: String, sourceFleetId: String, delayDays: Float) {
-        Global.getSector().addTransientScript(object : com.fs.starfarer.api.EveryFrameScript {
-            private var elapsed = 0f
-            override fun isDone(): Boolean = elapsed >= delayDays
-            override fun runWhilePaused(): Boolean = false
-            override fun advance(amount: Float) {
-                elapsed += Global.getSector().clock.convertToDays(amount)
-                if (elapsed >= delayDays) {
-                    spawnDispatchFromPending(dispatchId)
-                }
+    private fun intercept(record: DispatchRecord, fleet: CampaignFleetAPI, player: CampaignFleetAPI) {
+        order(fleet, FleetAssignment.INTERCEPT, player, Text.format("dispatch.activity.intercepting", player.name))
+        if (Misc.getDistance(fleet.location, player.location) <= MEET_DISTANCE && fleet.containingLocation === player.containingLocation) {
+            record.stage = DispatchStage.AWAITING_ORDERS
+        }
+    }
+
+    private fun awaitOrders(record: DispatchRecord, fleet: CampaignFleetAPI, player: CampaignFleetAPI) {
+        val near = fleet.containingLocation === player.containingLocation &&
+            Misc.getDistance(fleet.location, player.location) <= FOLLOW_DISTANCE
+        if (!near) {
+            order(fleet, FleetAssignment.INTERCEPT, player, Text.format("dispatch.activity.intercepting", player.name))
+            return
+        }
+        order(fleet, FleetAssignment.ORBIT_PASSIVE, player, Text.get("dispatch.activity.awaiting"))
+        val ui = Global.getSector().campaignUI
+        if (ui.currentInteractionDialog != null || ui.isShowingDialog || ui.isShowingMenu) return
+        if (Misc.getDistance(fleet.location, player.location) > HAIL_DISTANCE) return
+        if (CampaignClock.daysSinceOrInfinity(record.lastPromptAt) < PROMPT_COOLDOWN_DAYS) return
+        record.lastPromptAt = CampaignClock.now()
+        ui.showInteractionDialog(LootDispatchDialog(record.id), fleet)
+    }
+
+    private fun travel(record: DispatchRecord, fleet: CampaignFleetAPI) {
+        val faction = Global.getSector().playerFaction
+        var market = Markets.byId(record.targetMarketId)?.takeIf { Markets.isTradeable(it, faction) }
+        if (market == null) {
+            val fallback = DispatchPricing.rankMarkets(fleet, record.manifest.associate { it.key to it.quantity }).firstOrNull()
+            market = Markets.byId(fallback?.marketId)
+            if (market == null) {
+                record.stage = DispatchStage.RETURNING
+                return
             }
-        })
+            record.targetMarketId = market.id
+        }
+        val entity = market.primaryEntity
+        order(fleet, FleetAssignment.GO_TO_LOCATION, entity, Text.format("dispatch.activity.traveling", market.name))
+        if (Misc.getDistance(fleet.location, entity.location) > ARRIVAL_DISTANCE || fleet.containingLocation !== entity.containingLocation) return
+
+        val sale = DispatchPricing.sell(fleet, market, record.manifest)
+        if (sale.units > 0) {
+            record.recordSale(sale.revenue, sale.units, singleGoodsName(sale.goodsNames))
+            notify("dispatch.notify.soldTitle") {
+                Text.line(this, "dispatch.notify.market", listOf(market.name to (market.textColorForFactionOrPlanet ?: hl())))
+                Text.line(this, "dispatch.notify.sold", listOf(record.unitsSold to hl(), goodsLabel(record) to hl()))
+                Text.line(this, "dispatch.notify.credited", listOf(Text.credits(record.revenue) to Misc.getPositiveHighlightColor()))
+            }
+        }
+        record.manifest.removeAll { it.quantity <= 0f }
+        record.stage = if (record.manifest.isEmpty()) DispatchStage.STANDING_DOWN else DispatchStage.RETURNING
     }
 
-    private fun spawnDispatchFromPending(dispatchId: String) {
-        val record = records()[dispatchId] ?: return
-        val sourceFleet = findFleetByIdInternal(record.sourceFleetId) ?: return
-        val dispatchFleet = createDispatchFleet(sourceFleet) ?: return
-        sourceFleet.containingLocation?.addEntity(dispatchFleet)
-        dispatchFleet.setLocation(sourceFleet.location.x + 100f, sourceFleet.location.y + 100f)
-        dispatchFleet.memoryWithoutUpdate.set(MEM_KEY_DISPATCH_ID, dispatchId)
-        dispatchFleet.addScript(LootDispatchFleetScript(dispatchId))
-
-        record.dispatchFleetId = dispatchFleet.id
-        record.stage = DispatchStage.INTERCEPT_PLAYER
-        record.stageReason = "Dispatch fleet spawned"
-        record.updatedTimestamp = Global.getSector().clock.timestamp
-
-        Global.getLogger(this::class.java).info(
-            "Dispatch $dispatchId spawned as ${dispatchFleet.name} near ${sourceFleet.name}"
-        )
+    private fun returnCargo(record: DispatchRecord, fleet: CampaignFleetAPI, player: CampaignFleetAPI) {
+        order(fleet, FleetAssignment.INTERCEPT, player, Text.format("dispatch.activity.returning", player.name))
+        val near = fleet.containingLocation === player.containingLocation &&
+            Misc.getDistance(fleet.location, player.location) <= MEET_DISTANCE
+        if (!near) return
+        val units = record.manifestUnits()
+        handBack(record, fleet, player)
+        if (units > 0) {
+            notify("dispatch.notify.returnedTitle") {
+                Text.line(this, "dispatch.notify.returned", listOf(units to hl()))
+            }
+        }
+        record.stage = DispatchStage.STANDING_DOWN
     }
 
-    internal fun updateStage(dispatchId: String, stage: DispatchStage, reason: String) {
-        val record = records()[dispatchId] ?: return
-        record.stage = stage
-        record.stageReason = reason
-        record.updatedTimestamp = Global.getSector().clock.timestamp
-    }
-
-    internal fun updateTargetMarket(dispatchId: String, marketId: String) {
-        val record = records()[dispatchId] ?: return
-        record.targetMarketId = marketId
-        record.updatedTimestamp = Global.getSector().clock.timestamp
-    }
-
-    private fun launchDispatchToMarketInternal(dispatchId: String, marketId: String): Boolean {
-        val market = findMarketByIdInternal(marketId) ?: return false
-        if (market.primaryEntity == null) return false
-
-        val record = records()[dispatchId] ?: return false
-        record.targetMarketId = market.id
-        record.stage = DispatchStage.TRAVEL_TO_SELL
-        record.stageReason = "Player selected destination ${market.name}"
-        record.updatedTimestamp = Global.getSector().clock.timestamp
-
-        if (!record.launchNotificationSent) {
-            val marketColor = market.textColorForFactionOrPlanet ?: Misc.getHighlightColor()
-            sendNotification(
-                LootDispatchNotificationFormatter.createLaunchContent(
-                    destinationMarketName = market.name,
-                    destinationMarketColor = marketColor
-                )
+    private fun standDown(record: DispatchRecord, fleet: CampaignFleetAPI, player: CampaignFleetAPI) {
+        val sameLocation = fleet.containingLocation === player.containingLocation
+        if (!sameLocation || Misc.getDistance(fleet.location, player.location) > DESPAWN_DISTANCE) {
+            fleet.despawn(FleetDespawnReason.REACHED_DESTINATION, null)
+            finish(record, notifyKey = null)
+            return
+        }
+        val current = fleet.currentAssignment
+        if (current?.assignment != FleetAssignment.GO_TO_LOCATION) {
+            val away = Misc.getUnitVectorAtDegreeAngle(Misc.getAngleInDegrees(player.location, fleet.location))
+            val point: SectorEntityToken = fleet.containingLocation.createToken(
+                fleet.location.x + away.x * STAND_DOWN_DISTANCE,
+                fleet.location.y + away.y * STAND_DOWN_DISTANCE,
             )
-            record.launchNotificationSent = true
-        }
-        return true
-    }
-
-    private fun dismissDispatchInternal(dispatchId: String, returnTransferredCargo: Boolean, reason: String) {
-        val record = records()[dispatchId] ?: return
-        val fleet = findFleetByIdInternal(record.dispatchFleetId)
-        if (returnTransferredCargo && fleet != null && !fleet.cargo.isEmpty) {
-            val recipient = findFleetByIdInternal(record.sourceFleetId) ?: Global.getSector().playerFleet
-            if (recipient != null) {
-                mergeAllCargo(fleet.cargo, recipient.cargo)
-            }
-        }
-        record.markStandingDown(reason, Global.getSector().clock.timestamp)
-    }
-
-    private fun transferSellableLootFromSourceInternal(
-        dispatchId: String,
-        selectionSpec: LootDispatchCargoSelectionSpec? = null
-    ): TransferResult {
-        val record = records()[dispatchId]
-            ?: return TransferResult(false, 0, 0, "Dispatch record missing")
-        val sourceFleet = findFleetByIdInternal(record.sourceFleetId)
-            ?: return TransferResult(false, 0, 0, "Source fleet not found")
-        val dispatchFleet = findFleetByIdInternal(record.dispatchFleetId)
-            ?: return TransferResult(false, 0, 0, "Dispatch fleet not found")
-
-        val selections = collectSellableSelections(sourceFleet.cargo, selectionSpec)
-        if (selections.isEmpty()) {
-            return TransferResult(false, 0, 0, "No sellable loot available to transfer")
-        }
-
-        var movedStacks = 0
-        var movedUnits = 0
-        for (selection in selections) {
-            val movedQty = transferSelection(selection, sourceFleet.cargo, dispatchFleet.cargo)
-            if (movedQty > 0f) {
-                movedStacks += 1
-                movedUnits += movedQty.toInt()
-            }
-        }
-
-        sourceFleet.cargo.removeEmptyStacks()
-        dispatchFleet.cargo.removeEmptyStacks()
-
-        if (movedStacks <= 0) {
-            return TransferResult(false, 0, 0, "Could not move any loot")
-        }
-
-        val recordToUpdate = records()[dispatchId] ?: return TransferResult(true, movedStacks, movedUnits, "Transferred $movedUnits units across $movedStacks stacks")
-        recordToUpdate.stage = DispatchStage.WAITING_TRANSFER
-        recordToUpdate.stageReason = "Loot transferred; waiting for destination"
-        recordToUpdate.updatedTimestamp = Global.getSector().clock.timestamp
-
-        return TransferResult(true, movedStacks, movedUnits, "Transferred $movedUnits units across $movedStacks stacks")
-    }
-
-    private fun listMarketChoicesForDispatchInternal(
-        dispatchId: String,
-        limit: Int = 12,
-        useSourceFleetCargo: Boolean = false,
-        selectionSpec: LootDispatchCargoSelectionSpec? = null
-    ): List<MarketChoice> {
-        val record = records()[dispatchId] ?: return emptyList()
-        val evaluationFleet = if (useSourceFleetCargo) {
-            findFleetByIdInternal(record.sourceFleetId)
-        } else {
-            findFleetByIdInternal(record.dispatchFleetId)
-        } ?: return emptyList()
-
-        val selections = collectSellableSelections(evaluationFleet.cargo, selectionSpec)
-        if (selections.isEmpty()) return emptyList()
-
-        return evaluateMarketChoices(evaluationFleet, selections)
-            .sortedByDescending { it.score }
-            .take(limit.coerceAtLeast(1))
-    }
-
-    private fun findBestMarketChoiceForDispatchInternal(
-        dispatchId: String,
-        useSourceFleetCargo: Boolean,
-        selectionSpec: LootDispatchCargoSelectionSpec
-    ): MarketChoice? {
-        return listMarketChoicesForDispatchInternal(
-            dispatchId = dispatchId,
-            limit = 1,
-            useSourceFleetCargo = useSourceFleetCargo,
-            selectionSpec = selectionSpec
-        ).firstOrNull()
-    }
-
-    private fun findMarketChoiceForDispatchTargetInternal(
-        dispatchId: String,
-        marketId: String,
-        useSourceFleetCargo: Boolean,
-        selectionSpec: LootDispatchCargoSelectionSpec
-    ): MarketChoice? {
-        val record = records()[dispatchId] ?: return null
-        val evaluationFleet = if (useSourceFleetCargo) {
-            findFleetByIdInternal(record.sourceFleetId)
-        } else {
-            findFleetByIdInternal(record.dispatchFleetId)
-        } ?: return null
-
-        val selections = collectSellableSelections(evaluationFleet.cargo, selectionSpec)
-        if (selections.isEmpty()) return null
-
-        return evaluateMarketChoices(evaluationFleet, selections)
-            .firstOrNull { it.marketId == marketId }
-    }
-
-    private fun buildCommodityPickerCargoInternal(
-        dispatchId: String,
-        useSourceFleetCargo: Boolean = true
-    ): CargoAPI {
-        val empty = Global.getFactory().createCargo(false)
-        val record = records()[dispatchId] ?: return empty
-        val fleet = if (useSourceFleetCargo) {
-            findFleetByIdInternal(record.sourceFleetId)
-        } else {
-            findFleetByIdInternal(record.dispatchFleetId)
-        } ?: return empty
-
-        val copy = fleet.cargo.createCopy()
-
-        for (stack in copy.stacksCopy) {
-            if (stack.isCommodityStack) {
-                val commodityId = stack.commodityId ?: continue
-                if (!LootDispatchSellableCargoRules.isSellableCommodity(commodityId)) {
-                    copy.removeCommodity(commodityId, stack.size)
-                }
-            }
-        }
-
-        copy.removeEmptyStacks()
-        copy.sort()
-        return copy
-    }
-
-    private fun buildCargoSelectionSpecInternal(cargo: CargoAPI): LootDispatchCargoSelectionSpec {
-        val quantities = LinkedHashMap<LootDispatchCargoKey, Float>()
-        for (selection in collectSellableSelections(cargo)) {
-            quantities[selection.key] = selection.quantity
-        }
-        return LootDispatchCargoSelectionSpec(quantities)
-    }
-
-    fun completeDispatch(dispatchId: String, reason: String = "Completed") {
-        val record = records().remove(dispatchId) ?: return
-        val fleet = findFleetByIdInternal(record.dispatchFleetId)
-        if (fleet != null) {
-            fleet.memoryWithoutUpdate.unset(MEM_KEY_SCRIPT_INSTANCE)
-            fleet.memoryWithoutUpdate.unset(MEM_KEY_DISPATCH_ID)
-            safelyDespawnDispatchFleet(fleet)
-        }
-        Global.getLogger(this::class.java).info("Dispatch $dispatchId completed: $reason")
-    }
-
-    fun failDispatch(dispatchId: String, reason: String) {
-        val record = records()[dispatchId] ?: return
-        updateStage(dispatchId, DispatchStage.FAILED, reason)
-
-        val fleet = findFleetByIdInternal(record.dispatchFleetId)
-        if (fleet != null) {
-            val source = findFleetByIdInternal(record.sourceFleetId) ?: Global.getSector().playerFleet
-            if (source != null) {
-                mergeAllCargo(fleet.cargo, source.cargo)
-            }
-        }
-        completeDispatch(dispatchId, "Failed: $reason")
-    }
-
-    private fun restoreAfterLoad() {
-        val logger = Global.getLogger(this::class.java)
-        val toRemove = mutableListOf<String>()
-
-        for ((dispatchId, record) in records().toMap()) {
-            if (record.stage == DispatchStage.DONE || record.stage == DispatchStage.FAILED) {
-                toRemove += dispatchId
-                continue
-            }
-
-            if (record.stage == DispatchStage.PENDING_SPAWN || record.dispatchFleetId.isBlank()) {
-                scheduleSpawn(dispatchId, record.sourceFleetId, 0.2f)
-                continue
-            }
-
-            val fleet = findFleetByIdInternal(record.dispatchFleetId)
-            if (fleet == null) {
-                logger.warn("Dispatch record $dispatchId has no fleet, removing stale record")
-                toRemove += dispatchId
-                continue
-            }
-
-            fleet.memoryWithoutUpdate.unset(MEM_KEY_SCRIPT_INSTANCE)
-            if (fleet.memoryWithoutUpdate.getString(MEM_KEY_DISPATCH_ID).isNullOrBlank()) {
-                fleet.memoryWithoutUpdate.set(MEM_KEY_DISPATCH_ID, dispatchId)
-            }
-            fleet.addScript(LootDispatchFleetScript(dispatchId))
-        }
-
-        for (id in toRemove) {
-            records().remove(id)
+            fleet.clearAssignments()
+            fleet.addAssignment(FleetAssignment.GO_TO_LOCATION, point, ORDER_DAYS, Text.get("dispatch.activity.standingDown"))
         }
     }
 
-    private fun findFleetByIdInternal(fleetId: String?): CampaignFleetAPI? {
-        if (fleetId.isNullOrBlank()) return null
-        val sector = Global.getSector()
-        for (location in sector.allLocations) {
-            for (fleet in location.fleets) {
-                if (fleet.id == fleetId) return fleet
-            }
+    // --- dialog actions ------------------------------------------------------------------------
+
+    /** Moves the selected items from the player to the dispatch fleet and records them in the manifest. */
+    fun transfer(recordId: String, items: Map<theinvisiblehand.core.dispatch.CargoKey, Float>): Int {
+        val record = records[recordId] ?: return 0
+        val fleet = Fleets.byId(record.fleetId) ?: return 0
+        val player = Global.getSector().playerFleet
+        var moved = 0f
+        for ((key, quantity) in items) {
+            val amount = CargoRules.move(player.cargo, fleet.cargo, key, quantity)
+            if (amount <= 0f) continue
+            val existing = record.manifest.firstOrNull { it.key == key }
+            if (existing != null) existing.quantity += amount
+            else record.manifest += ManifestLine(key.kind, key.id, key.data, amount)
+            moved += amount
         }
-        return null
+        player.cargo.removeEmptyStacks()
+        return moved.toInt()
     }
 
-    private fun findMarketByIdInternal(marketId: String?): MarketAPI? {
-        if (marketId.isNullOrBlank()) return null
-        return Global.getSector().economy.getMarket(marketId)
-    }
-
-    private fun pickFallbackMarketForCurrentCargoInternal(sourceFleet: CampaignFleetAPI): MarketAPI? {
-        val selections = collectSellableSelections(sourceFleet.cargo)
-        if (selections.isEmpty()) return findNearestAccessibleMarket(sourceFleet)
-
-        return evaluateMarketChoices(sourceFleet, selections)
-            .maxByOrNull { it.score }
-            ?.let { findMarketByIdInternal(it.marketId) }
-            ?: findNearestAccessibleMarket(sourceFleet)
-    }
-
-    fun executeSaleAtMarket(dispatchId: String, dispatchFleet: CampaignFleetAPI, market: MarketAPI): SellExecutionResult {
-        val cargo = dispatchFleet.cargo
-        val stacks = cargo.stacksCopy
-        val record = records()[dispatchId]
-
-        var totalRevenue = 0f
-        var soldUnits = 0
-        val soldGoodsNames = LinkedHashSet<String>()
-
-        val tariffMultiplier = (1f - market.tariff.modifiedValue).coerceIn(0.1f, 1f)
-
-        for (stack in stacks) {
-            if (stack.isCommodityStack) {
-                val commodityId = stack.commodityId ?: continue
-                if (!LootDispatchSellableCargoRules.isSellableCommodity(commodityId)) continue
-
-                val qty = stack.size
-                if (qty <= 0f) continue
-
-                val sellPrice = market.getDemandPrice(commodityId, qty.toDouble(), true)
-                if (sellPrice > 0f) {
-                    totalRevenue += sellPrice
-                    soldUnits += qty.toInt()
-                    soldGoodsNames += Misc.ucFirst(stack.displayName)
-                    cargo.removeCommodity(commodityId, qty)
-                }
-                continue
-            }
-
-            if (stack.isWeaponStack) {
-                val weaponId = stack.data as? String ?: continue
-                if (!LootDispatchSellableCargoRules.isSellableWeapon(weaponId)) continue
-                val qty = stack.size
-                if (qty <= 0f) continue
-                val sellValue = stack.baseValuePerUnit * qty * tariffMultiplier
-                if (sellValue > 0f) {
-                    totalRevenue += sellValue
-                    soldUnits += qty.toInt()
-                    soldGoodsNames += Misc.ucFirst(stack.displayName)
-                    cargo.removeItems(stack.type, stack.data, qty)
-                }
-                continue
-            }
-
-            if (stack.isFighterWingStack) {
-                val fighterId = stack.data as? String ?: continue
-                if (!LootDispatchSellableCargoRules.isSellableFighter(fighterId)) continue
-                val qty = stack.size
-                if (qty <= 0f) continue
-                val sellValue = stack.baseValuePerUnit * qty * tariffMultiplier
-                if (sellValue > 0f) {
-                    totalRevenue += sellValue
-                    soldUnits += qty.toInt()
-                    soldGoodsNames += Misc.ucFirst(stack.displayName)
-                    cargo.removeItems(stack.type, stack.data, qty)
-                }
-                continue
-            }
-
-            if (stack.isSpecialStack) {
-                val specialData = stack.data as? SpecialItemData ?: continue
-                if (!LootDispatchSellableCargoRules.isSellableSpecialItem(specialData.id, specialData.data)) continue
-                val qty = stack.size
-                if (qty <= 0f) continue
-                val sellValue = stack.baseValuePerUnit * qty * tariffMultiplier
-                if (sellValue > 0f) {
-                    totalRevenue += sellValue
-                    soldUnits += qty.toInt()
-                    cargo.removeItems(stack.type, stack.data, qty)
-                }
-            }
-        }
-
-        cargo.removeEmptyStacks()
-
-        val creditRecipient = record?.sourceFleetId?.let { findFleetByIdInternal(it) } ?: Global.getSector().playerFleet
-        if (creditRecipient != null && totalRevenue > 0f) {
-            creditRecipient.cargo.credits.add(totalRevenue)
-        }
-        if (creditRecipient != null && !cargo.isEmpty) {
-            mergeAllCargo(cargo, creditRecipient.cargo)
-        }
-        cargo.removeEmptyStacks()
-
-        val result = SellExecutionResult(
-            totalRevenue = totalRevenue,
-            soldUnits = soldUnits,
-            hasRemainingCargo = !cargo.isEmpty,
-            soldGoodsLabel = LootDispatchNotificationFormatter.summarizeSoldGoodsName(soldGoodsNames)
-        )
-        if (record != null) {
-            record.recordSaleResult(result)
-            if (!record.saleNotificationSent) {
-                val creditedAmount = Misc.getDGSCredits(record.totalRevenueEarned)
-                val marketColor = market.textColorForFactionOrPlanet ?: Misc.getHighlightColor()
-                sendNotification(
-                    LootDispatchNotificationFormatter.createSaleCompletedContent(
-                        marketName = market.name,
-                        marketColor = marketColor,
-                        soldUnits = record.totalUnitsSold,
-                        soldGoodsLabel = record.soldGoodsLabel.ifBlank { "mixed" },
-                        soldGoodsColor = Misc.getHighlightColor(),
-                        creditedAmount = creditedAmount,
-                        creditedAmountColor = Misc.getPositiveHighlightColor()
-                    )
-                )
-                record.saleNotificationSent = true
-            }
-        }
-        return result
-    }
-
-    private fun mergeAllCargo(from: CargoAPI, to: CargoAPI) {
-        for (stack in from.stacksCopy) {
-            when {
-                stack.isCommodityStack -> to.addCommodity(stack.commodityId, stack.size)
-                stack.isWeaponStack -> to.addWeapons(stack.data as String, stack.size.toInt())
-                stack.isFighterWingStack -> to.addFighters(stack.data as String, stack.size.toInt())
-                stack.isSpecialStack -> to.addSpecial(stack.data as SpecialItemData, stack.size)
-            }
-        }
-        from.clear()
-    }
-
-    private fun collectSellableSelections(
-        cargo: CargoAPI,
-        selectionSpec: LootDispatchCargoSelectionSpec? = null
-    ): List<SellableSelection> {
-        val selections = mutableListOf<SellableSelection>()
-
-        for (stack in cargo.stacksCopy) {
-            if (stack.isCommodityStack) {
-                val commodityId = stack.commodityId ?: continue
-                val key = LootDispatchCargoKey.Commodity(commodityId)
-                val availableQty = stack.size
-                if (availableQty <= 0f) continue
-                if (!LootDispatchSellableCargoRules.isSellableCommodity(commodityId)) continue
-                val qty = selectionSpec?.selectedQuantityFor(key, availableQty) ?: availableQty
-                if (qty <= 0f) continue
-                selections += SellableSelection(key, SelectionKind.COMMODITY, qty, commodityId = commodityId, baseValuePerUnit = stack.baseValuePerUnit.toFloat())
-                continue
-            }
-            if (stack.isWeaponStack) {
-                val weaponId = stack.data as? String ?: continue
-                val key = LootDispatchCargoKey.Weapon(weaponId)
-                val availableQty = stack.size.toFloat()
-                if (availableQty <= 0f) continue
-                val qty = selectionSpec?.selectedQuantityFor(key, availableQty) ?: availableQty
-                if (qty <= 0f) continue
-                selections += SellableSelection(key, SelectionKind.WEAPON, qty, weaponId = weaponId, baseValuePerUnit = stack.baseValuePerUnit.toFloat())
-                continue
-            }
-            if (stack.isFighterWingStack) {
-                val fighterId = stack.data as? String ?: continue
-                val key = LootDispatchCargoKey.Fighter(fighterId)
-                val availableQty = stack.size.toFloat()
-                if (availableQty <= 0f) continue
-                val qty = selectionSpec?.selectedQuantityFor(key, availableQty) ?: availableQty
-                if (qty <= 0f) continue
-                selections += SellableSelection(key, SelectionKind.FIGHTER, qty, fighterId = fighterId, baseValuePerUnit = stack.baseValuePerUnit.toFloat())
-                continue
-            }
-            if (stack.isSpecialStack) {
-                val specialData = stack.data as? SpecialItemData ?: continue
-                val key = LootDispatchCargoKey.Special(specialData.id, specialData.data)
-                val availableQty = stack.size
-                if (availableQty <= 0f) continue
-                val qty = selectionSpec?.selectedQuantityFor(key, availableQty) ?: availableQty
-                if (qty <= 0f) continue
-                selections += SellableSelection(key, SelectionKind.SPECIAL, qty, specialData = specialData, baseValuePerUnit = stack.baseValuePerUnit.toFloat())
-            }
-        }
-        return selections
-    }
-
-    private fun addSelectionToCargo(selection: SellableSelection, cargo: CargoAPI) {
-        when (selection.kind) {
-            SelectionKind.COMMODITY -> cargo.addCommodity(selection.commodityId ?: return, selection.quantity)
-            SelectionKind.WEAPON -> cargo.addWeapons(selection.weaponId ?: return, selection.quantity.toInt())
-            SelectionKind.FIGHTER -> cargo.addFighters(selection.fighterId ?: return, selection.quantity.toInt())
-            SelectionKind.SPECIAL -> cargo.addSpecial(selection.specialData ?: return, selection.quantity)
+    fun launch(recordId: String, marketId: String) {
+        val record = records[recordId] ?: return
+        val market = Markets.byId(marketId) ?: return
+        record.targetMarketId = marketId
+        record.stage = DispatchStage.TRAVELING
+        notify("dispatch.notify.launchedTitle") {
+            Text.line(this, "dispatch.notify.destination", listOf(market.name to (market.textColorForFactionOrPlanet ?: hl())))
         }
     }
 
-    private fun transferSelection(selection: SellableSelection, from: CargoAPI, to: CargoAPI): Float {
-        return when (selection.kind) {
-            SelectionKind.COMMODITY -> {
-                val commodityId = selection.commodityId ?: return 0f
-                val available = from.getCommodityQuantity(commodityId)
-                val qty = min(selection.quantity, available)
-                if (qty <= 0f) return 0f
-                from.removeCommodity(commodityId, qty)
-                to.addCommodity(commodityId, qty)
-                qty
-            }
-            SelectionKind.WEAPON -> {
-                val id = selection.weaponId ?: return 0f
-                val qty = min(selection.quantity.toInt(), from.getNumWeapons(id))
-                if (qty <= 0) return 0f
-                from.removeWeapons(id, qty)
-                to.addWeapons(id, qty)
-                qty.toFloat()
-            }
-            SelectionKind.FIGHTER -> {
-                val id = selection.fighterId ?: return 0f
-                val qty = min(selection.quantity.toInt(), from.getNumFighters(id))
-                if (qty <= 0) return 0f
-                from.removeFighters(id, qty)
-                to.addFighters(id, qty)
-                qty.toFloat()
-            }
-            SelectionKind.SPECIAL -> {
-                val specialData = selection.specialData ?: return 0f
-                val qty = selection.quantity
-                if (qty <= 0f) return 0f
-                from.removeItems(CargoAPI.CargoItemType.SPECIAL, specialData, qty)
-                to.addSpecial(specialData, qty)
-                qty
-            }
-        }
+    /** The player cancelled from the dialog, before handing over any cargo; the fleet just leaves. */
+    fun cancel(recordId: String) {
+        records[recordId]?.stage = DispatchStage.STANDING_DOWN
     }
 
-    private fun evaluateMarketChoices(
-        sourceFleet: CampaignFleetAPI,
-        selections: List<SellableSelection>
-    ): List<MarketChoice> {
-        val economy = Global.getSector().economy
-        val candidates = economy.marketsCopy.filter { market ->
-            !market.isHidden &&
-                sourceFleet.faction?.isHostileTo(market.faction) != true &&
-                market.hasSubmarket(Submarkets.SUBMARKET_OPEN) &&
-                market.primaryEntity != null
-        }
-        if (candidates.isEmpty()) return emptyList()
+    // --- helpers -------------------------------------------------------------------------------
 
-        val supplyCostPerDay = sourceFleet.logistics.totalSuppliesPerDay
-        val supplyBasePrice = economy.getCommoditySpec(Commodities.SUPPLIES)?.basePrice ?: 30f
-        val fuelCostPerLY = sourceFleet.logistics.fuelCostPerLightYear
-        val fuelBasePrice = economy.getCommoditySpec(Commodities.FUEL)?.basePrice ?: 25f
-
-        val choices = ArrayList<MarketChoice>(candidates.size)
-        for (market in candidates) {
-            val entity = market.primaryEntity ?: continue
-            val days = max(RouteLocationCalculator.getTravelDays(sourceFleet, entity), 1f)
-            val distLY = Misc.getDistanceLY(sourceFleet, entity)
-            val travelCost = (supplyCostPerDay * days * supplyBasePrice) + (fuelCostPerLY * distLY * fuelBasePrice)
-            val estimatedSell = estimateSellRevenue(market, selections)
-            val estimatedProfit = estimatedSell - travelCost
-            val score = estimatedProfit
-            choices += MarketChoice(market.id, market.name, estimatedSell, estimatedProfit, days, score)
-        }
-        return choices
+    private fun handBack(record: DispatchRecord, fleet: CampaignFleetAPI, player: CampaignFleetAPI) {
+        CargoRules.moveManifest(record.manifest, fleet.cargo, player.cargo)
+        record.manifest.removeAll { it.quantity <= 0f }
     }
 
-    private fun estimateSellRevenue(market: MarketAPI, selections: List<SellableSelection>): Float {
-        var total = 0f
-        val tariffMultiplier = (1f - market.tariff.modifiedValue).coerceIn(0.1f, 1f)
-        for (selection in selections) {
-            when (selection.kind) {
-                SelectionKind.COMMODITY -> {
-                    val commodityId = selection.commodityId ?: continue
-                    total += market.getDemandPrice(commodityId, selection.quantity.toDouble(), true)
-                }
-                SelectionKind.WEAPON, SelectionKind.FIGHTER, SelectionKind.SPECIAL -> {
-                    total += selection.baseValuePerUnit * selection.quantity * tariffMultiplier
-                }
-            }
+    private fun finish(record: DispatchRecord, notifyKey: String?) {
+        records.remove(record.id)
+        Fleets.byId(record.fleetId)?.let { fleet ->
+            if (fleet.isAlive) fleet.despawn(FleetDespawnReason.OTHER, null)
         }
-        return total
+        if (notifyKey != null) notify(notifyKey) {}
     }
 
-    private fun createDispatchFleet(sourceFleet: CampaignFleetAPI): CampaignFleetAPI? {
+    /** Creates an empty-holds freighter group flying for the player. */
+    private fun createFleet(player: CampaignFleetAPI): CampaignFleetAPI? {
         val params = FleetParamsV3(
-            sourceFleet.location,
-            sourceFleet.faction.id,
-            null,
-            FleetTypes.TRADE_SMALL,
-            0f,
-            40f,
-            10f,
-            0f,
-            0f,
-            0f,
-            0f
+            player.locationInHyperspace, Factions.INDEPENDENT, null, FleetTypes.TRADE_SMALL,
+            0f, FREIGHTER_POINTS, TANKER_POINTS, 0f, 0f, 0f, 0f,
         )
         val fleet = FleetFactoryV3.createFleet(params) ?: return null
-        fleet.name = "${sourceFleet.name} - Loot Dispatch"
+        if (fleet.fleetData.membersListCopy.isEmpty()) return null
+        fleet.setFaction(Factions.PLAYER, true)
+        fleet.name = Text.format("dispatch.fleetName", player.name)
         fleet.isNoFactionInName = true
-        fleet.setAIMode(true)
         fleet.setNoAutoDespawn(true)
+        // Only the manifest belongs to the player; generated trade goods would otherwise be sold for free.
+        fleet.cargo.clear()
         return fleet
     }
 
-    private fun findNearestAccessibleMarket(sourceFleet: CampaignFleetAPI): MarketAPI? {
-        val markets = Global.getSector().economy.marketsCopy.filter { market ->
-            !market.isHidden &&
-                sourceFleet.faction?.isHostileTo(market.faction) != true &&
-                market.hasSubmarket(Submarkets.SUBMARKET_OPEN) &&
-                market.primaryEntity != null
+    private fun order(fleet: CampaignFleetAPI, type: FleetAssignment, target: SectorEntityToken, text: String) {
+        val current = fleet.currentAssignment
+        if (current != null && current.assignment == type && current.target === target) {
+            current.actionText = text
+            return
         }
-        return markets.minByOrNull { market -> Misc.getDistanceLY(sourceFleet, market.primaryEntity) }
+        fleet.clearAssignments()
+        fleet.addAssignment(type, target, ORDER_DAYS, text)
     }
 
-    private fun safelyDespawnDispatchFleet(fleet: CampaignFleetAPI) {
-        try {
-            Global.getSector().reportFleetDespawned(fleet, CampaignEventListener.FleetDespawnReason.OTHER, null)
-        } catch (_: Throwable) {
-        }
-        val location = fleet.containingLocation
-        if (location != null) {
-            location.removeEntity(fleet)
-        } else {
-            fleet.despawn(CampaignEventListener.FleetDespawnReason.OTHER, 0f)
-        }
+    private fun goodsLabel(record: DispatchRecord): String = record.soldGoodsLabel() ?: Text.get("dispatch.mixedGoods")
+
+    private fun notify(titleKey: String, lines: MessageIntel.() -> Unit) {
+        if (!ModSettings.current.notifications.dispatch) return
+        val message = MessageIntel(Text.get(titleKey), Misc.getBasePlayerColor())
+        message.lines()
+        message.icon = ICON
+        message.sound = "ui_intel_log_update"
+        Text.notify(message, null)
     }
 
-    private fun sendNotification(content: LootDispatchNotificationContent) {
-        val intel = MessageIntel(content.title, Misc.getBasePlayerColor())
-        for (line in content.lines) {
-            if (line.highlights.isNotEmpty()) {
-                intel.addLine(
-                    BaseIntelPlugin.BULLET + line.format,
-                    Misc.getTextColor(),
-                    line.highlights.toTypedArray(),
-                    *line.highlightColors.toTypedArray()
-                )
-            } else {
-                intel.addLine(BaseIntelPlugin.BULLET + line.format, Misc.getTextColor())
-            }
+    private fun hl() = Misc.getHighlightColor()
+
+    @Suppress("SENSELESS_COMPARISON")
+    private fun readResolve(): Any {
+        if (records == null) records = LinkedHashMap()
+        return this
+    }
+
+    companion object {
+        private const val serialVersionUID = 1L
+        private const val PERSIST_KEY = "tih_loot_dispatch_manager"
+        const val ICON = "graphics/icons/loot-dispatch.png"
+        const val MEM_DISPATCH_ID = "\$tih_loot_dispatch_id"
+
+        private const val SPAWN_DELAY_DAYS = 0.1f
+        private const val TICK_MIN_DAYS = 0.05f
+        private const val TICK_MAX_DAYS = 0.1f
+        private const val SPAWN_OFFSET = 150f
+        private const val MEET_DISTANCE = 350f
+        private const val HAIL_DISTANCE = 1000f
+        private const val FOLLOW_DISTANCE = 1200f
+        private const val ARRIVAL_DISTANCE = 300f
+        private const val DESPAWN_DISTANCE = 1800f
+        private const val STAND_DOWN_DISTANCE = 3500f
+        private const val PROMPT_COOLDOWN_DAYS = 1.5f
+        private const val ORDER_DAYS = 999f
+        private const val FREIGHTER_POINTS = 40f
+        private const val TANKER_POINTS = 10f
+        private val log = Global.getLogger(LootDispatchManager::class.java)
+
+        /** The sector's manager, created on first use. */
+        fun get(): LootDispatchManager {
+            val data = Global.getSector().persistentData
+            return data[PERSIST_KEY] as? LootDispatchManager ?: LootDispatchManager().also { data[PERSIST_KEY] = it }
         }
-        intel.icon = LootDispatchNotificationFormatter.ICON_PATH
-        intel.sound = "ui_intel_log_update"
-        Global.getSector().campaignUI.addMessage(intel)
+
+        /** Makes sure the manager runs; call once per game load. */
+        fun install() {
+            val sector = Global.getSector()
+            if (!sector.hasScript(LootDispatchManager::class.java)) sector.addScript(get())
+        }
     }
 }

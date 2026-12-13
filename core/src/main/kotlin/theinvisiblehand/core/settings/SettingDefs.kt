@@ -1,0 +1,106 @@
+package theinvisiblehand.core.settings
+
+import theinvisiblehand.core.settings.SettingTab.ADVANCED
+import theinvisiblehand.core.settings.SettingTab.DISPATCH
+import theinvisiblehand.core.settings.SettingTab.GENERAL
+import theinvisiblehand.core.settings.SettingTab.NOTIFICATIONS
+
+/**
+ * Every setting the mod reads. The JSON file, the LunaLib menu, validation and the
+ * defaults test are all driven by [ALL]; add a setting here and nowhere else.
+ */
+object SettingDefs {
+    // --- General -------------------------------------------------------------------------------
+    val MIN_PROFIT_PER_DAY = DoubleSetting("minProfitPerDay", 100.0, 0.0, 100_000.0, GENERAL)
+    val MAX_CREDITS_USAGE_PERCENT = DoubleSetting("maxCreditsUsagePercent", 100.0, 0.0, 100.0, GENERAL)
+    val COORDINATION_ENABLED = BooleanSetting("multiFleetCoordinationEnabled", true, GENERAL)
+    val RELOCATION_ENABLED = BooleanSetting("idle.relocationEnabled", true, GENERAL)
+    val RELOCATE_AFTER_DAYS = DoubleSetting("idle.relocateAfterDays", 10.0, 1.0, 365.0, GENERAL)
+
+    // --- Notifications -------------------------------------------------------------------------
+    val NOTIFY_BUY = BooleanSetting("notifications.buy", false, NOTIFICATIONS, "tih_notifyBuy")
+    val NOTIFY_SELL = BooleanSetting("notifications.sell", true, NOTIFICATIONS, "tih_notifySell")
+    val NOTIFY_OFFLOAD = BooleanSetting("notifications.offload", true, NOTIFICATIONS, "tih_notifyOffload")
+    val NOTIFY_IDLE = BooleanSetting("notifications.idle", true, NOTIFICATIONS, "tih_notifyIdle")
+    val NOTIFY_RELOCATION = BooleanSetting("notifications.relocation", true, NOTIFICATIONS, "tih_notifyRelocation")
+    val NOTIFY_DISPATCH = BooleanSetting("notifications.dispatch", true, NOTIFICATIONS, "tih_notifyDispatch")
+    val NOTIFY_FIRST_PURCHASE = BooleanSetting("notifications.firstPurchase", true, NOTIFICATIONS, "tih_notifyFirstPurchase")
+    val SUMMARY_DAYS = DoubleSetting("notifications.summaryDays", 7.0, 0.0, 90.0, NOTIFICATIONS, "tih_notifySummaryDays")
+    val IDLE_NOTICE_COOLDOWN_DAYS = DoubleSetting("idle.noticeCooldownDays", 5.0, 0.0, 365.0, NOTIFICATIONS)
+
+    // --- Loot dispatch -------------------------------------------------------------------------
+    val DISPATCH_MAX_ACTIVE = IntSetting("dispatch.maxActive", 2, 1, 10, DISPATCH, "tih_dispatchMaxActive")
+    val DISPATCH_PROTECTED_COMMODITIES = IdListSetting(
+        "dispatch.protectedCommodities",
+        listOf("alpha_core", "beta_core", "gamma_core"),
+        DISPATCH,
+        "tih_dispatchProtectedCommodities",
+    )
+
+    // --- Advanced: route search ----------------------------------------------------------------
+    val CACHE_REFRESH_DAYS = DoubleSetting("cacheRefreshDays", 1.0, 0.05, 30.0, ADVANCED)
+    val ROUTE_MAX_SOURCES = IntSetting("routeSearchMaxSourcesPerCommodity", 8, 1, 50, ADVANCED)
+    val ROUTE_MAX_DESTS = IntSetting("routeSearchMaxDestsPerCommodity", 8, 1, 50, ADVANCED)
+    val TRAVEL_CACHE_MAX_ENTRIES = IntSetting("travelCacheMaxEntries", 5000, 0, 100_000, ADVANCED)
+    val COMMODITY_BLACKLIST = IdListSetting("commodityBlacklist", emptyList(), ADVANCED)
+    val MARKET_BLACKLIST = IdListSetting("marketBlacklist", emptyList(), ADVANCED)
+    val TRADE_FUEL = BooleanSetting("tradeFuel", true, ADVANCED)
+    val RELOCATION_RADIUS_LY = DoubleSetting("idle.relocationRadiusLy", 10.0, 1.0, 100.0, ADVANCED)
+
+    // --- Advanced: multi-hop planning ----------------------------------------------------------
+    val LOOKAHEAD_DEPTH = IntSetting("multiHopLookaheadDepth", 2, 1, 3, ADVANCED)
+    val BEAM_WIDTH = IntSetting("multiHopBeamWidth", 5, 1, 20, ADVANCED)
+    val CANDIDATES_PER_HOP = IntSetting("multiHopCandidatesPerHop", 5, 1, 20, ADVANCED)
+    val FUTURE_DISCOUNT_PER_HOP = DoubleSetting("multiHopFutureDiscountPerHop", 0.85, 0.0, 1.0, ADVANCED)
+    val UNCERTAINTY_PENALTY_PER_DAY = DoubleSetting("multiHopUncertaintyPenaltyPerDay", 0.03, 0.0, 1.0, ADVANCED)
+
+    // --- Advanced: multi-fleet coordination ----------------------------------------------------
+    val REPLAN_COOLDOWN_DAYS = DoubleSetting("multiFleetReplanCooldownDays", 0.5, 0.0, 30.0, ADVANCED)
+    val PLANNING_SLOT_SPACING_DAYS = DoubleSetting("multiFleetPlanningSlotSpacingDays", 0.1, 0.0, 10.0, ADVANCED)
+
+    // --- Advanced: quantity and scoring --------------------------------------------------------
+    val QUANTITY_QUADRATIC = IntSetting("quantityScaling.quadratic", 200, 0, 100_000, ADVANCED, "tih_quantityScalingQuadratic")
+    val QUANTITY_LINEAR = IntSetting("quantityScaling.linear", 100, 0, 100_000, ADVANCED, "tih_quantityScalingLinear")
+    val EXCESS_BONUS_MAX = DoubleSetting("economyScoring.excessBonusMax", 0.05, 0.0, 2.0, ADVANCED)
+    val DEFICIT_BONUS_MAX = DoubleSetting("economyScoring.deficitBonusMax", 0.075, 0.0, 2.0, ADVANCED)
+    val DISRUPTION_BONUS = DoubleSetting("economyScoring.disruptionBonus", 0.2, 0.0, 2.0, ADVANCED)
+
+    // --- Advanced: resupply --------------------------------------------------------------------
+    val RESUPPLY_MIN_PROFIT_BUFFER = DoubleSetting(
+        "resupply.minProfitBuffer", 5000.0, 0.0, 10_000_000.0, ADVANCED, "tih_resupplyMinProfitBuffer",
+    )
+    val RESUPPLY_SUPPLIES_THRESHOLD = DoubleSetting(
+        "resupply.suppliesThreshold", 0.5, 0.0, 1.0, ADVANCED, "tih_resupplySuppliesThreshold",
+    )
+    val RESUPPLY_SUPPLIES_TARGET = DoubleSetting(
+        "resupply.suppliesTarget", 1.2, 0.0, 10.0, ADVANCED, "tih_resupplySuppliesTarget",
+    )
+    val RESUPPLY_FUEL_THRESHOLD = DoubleSetting(
+        "resupply.fuelThreshold", 0.5, 0.0, 1.0, ADVANCED, "tih_resupplyFuelThreshold",
+    )
+    val RESUPPLY_FUEL_TARGET = DoubleSetting(
+        "resupply.fuelTarget", 0.75, 0.0, 1.0, ADVANCED, "tih_resupplyFuelTarget",
+    )
+
+    // --- Advanced: history and fleet behaviour -------------------------------------------------
+    val HISTORY_MAX_SIZE = IntSetting("history.maxSize", 50, 1, 1000, ADVANCED, "tih_maxHistorySize")
+    val HISTORY_DISPLAY_COUNT = IntSetting("history.displayCount", 10, 1, 100, ADVANCED, "tih_displayHistoryCount")
+    val TRADE_MOD_DURATION = DoubleSetting("fleetBehavior.tradeModDuration", 30.0, 0.0, 365.0, ADVANCED)
+    val ARRIVAL_DISTANCE = DoubleSetting("fleetBehavior.arrivalDistance", 300.0, 50.0, 5000.0, ADVANCED)
+    val TASK_TIME_LIMIT = DoubleSetting("fleetBehavior.taskTimeLimit", 999_999.0, 1.0, 10_000_000.0, ADVANCED)
+
+    val ALL: List<SettingDef<*>> = listOf(
+        MIN_PROFIT_PER_DAY, MAX_CREDITS_USAGE_PERCENT, COORDINATION_ENABLED, RELOCATION_ENABLED, RELOCATE_AFTER_DAYS,
+        NOTIFY_BUY, NOTIFY_SELL, NOTIFY_OFFLOAD, NOTIFY_IDLE, NOTIFY_RELOCATION, NOTIFY_DISPATCH,
+        NOTIFY_FIRST_PURCHASE, SUMMARY_DAYS, IDLE_NOTICE_COOLDOWN_DAYS,
+        DISPATCH_MAX_ACTIVE, DISPATCH_PROTECTED_COMMODITIES,
+        CACHE_REFRESH_DAYS, ROUTE_MAX_SOURCES, ROUTE_MAX_DESTS, TRAVEL_CACHE_MAX_ENTRIES,
+        COMMODITY_BLACKLIST, MARKET_BLACKLIST, TRADE_FUEL, RELOCATION_RADIUS_LY,
+        LOOKAHEAD_DEPTH, BEAM_WIDTH, CANDIDATES_PER_HOP, FUTURE_DISCOUNT_PER_HOP, UNCERTAINTY_PENALTY_PER_DAY,
+        REPLAN_COOLDOWN_DAYS, PLANNING_SLOT_SPACING_DAYS,
+        QUANTITY_QUADRATIC, QUANTITY_LINEAR, EXCESS_BONUS_MAX, DEFICIT_BONUS_MAX, DISRUPTION_BONUS,
+        RESUPPLY_MIN_PROFIT_BUFFER, RESUPPLY_SUPPLIES_THRESHOLD, RESUPPLY_SUPPLIES_TARGET,
+        RESUPPLY_FUEL_THRESHOLD, RESUPPLY_FUEL_TARGET,
+        HISTORY_MAX_SIZE, HISTORY_DISPLAY_COUNT, TRADE_MOD_DURATION, ARRIVAL_DISTANCE, TASK_TIME_LIMIT,
+    )
+}

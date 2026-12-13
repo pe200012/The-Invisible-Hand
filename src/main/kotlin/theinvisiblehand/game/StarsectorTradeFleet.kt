@@ -1,0 +1,84 @@
+package theinvisiblehand.game
+
+import com.fs.starfarer.api.campaign.CampaignFleetAPI
+import com.fs.starfarer.api.campaign.FleetAssignment
+import com.fs.starfarer.api.campaign.SectorEntityToken
+import com.fs.starfarer.api.util.Misc
+import theinvisiblehand.autotrade.ActivityText
+import theinvisiblehand.config.ModSettings
+import theinvisiblehand.core.autotrade.Activity
+import theinvisiblehand.core.autotrade.TradeFleet
+import theinvisiblehand.core.trade.FleetLogistics
+
+/** [TradeFleet] backed by a Nexerelin special task group fleet. */
+class StarsectorTradeFleet(val fleet: CampaignFleetAPI) : TradeFleet {
+    override val id: String get() = fleet.id
+    override val name: String get() = fleet.name
+
+    override fun logistics(): FleetLogistics {
+        val cargo = fleet.cargo
+        return FleetLogistics(
+            cargoSpaceLeft = cargo.spaceLeft,
+            fuelSpaceLeft = (cargo.maxFuel - cargo.fuel).coerceAtLeast(0f),
+            suppliesPerDay = fleet.logistics.totalSuppliesPerDay,
+            fuelPerLy = fleet.logistics.fuelCostPerLightYear,
+        )
+    }
+
+    override fun quantityOf(commodityId: String): Float = fleet.cargo.getCommodityQuantity(commodityId)
+
+    override fun addCargo(commodityId: String, quantity: Float) = fleet.cargo.addCommodity(commodityId, quantity)
+
+    override fun removeCargo(commodityId: String, quantity: Float) {
+        fleet.cargo.removeCommodity(commodityId, quantity)
+        fleet.cargo.removeEmptyStacks()
+    }
+
+    override fun hasCargoToOffload(): Boolean = CargoRules.hasLooseCargo(fleet.cargo)
+
+    override fun cargoFull(): Boolean = fleet.cargo.spaceLeft <= 0f
+
+    /** Same rule as v1: within the arrival distance, or within three times it in the same location. */
+    override fun isAt(marketId: String): Boolean {
+        val target = StarsectorTradeMarkets.entity(marketId) ?: return false
+        val arrival = ModSettings.current.behavior.arrivalDistance
+        val distance = Misc.getDistance(fleet.location, target.location)
+        return distance < arrival || (fleet.containingLocation === target.containingLocation && distance < arrival * 3f)
+    }
+
+    override fun systemId(): String? = fleet.starSystem?.id
+
+    override fun hyperspacePositionLy(): Pair<Float, Float> {
+        val loc = fleet.locationInHyperspace
+        val perLy = Misc.getUnitsPerLightYear()
+        return loc.x / perLy to loc.y / perLy
+    }
+
+    override fun travelTo(marketId: String, activity: Activity) {
+        val target = StarsectorTradeMarkets.entity(marketId) ?: return
+        order(FleetAssignment.GO_TO_LOCATION, target, activity)
+    }
+
+    override fun hold(marketId: String?, activity: Activity) {
+        val target = marketId?.let { StarsectorTradeMarkets.entity(it) } ?: fleet
+        order(FleetAssignment.ORBIT_PASSIVE, target, activity)
+    }
+
+    /** Re-issues the order only when it changed, so the fleet does not stutter between ticks. */
+    private fun order(type: FleetAssignment, target: SectorEntityToken, activity: Activity) {
+        val text = ActivityText.of(activity)
+        val current = fleet.currentAssignment
+        if (current != null && current.assignment == type && current.target === target) {
+            current.actionText = text
+        } else {
+            fleet.clearAssignments()
+            fleet.addAssignment(type, target, ORDER_DAYS, text)
+        }
+        val from = ActivityText.origin(activity)
+        NexBridge.showActivity(fleet, ActivityText.status(activity), from, target, ModSettings.current.behavior.taskTimeLimitDays)
+    }
+
+    private companion object {
+        const val ORDER_DAYS = 999f
+    }
+}

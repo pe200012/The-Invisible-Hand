@@ -1,0 +1,182 @@
+package theinvisiblehand.autotrade
+
+import com.fs.starfarer.api.EveryFrameScript
+import com.fs.starfarer.api.Global
+import com.fs.starfarer.api.campaign.CampaignFleetAPI
+import com.fs.starfarer.api.util.IntervalUtil
+import com.fs.starfarer.api.util.Misc
+import theinvisiblehand.config.ModSettings
+import theinvisiblehand.core.autotrade.Activity
+import theinvisiblehand.core.autotrade.AgentContext
+import theinvisiblehand.core.autotrade.AgentPhase
+import theinvisiblehand.core.autotrade.AutoTradeAgent
+import theinvisiblehand.core.autotrade.TradeCoordinator
+import theinvisiblehand.core.autotrade.TradeSummary
+import theinvisiblehand.core.time.NEVER
+import theinvisiblehand.game.CampaignClock
+import theinvisiblehand.game.Fleets
+import theinvisiblehand.game.Markets
+import theinvisiblehand.game.NexBridge
+import theinvisiblehand.game.PlayerTreasury
+import theinvisiblehand.game.StarsectorTradeFleet
+import theinvisiblehand.game.StarsectorTradeMarkets
+import java.io.Serializable
+
+/**
+ * Drives every auto-trading fleet. One instance lives in the sector's persistent data and runs as a
+ * sector script. Saved: never rename or move this class.
+ */
+class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
+
+    enum class StartResult { STARTED, ALREADY_TRADING, NOT_A_TASK_GROUP }
+
+    enum class StopReason(val textKey: String, val playerOrdered: Boolean) {
+        PLAYER("intel.stopped.player", true),
+        TASK_REPLACED("intel.stopped.taskReplaced", false),
+        FLEET_LOST("intel.stopped.fleetLost", false),
+    }
+
+    private var agents: LinkedHashMap<String, AutoTradeAgent> = LinkedHashMap()
+    private var intels: HashMap<String, AutoTradeIntel> = HashMap()
+
+    /** Start of the period the next summary report covers. */
+    private var lastSummaryAt: Long = NEVER
+
+    @Transient
+    private var runtime: Runtime? = null
+
+    /** Objects rebuilt after loading; nothing in here is saved. */
+    private inner class Runtime {
+        val interval = IntervalUtil(TICK_MIN_DAYS, TICK_MAX_DAYS)
+        val coordinator = TradeCoordinator({ agents.values }, CampaignClock, { ModSettings.current }, PlayerTreasury)
+        val notifications = TradeNotifications { intels[it] }
+    }
+
+    private fun runtime(): Runtime = runtime ?: Runtime().also { runtime = it }
+
+    fun agent(fleetId: String): AutoTradeAgent? = agents[fleetId]
+
+    fun isTrading(fleetId: String): Boolean = fleetId in agents
+
+    fun start(fleet: CampaignFleetAPI, stagingMarketId: String?): StartResult {
+        if (isTrading(fleet.id)) return StartResult.ALREADY_TRADING
+        val phase = if (stagingMarketId != null) AgentPhase.STAGING else AgentPhase.OFFLOADING
+        val agent = AutoTradeAgent(fleet.id, phase, CampaignClock.now(), stagingMarketId)
+        val status = ActivityText.status(Activity.WaitingToPlan)
+        if (!NexBridge.assignAutoTradeTask(fleet, ModSettings.current.behavior.taskTimeLimitDays, status)) {
+            return StartResult.NOT_A_TASK_GROUP
+        }
+        adopt(fleet, agent, intel = null)
+        return StartResult.STARTED
+    }
+
+    /** Registers an agent, e.g. one migrated from a v1 save. A new intel entry is created when [intel] is null. */
+    fun adopt(fleet: CampaignFleetAPI, agent: AutoTradeAgent, intel: AutoTradeIntel?) {
+        agents[fleet.id] = agent
+        fleet.memoryWithoutUpdate.set(MEM_TRADING, true)
+        Fleets.applySafetyFlags(fleet)
+        val entry = intel ?: AutoTradeIntel(fleet.id, fleet.name)
+        intels[fleet.id] = entry
+        val manager = Global.getSector().intelManager
+        if (!manager.hasIntel(entry)) manager.addIntel(entry, true)
+    }
+
+    fun stop(fleetId: String, reason: StopReason) {
+        agents.remove(fleetId) ?: return
+        val fleet = Fleets.byId(fleetId)
+        if (fleet != null) {
+            fleet.memoryWithoutUpdate.unset(MEM_TRADING)
+            Fleets.clearSafetyFlags(fleet)
+            if (reason.playerOrdered) {
+                fleet.clearAssignments()
+                NexBridge.releaseToOrbit(fleet, Markets.nearest(fleet)?.primaryEntity)
+            }
+        }
+        intels.remove(fleetId)?.markStopped(reason.textKey)
+        log.info("Auto-trade stopped for $fleetId: $reason")
+    }
+
+    override fun advance(amount: Float) {
+        val rt = runtime()
+        rt.interval.advance(Misc.getDays(amount))
+        if (!rt.interval.intervalElapsed()) return
+
+        val settings = ModSettings.current
+        for (agent in rt.coordinator.inPlanningOrder()) {
+            val fleet = Fleets.byId(agent.fleetId)
+            if (fleet == null) {
+                stop(agent.fleetId, StopReason.FLEET_LOST)
+                continue
+            }
+            if (!NexBridge.holdsAutoTradeTask(fleet)) {
+                stop(agent.fleetId, StopReason.TASK_REPLACED)
+                continue
+            }
+            Fleets.applySafetyFlags(fleet)
+            val context = AgentContext(
+                clock = CampaignClock,
+                settings = settings,
+                markets = StarsectorTradeMarkets.forFaction(fleet.faction),
+                treasury = PlayerTreasury,
+                coordinator = rt.coordinator,
+                events = rt.notifications,
+                diagnosticsLog = { f, d -> log.info("${f.name}: no route; $d") },
+            )
+            try {
+                agent.tick(StarsectorTradeFleet(fleet), context)
+            } catch (e: RuntimeException) {
+                // One broken fleet must not stop the others or crash the campaign.
+                log.error("Auto-trade tick failed for ${fleet.name} in $agent", e)
+            }
+        }
+        reportIfDue(settings.notifications.summaryDays)
+    }
+
+    private fun reportIfDue(periodDays: Float) {
+        if (periodDays <= 0f) return
+        if (lastSummaryAt == NEVER) {
+            lastSummaryAt = CampaignClock.now()
+            return
+        }
+        if (CampaignClock.daysSince(lastSummaryAt) < periodDays) return
+        val summary = TradeSummary.of(agents.values, lastSummaryAt)
+        lastSummaryAt = CampaignClock.now()
+        if (summary.fleets > 0) runtime().notifications.summary(summary, periodDays)
+    }
+
+    override fun isDone(): Boolean = false
+
+    override fun runWhilePaused(): Boolean = false
+
+    @Suppress("SENSELESS_COMPARISON")
+    private fun readResolve(): Any {
+        if (agents == null) agents = LinkedHashMap()
+        if (intels == null) intels = HashMap()
+        if (lastSummaryAt == 0L) lastSummaryAt = NEVER // absent from saves made before the field existed
+        return this
+    }
+
+    companion object {
+        private const val serialVersionUID = 1L
+        private const val PERSIST_KEY = "tih_auto_trade_manager"
+
+        /** Fleet memory flag; rules.csv shows "Stop auto-trading" while it is set. The v1 key is kept. */
+        const val MEM_TRADING = "\$tih_trading"
+
+        private const val TICK_MIN_DAYS = 0.25f
+        private const val TICK_MAX_DAYS = 0.35f
+        private val log = Global.getLogger(AutoTradeManager::class.java)
+
+        /** The sector's manager, created on first use. */
+        fun get(): AutoTradeManager {
+            val data = Global.getSector().persistentData
+            return data[PERSIST_KEY] as? AutoTradeManager ?: AutoTradeManager().also { data[PERSIST_KEY] = it }
+        }
+
+        /** Makes sure the manager runs; call once per game load. */
+        fun install() {
+            val sector = Global.getSector()
+            if (!sector.hasScript(AutoTradeManager::class.java)) sector.addScript(get())
+        }
+    }
+}

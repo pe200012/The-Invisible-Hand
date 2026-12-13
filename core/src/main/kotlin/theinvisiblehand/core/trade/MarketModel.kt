@@ -1,0 +1,93 @@
+package theinvisiblehand.core.trade
+
+/** Per-unit player prices (tariffs included) and market flow for one commodity at one market. */
+data class CommodityQuote(
+    val unitBuyPrice: Float,
+    val unitSellPrice: Float,
+    val excess: Int,
+    val deficit: Int,
+)
+
+/**
+ * A market a fleet may trade at, captured when the economy snapshot was taken.
+ * [hyperX] and [hyperY] are the hyperspace position in light-years.
+ */
+class MarketView(
+    val id: String,
+    val name: String,
+    val size: Int,
+    val systemId: String?,
+    val hyperX: Float,
+    val hyperY: Float,
+    val disrupted: Boolean,
+    val quotes: Map<String, CommodityQuote>,
+) {
+    fun quote(commodityId: String): CommodityQuote? = quotes[commodityId]
+
+    fun lyTo(other: MarketView): Float {
+        val dx = hyperX - other.hyperX
+        val dy = hyperY - other.hyperY
+        return kotlin.math.sqrt(dx * dx + dy * dy)
+    }
+
+    override fun toString(): String = "MarketView($id)"
+}
+
+/** [storedAsFuel] commodities occupy fuel tanks instead of cargo holds. */
+data class CommodityInfo(
+    val id: String,
+    val cargoSpacePerUnit: Float,
+    val storedAsFuel: Boolean,
+)
+
+/** Free capacity and running costs of a fleet. */
+data class FleetLogistics(
+    val cargoSpaceLeft: Float,
+    val fuelSpaceLeft: Float,
+    val suppliesPerDay: Float,
+    val fuelPerLy: Float,
+) {
+    fun capacityFor(commodity: CommodityInfo): Float =
+        if (commodity.storedAsFuel) fuelSpaceLeft else cargoSpaceLeft
+}
+
+/** Base prices used to value the supplies and fuel a trip consumes. */
+data class UnitCosts(val supplies: Float, val fuel: Float)
+
+/** Travel estimates. "Fleet" means the fleet's current position. */
+interface TravelModel {
+    fun daysFromFleet(marketId: String): Float
+    fun lyFromFleet(marketId: String): Float
+    fun days(fromMarketId: String, toMarketId: String): Float
+    fun ly(fromMarketId: String, toMarketId: String): Float
+}
+
+/** Total player prices for a quantity; these are not linear in the quantity. */
+interface PriceModel {
+    fun buyTotal(marketId: String, commodityId: String, quantity: Int): Float
+    fun sellTotal(marketId: String, commodityId: String, quantity: Int): Float
+}
+
+/** Excess (at sources) and deficit (at destinations) that other legs already claimed. */
+class FlowUsage private constructor(
+    private val excessUsed: MutableMap<String, Int>,
+    private val deficitUsed: MutableMap<String, Int>,
+) {
+    constructor() : this(HashMap(), HashMap())
+
+    fun excessUsed(marketId: String, commodityId: String): Int = excessUsed[key(marketId, commodityId)] ?: 0
+
+    fun deficitUsed(marketId: String, commodityId: String): Int = deficitUsed[key(marketId, commodityId)] ?: 0
+
+    fun claimExcess(marketId: String, commodityId: String, amount: Int) {
+        if (amount > 0) excessUsed.merge(key(marketId, commodityId), amount) { a, b -> a + b }
+    }
+
+    fun claimDeficit(marketId: String, commodityId: String, amount: Int) {
+        if (amount > 0) deficitUsed.merge(key(marketId, commodityId), amount) { a, b -> a + b }
+    }
+
+    fun copy(): FlowUsage = FlowUsage(HashMap(excessUsed), HashMap(deficitUsed))
+
+    private fun key(marketId: String, commodityId: String) = "$marketId|$commodityId"
+}

@@ -1,0 +1,449 @@
+package theinvisiblehand.core.autotrade
+
+import theinvisiblehand.core.settings.TIHSettings
+import theinvisiblehand.core.time.GameClock
+import theinvisiblehand.core.time.NEVER
+import theinvisiblehand.core.time.daysSinceOrInfinity
+import theinvisiblehand.core.trade.Commitment
+import theinvisiblehand.core.trade.FlowUsage
+import theinvisiblehand.core.trade.Relocation
+import theinvisiblehand.core.trade.RouteSearch
+import theinvisiblehand.core.trade.SearchDiagnostics
+import theinvisiblehand.core.trade.TradePlan
+import theinvisiblehand.core.trade.TradePlanner
+import java.io.Serializable
+import kotlin.math.min
+
+/** Everything an agent needs besides its fleet. */
+class AgentContext(
+    val clock: GameClock,
+    val settings: TIHSettings,
+    val markets: TradeMarkets,
+    val treasury: Treasury,
+    val coordinator: CoordinatorView,
+    val events: AgentEventSink,
+    /** Receives search diagnostics when planning fails; the game layer logs them. */
+    val diagnosticsLog: (TradeFleet, SearchDiagnostics) -> Unit = { _, _ -> },
+)
+
+/** How an agent sees the other fleets. */
+interface CoordinatorView {
+    fun budgetFor(fleetId: String): Float
+
+    fun flowFor(fleetId: String): FlowUsage
+
+    /** False while another fleet holds the planning slot or this fleet planned too recently. */
+    fun mayPlan(agent: AutoTradeAgent): Boolean
+}
+
+/**
+ * The trading state of one fleet, and the state machine that advances it.
+ * Persisted; see the rules at the top of AgentState.kt.
+ */
+class AutoTradeAgent(
+    val fleetId: String,
+    phase: AgentPhase,
+    startedAt: Long,
+    stagingMarketId: String? = null,
+) : Serializable {
+
+    var phase: AgentPhase = phase
+        private set
+
+    /** The leg being executed; set in [AgentPhase.TO_SOURCE] and [AgentPhase.TO_DEST]. */
+    var leg: PlannedLeg? = null
+        private set
+
+    /** Planned legs after [leg]; each starts where the previous one ends. */
+    private var queued: MutableList<PlannedLeg> = ArrayList()
+
+    /** Credits paid for the cargo of [leg]; zero until the purchase. */
+    var cargoCost: Float = 0f
+        private set
+
+    /** Destination of [AgentPhase.STAGING], [AgentPhase.OFFLOADING] or [AgentPhase.RELOCATING]. */
+    var targetMarketId: String? = stagingMarketId
+        private set
+
+    var idleReason: IdleReason? = null
+        private set
+    var idleSince: Long = NEVER
+        private set
+    var lastPlanned: Long = NEVER
+        private set
+    private var lastReroute: Long = NEVER
+    private var lastIdleNotice: Long = NEVER
+    private var recentRelocations: MutableList<String> = ArrayList()
+
+    var startedAt: Long = startedAt
+        private set
+    var totalProfit: Double = 0.0
+        private set
+    var tradesCompleted: Int = 0
+        private set
+    var bestTrade: TradeHistoryEntry? = null
+        private set
+    private var madeFirstPurchase: Boolean = false
+    private var history: MutableList<TradeHistoryEntry> = ArrayList()
+
+    val tradeHistory: List<TradeHistoryEntry> get() = history
+
+    /** Budget and market flow this agent's current leg ties up, for coordinating with other fleets. */
+    fun commitment(): Commitment? {
+        val l = leg ?: return null
+        if (phase != AgentPhase.TO_SOURCE && phase != AgentPhase.TO_DEST) return null
+        return Commitment(fleetId, l.sourceId, l.destId, l.commodityId, l.quantity, l.expectedBuyCost, cargoCost)
+    }
+
+    fun tick(fleet: TradeFleet, ctx: AgentContext) {
+        when (phase) {
+            AgentPhase.STAGING -> stage(fleet, ctx)
+            AgentPhase.OFFLOADING -> offload(fleet, ctx)
+            AgentPhase.EVALUATING, AgentPhase.IDLE -> evaluate(fleet, ctx)
+            AgentPhase.RELOCATING -> relocate(fleet, ctx)
+            AgentPhase.TO_SOURCE -> toSource(fleet, ctx)
+            AgentPhase.TO_DEST -> toDest(fleet, ctx)
+        }
+    }
+
+    // --- Phases --------------------------------------------------------------------------------
+
+    private fun stage(fleet: TradeFleet, ctx: AgentContext) {
+        val target = targetMarketId
+        if (target == null || !ctx.markets.isAccessible(target)) {
+            enter(AgentPhase.OFFLOADING, target = null)
+            return
+        }
+        if (fleet.isAt(target)) {
+            enter(AgentPhase.OFFLOADING, target = null)
+            offload(fleet, ctx)
+        } else {
+            fleet.travelTo(target, Activity.Staging(target))
+        }
+    }
+
+    private fun offload(fleet: TradeFleet, ctx: AgentContext) {
+        if (!fleet.hasCargoToOffload()) {
+            enter(AgentPhase.EVALUATING, target = null)
+            return
+        }
+        val market = targetMarketId?.takeIf { ctx.markets.isAccessible(it) } ?: ctx.markets.nearestAccessible(fleet)
+        if (market == null) {
+            enter(AgentPhase.EVALUATING, target = null)
+            return
+        }
+        targetMarketId = market
+        if (!fleet.isAt(market)) {
+            fleet.travelTo(market, Activity.Offloading(market))
+            return
+        }
+        val revenue = ctx.markets.offload(fleet, market)
+        if (revenue > 0f) ctx.events.emit(fleet, AgentEvent.Offloaded(market, revenue))
+        enter(AgentPhase.EVALUATING, target = null)
+    }
+
+    private fun evaluate(fleet: TradeFleet, ctx: AgentContext) {
+        if (fleet.cargoFull() && fleet.hasCargoToOffload()) {
+            enter(AgentPhase.OFFLOADING, target = null)
+            return
+        }
+        if (phase == AgentPhase.IDLE && shouldRelocate(ctx)) {
+            startRelocation(fleet, ctx)
+            return
+        }
+        if (!ctx.coordinator.mayPlan(this)) {
+            if (phase == AgentPhase.EVALUATING) fleet.hold(ctx.markets.nearestAccessible(fleet), Activity.WaitingToPlan)
+            return
+        }
+        lastPlanned = ctx.clock.now()
+
+        val markets = ctx.markets.snapshot()
+        if (markets.size < 2) {
+            becomeIdle(fleet, ctx, IdleReason.NO_MARKETS, budget = 0f)
+            return
+        }
+        val search = newSearch(fleet, ctx)
+        val budget = ctx.coordinator.budgetFor(fleetId)
+        val flow = ctx.coordinator.flowFor(fleetId)
+        val diagnostics = SearchDiagnostics()
+        val plan = plan(search, ctx, budget, flow, diagnostics)
+        if (plan != null) {
+            startPlan(fleet, ctx, plan)
+            return
+        }
+        ctx.diagnosticsLog(fleet, diagnostics)
+        val unconstrained = ctx.treasury.credits() * ctx.settings.search.creditsUsageFraction
+        val budgetLimited = budget < unconstrained &&
+            plan(search, ctx, unconstrained, FlowUsage(), null) != null
+        becomeIdle(fleet, ctx, if (budgetLimited) IdleReason.CLAIMED_BY_OTHERS else IdleReason.NO_ROUTE, budget)
+    }
+
+    private fun relocate(fleet: TradeFleet, ctx: AgentContext) {
+        val target = targetMarketId
+        if (target == null || !ctx.markets.isAccessible(target) || fleet.isAt(target)) {
+            idleSince = NEVER
+            enter(AgentPhase.EVALUATING, target = null)
+            return
+        }
+        fleet.travelTo(target, Activity.Relocating(target))
+    }
+
+    private fun toSource(fleet: TradeFleet, ctx: AgentContext) {
+        val l = leg ?: return enter(AgentPhase.EVALUATING, target = null)
+        val m = ctx.markets
+        if (!m.isAccessible(l.sourceId) || !m.isAccessible(l.destId)) return replan(fleet, ctx, "market became inaccessible")
+        if (m.excess(l.sourceId, l.commodityId) <= 0 || m.deficit(l.destId, l.commodityId) <= 0) {
+            return replan(fleet, ctx, "market flow vanished")
+        }
+        val price = m.prices().buyTotal(l.sourceId, l.commodityId, l.quantity)
+        if (l.expectedBuyCost > 0f && price > l.expectedBuyCost * PRICE_SPIKE_LIMIT) {
+            return replan(fleet, ctx, "buy price rose above plan")
+        }
+        if (price > ctx.coordinator.budgetFor(fleetId)) return replan(fleet, ctx, "purchase exceeds trade budget")
+
+        if (fleet.isAt(l.sourceId)) buy(fleet, ctx, l, price)
+        else fleet.travelTo(l.sourceId, Activity.Buying(l.commodityId, l.sourceId))
+    }
+
+    private fun buy(fleet: TradeFleet, ctx: AgentContext, l: PlannedLeg, price: Float) {
+        if (!ctx.treasury.withdraw(price)) return replan(fleet, ctx, "insufficient credits")
+        fleet.addCargo(l.commodityId, l.quantity.toFloat())
+        ctx.markets.applyBuyImpact(l.sourceId, l.commodityId, l.quantity.toFloat())
+        cargoCost = price
+        ctx.events.emit(fleet, AgentEvent.Bought(l.sourceId, l.commodityId, l.quantity, price, firstOfRun = !madeFirstPurchase))
+        madeFirstPurchase = true
+        ctx.markets.resupply(fleet, l.sourceId, totalProfit)
+        phase = AgentPhase.TO_DEST
+        fleet.travelTo(l.destId, Activity.Selling(l.commodityId, l.sourceId, l.destId))
+    }
+
+    private fun toDest(fleet: TradeFleet, ctx: AgentContext) {
+        val l = leg ?: return enter(AgentPhase.EVALUATING, target = null)
+        val held = fleet.quantityOf(l.commodityId)
+        if (held <= 0f) return cargoLost(fleet, ctx)
+
+        if (!ctx.markets.isAccessible(l.destId)) {
+            if (!reroute(fleet, ctx, "destination became inaccessible")) return replan(fleet, ctx, "no market to sell at")
+            return
+        }
+        val quantity = min(held, l.quantity.toFloat()).toInt()
+        val revenue = ctx.markets.prices().sellTotal(l.destId, l.commodityId, quantity)
+        if (isSignificantLoss(revenue) && reroute(fleet, ctx, "sale would lose money")) return
+
+        val current = leg ?: return
+        if (fleet.isAt(current.destId)) sell(fleet, ctx, current, quantity)
+        else fleet.travelTo(current.destId, Activity.Selling(current.commodityId, current.sourceId, current.destId))
+    }
+
+    private fun sell(fleet: TradeFleet, ctx: AgentContext, l: PlannedLeg, quantity: Int) {
+        val revenue = ctx.markets.prices().sellTotal(l.destId, l.commodityId, quantity)
+        fleet.removeCargo(l.commodityId, quantity.toFloat())
+        ctx.treasury.deposit(revenue)
+        ctx.markets.applySellImpact(l.destId, l.commodityId, quantity.toFloat())
+        val profit = revenue - cargoCost
+        record(ctx, l, quantity, revenue, profit)
+        ctx.events.emit(fleet, AgentEvent.Sold(l.destId, l.commodityId, quantity, revenue, profit))
+
+        cargoCost = 0f
+        leg = null
+        val next = queued.firstOrNull()
+        if (next != null && next.sourceId == l.destId) {
+            queued.removeAt(0)
+            leg = next
+            phase = AgentPhase.TO_SOURCE
+            toSource(fleet, ctx)
+        } else {
+            queued.clear()
+            phase = AgentPhase.EVALUATING
+        }
+    }
+
+    // --- Helpers -------------------------------------------------------------------------------
+
+    private fun newSearch(fleet: TradeFleet, ctx: AgentContext) = RouteSearch(
+        markets = ctx.markets.snapshot(),
+        commodities = ctx.markets.commodities(),
+        travel = ctx.markets.travelFor(fleet),
+        prices = ctx.markets.prices(),
+        logistics = fleet.logistics(),
+        unitCosts = ctx.markets.unitCosts(),
+        settings = ctx.settings.search,
+    )
+
+    private fun plan(
+        search: RouteSearch,
+        ctx: AgentContext,
+        budget: Float,
+        flow: FlowUsage,
+        diagnostics: SearchDiagnostics?,
+    ): TradePlan? = TradePlanner(ctx.settings.planning).plan(
+        search = search,
+        credits = ctx.treasury.credits(),
+        creditsFraction = ctx.settings.search.creditsUsageFraction,
+        firstLegBudget = budget,
+        flow = flow,
+        diagnostics = diagnostics,
+    )
+
+    private fun startPlan(fleet: TradeFleet, ctx: AgentContext, plan: TradePlan) {
+        val legs = plan.legs.map(PlannedLeg::of)
+        leg = legs.first()
+        queued = ArrayList(legs.drop(1))
+        cargoCost = 0f
+        idleReason = null
+        idleSince = NEVER
+        targetMarketId = null
+        phase = AgentPhase.TO_SOURCE
+        toSource(fleet, ctx)
+    }
+
+    private fun becomeIdle(fleet: TradeFleet, ctx: AgentContext, reason: IdleReason, budget: Float) {
+        val now = ctx.clock.now()
+        if (phase != AgentPhase.IDLE) idleSince = now
+        phase = AgentPhase.IDLE
+        idleReason = reason
+        fleet.hold(ctx.markets.nearestAccessible(fleet), Activity.Idle(reason))
+        if (ctx.clock.daysSinceOrInfinity(lastIdleNotice) >= ctx.settings.idle.noticeCooldownDays) {
+            lastIdleNotice = now
+            ctx.events.emit(
+                fleet,
+                AgentEvent.Idle(reason, ctx.settings.search.minProfitPerDay, ctx.treasury.credits(), budget),
+            )
+        }
+    }
+
+    private fun shouldRelocate(ctx: AgentContext): Boolean {
+        val idle = ctx.settings.idle
+        return idle.relocationEnabled &&
+            idleReason == IdleReason.NO_ROUTE &&
+            ctx.clock.daysSinceOrInfinity(idleSince) >= idle.relocateAfterDays
+    }
+
+    private fun startRelocation(fleet: TradeFleet, ctx: AgentContext) {
+        val (x, y) = fleet.hyperspacePositionLy()
+        val target = Relocation.pickTarget(
+            markets = ctx.markets.snapshot(),
+            fleetSystemId = fleet.systemId(),
+            fleetHyperX = x,
+            fleetHyperY = y,
+            radiusLy = ctx.settings.idle.relocationRadiusLy,
+            recentTargets = recentRelocations,
+        )
+        if (target == null) {
+            idleSince = ctx.clock.now() // nothing better nearby; wait another full period
+            return
+        }
+        recentRelocations.add(target.id)
+        while (recentRelocations.size > RECENT_RELOCATIONS) recentRelocations.removeAt(0)
+        enter(AgentPhase.RELOCATING, target = target.id)
+        ctx.events.emit(fleet, AgentEvent.Relocating(target.id))
+        fleet.travelTo(target.id, Activity.Relocating(target.id))
+    }
+
+    /** Sends the cargo of the current leg to the best market other than its destination. */
+    private fun reroute(fleet: TradeFleet, ctx: AgentContext, reason: String): Boolean {
+        val l = leg ?: return false
+        if (ctx.clock.daysSinceOrInfinity(lastReroute) < REROUTE_COOLDOWN_DAYS) return false
+        val quantity = min(fleet.quantityOf(l.commodityId), l.quantity.toFloat()).toInt()
+        val best = newSearch(fleet, ctx).bestSaleFor(l.commodityId, quantity, cargoCost) ?: return false
+        if (best.marketId == l.destId) return false
+        lastReroute = ctx.clock.now()
+        leg = l.withDestination(best.marketId, best.revenue, best.netProfit, best.days)
+        queued.clear()
+        ctx.events.emit(fleet, AgentEvent.Rerouted(l.commodityId, l.destId, best.marketId, reason))
+        fleet.travelTo(best.marketId, Activity.Selling(l.commodityId, l.sourceId, best.marketId))
+        return true
+    }
+
+    /** Abandons the plan. Cargo already bought is never dropped: it is rerouted instead. */
+    private fun replan(fleet: TradeFleet, ctx: AgentContext, reason: String) {
+        val l = leg
+        if (l != null && cargoCost > 0f && fleet.quantityOf(l.commodityId) > 0f) {
+            reroute(fleet, ctx, reason)
+            return
+        }
+        ctx.events.emit(fleet, AgentEvent.Replanned(reason))
+        ctx.markets.invalidateSnapshot()
+        leg = null
+        queued.clear()
+        cargoCost = 0f
+        enter(AgentPhase.EVALUATING, target = null)
+    }
+
+    private fun cargoLost(fleet: TradeFleet, ctx: AgentContext) {
+        ctx.events.emit(fleet, AgentEvent.Replanned("cargo missing"))
+        leg = null
+        queued.clear()
+        cargoCost = 0f
+        enter(AgentPhase.EVALUATING, target = null)
+    }
+
+    private fun isSignificantLoss(revenue: Float): Boolean =
+        cargoCost > 0f && revenue - cargoCost < -cargoCost * LOSS_TOLERANCE
+
+    private fun record(ctx: AgentContext, l: PlannedLeg, quantity: Int, revenue: Float, profit: Float) {
+        val entry = TradeHistoryEntry(
+            timestamp = ctx.clock.now(),
+            commodityId = l.commodityId,
+            sourceName = ctx.markets.marketName(l.sourceId),
+            destName = ctx.markets.marketName(l.destId),
+            quantity = quantity,
+            revenue = revenue,
+            profit = profit,
+        )
+        history.add(entry)
+        val max = ctx.settings.behavior.historyMaxSize
+        while (history.size > max) history.removeAt(0)
+        tradesCompleted++
+        totalProfit += profit
+        if (profit > (bestTrade?.profit ?: Float.NEGATIVE_INFINITY)) bestTrade = entry
+    }
+
+    private fun enter(next: AgentPhase, target: String?) {
+        phase = next
+        targetMarketId = target
+    }
+
+    /** Fills fields that are missing from older saves. Called by XStream after reading. */
+    @Suppress("SENSELESS_COMPARISON", "USELESS_ELVIS")
+    private fun readResolve(): Any {
+        if (phase == null) phase = AgentPhase.EVALUATING
+        if (queued == null) queued = ArrayList()
+        if (recentRelocations == null) recentRelocations = ArrayList()
+        if (history == null) history = ArrayList()
+        return this
+    }
+
+    /** Carries over the trade in progress and the statistics of a fleet that was auto-trading under v1. */
+    fun restoreFromLegacy(
+        legacyLeg: PlannedLeg?,
+        legacyCargoCost: Float,
+        legacyProfit: Double,
+        legacyTrades: Int,
+        legacyHistory: List<TradeHistoryEntry>,
+    ) {
+        leg = legacyLeg
+        cargoCost = if (legacyLeg != null) legacyCargoCost else 0f
+        totalProfit = legacyProfit
+        tradesCompleted = legacyTrades
+        history = ArrayList(legacyHistory)
+        bestTrade = legacyHistory.maxByOrNull { it.profit }
+        madeFirstPurchase = true // the fleet was already trading before the upgrade
+        if (legacyLeg == null && (phase == AgentPhase.TO_SOURCE || phase == AgentPhase.TO_DEST)) phase = AgentPhase.EVALUATING
+    }
+
+    override fun toString(): String = "AutoTradeAgent($fleetId, $phase, leg=$leg)"
+
+    companion object {
+        private const val serialVersionUID = 1L
+
+        /** A purchase may cost this much more than planned before the fleet replans. */
+        const val PRICE_SPIKE_LIMIT = 1.2f
+
+        /** A sale losing more than this fraction of the purchase price triggers a reroute. */
+        const val LOSS_TOLERANCE = 0.1f
+
+        const val REROUTE_COOLDOWN_DAYS = 2f
+        const val RECENT_RELOCATIONS = 3
+    }
+}
