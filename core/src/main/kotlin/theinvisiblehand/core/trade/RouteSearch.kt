@@ -56,8 +56,16 @@ class SearchDiagnostics {
 }
 
 /**
- * Finds profitable legs among [markets]. Sources need excess and destinations need deficit
- * after subtracting what other legs claimed in the [FlowUsage] passed to each query.
+ * Finds profitable legs among [markets].
+ *
+ * A source sells up to its excess; unless [SearchSettings.imbalancesOnly] is set, a source that has the
+ * commodity at all may also sell up to its market-size cap. Destinations work the same way with
+ * shortage and demand. What other legs already claimed (the [FlowUsage] passed to each query) is
+ * subtracted from both. Prices for the actual quantity decide whether a leg pays off.
+ *
+ * Trading beyond excess or shortage relies on prices that only the game's next economy update corrects,
+ * so it is allowed only on a market side nobody has claimed (claims include recent trades), and only
+ * when the leg's net profit clears [SearchSettings.priceTradeMinMargin] of its cost.
  */
 class RouteSearch(
     markets: List<MarketView>,
@@ -103,19 +111,19 @@ class RouteSearch(
             val sources: Collection<MarketView>
             val dests: Collection<MarketView>
             if (originMarket == null) {
-                val withExcess = markets.filter { m -> m.quote(c)?.let { it.unitBuyPrice > 0f } == true && excessLeft(m, c, flow) > 0 }
-                if (withExcess.isEmpty()) continue
-                sources = cheapestPlusNearest(withExcess, c, nearestToOrigin, settings.maxSourcesPerCommodity) { m ->
-                    m.quote(c)?.let { it.unitBuyPrice > 0f } == true && excessLeft(m, c, flow) > 0
+                val sellers = markets.filter { m -> m.quote(c)?.let { it.unitBuyPrice > 0f } == true && sourceLeft(m, c, flow) > 0 }
+                if (sellers.isEmpty()) continue
+                sources = cheapestPlusNearest(sellers, c, nearestToOrigin, settings.maxSourcesPerCommodity) { m ->
+                    m.quote(c)?.let { it.unitBuyPrice > 0f } == true && sourceLeft(m, c, flow) > 0
                 }
                 dests = topDestinations(markets, c, flow).take(settings.maxDestsPerCommodity)
             } else {
                 val q = originMarket.quote(c) ?: continue
-                if (q.unitBuyPrice <= 0f || excessLeft(originMarket, c, flow) <= 0) continue
+                if (q.unitBuyPrice <= 0f || sourceLeft(originMarket, c, flow) <= 0) continue
                 sources = listOf(originMarket)
                 val candidatesDests = topDestinations(markets.filter { it.id != originMarket.id }, c, flow)
                 dests = topPlusNearest(candidatesDests, settings.maxDestsPerCommodity, nearestToOrigin) { m ->
-                    m.quote(c)?.let { it.unitSellPrice > 0f } == true && deficitLeft(m, c, flow) > 0
+                    m.quote(c)?.let { it.unitSellPrice > 0f } == true && destLeft(m, c, flow) > 0
                 }
             }
             if (dests.isEmpty()) continue
@@ -136,25 +144,35 @@ class RouteSearch(
         return best.sortedByDescending { it.riskScorePerDay }
     }
 
-    /** The best market to sell [quantity] units the fleet already holds, by net profit per day. */
+    /**
+     * The best market to sell [quantity] units the fleet already holds. Profitable sales are ranked by
+     * net profit per day. When every sale loses money the smallest loss wins regardless of distance:
+     * dividing a loss by travel days would make far markets look better, and a fleet chasing them
+     * would turn around as soon as the other market became the far one.
+     */
     fun bestSaleFor(commodityId: String, quantity: Int, cargoCost: Float, exclude: Set<String> = emptySet()): SaleCandidate? {
         if (quantity <= 0) return null
         var best: SaleCandidate? = null
         for (market in markets) {
             if (market.id in exclude) continue
-            if ((market.quote(commodityId)?.unitSellPrice ?: 0f) <= 0f) continue
-            val revenue = prices.sellTotal(market.id, commodityId, quantity)
-            if (revenue <= 0f) continue
-            val days = travel.daysFromFleet(market.id)
-            val travelCost = travelCost(days, travel.lyFromFleet(market.id))
-            val net = revenue - cargoCost - travelCost
-            val perDay = net / max(days, 1f)
-            if (best == null || perDay > best.profitPerDay) {
-                best = SaleCandidate(market.id, revenue, net, perDay, max(days, 1f))
-            }
+            val sale = saleAt(market.id, commodityId, quantity, cargoCost) ?: continue
+            if (best == null || saleScore(sale) > saleScore(best)) best = sale
         }
         return best
     }
+
+    /** What selling [quantity] held units at [marketId] would earn after the trip there; null if it does not buy them. */
+    fun saleAt(marketId: String, commodityId: String, quantity: Int, cargoCost: Float): SaleCandidate? {
+        val market = marketsById[marketId] ?: return null
+        if (quantity <= 0 || (market.quote(commodityId)?.unitSellPrice ?: 0f) <= 0f) return null
+        val revenue = prices.sellTotal(market.id, commodityId, quantity)
+        if (revenue <= 0f) return null
+        val days = travel.daysFromFleet(market.id)
+        val net = revenue - cargoCost - travelCost(days, travel.lyFromFleet(market.id))
+        return SaleCandidate(market.id, revenue, net, net / max(days, 1f), max(days, 1f))
+    }
+
+    private fun saleScore(sale: SaleCandidate): Float = if (sale.netProfit >= 0f) sale.profitPerDay else sale.netProfit
 
     private fun evaluate(
         commodity: CommodityInfo,
@@ -176,13 +194,10 @@ class RouteSearch(
         val destQuote = dest.quote(c) ?: return reject("no_quote")
         if (destQuote.unitSellPrice - sourceQuote.unitBuyPrice <= 0f) return reject("no_margin")
 
-        val excessLeft = excessLeft(source, c, flow)
-        val deficitLeft = deficitLeft(dest, c, flow)
         val maxByCapacity = (logistics.capacityFor(commodity) / commodity.cargoSpacePerUnit).toInt()
         val maxByBudget = (budget / sourceQuote.unitBuyPrice).toInt()
-        val size = min(source.size, dest.size)
-        val maxForMarketSize = size * size * settings.quantityQuadratic + size * settings.quantityLinear
-        val quantity = minOf(maxByCapacity, maxByBudget, maxForMarketSize, excessLeft, deficitLeft)
+        val maxForMarketSize = sizeCap(min(source.size, dest.size))
+        val quantity = minOf(maxByCapacity, maxByBudget, maxForMarketSize, sourceLeft(source, c, flow), destLeft(dest, c, flow))
         if (quantity <= 0) return reject("no_quantity")
 
         val buyCost = prices.buyTotal(source.id, c, quantity)
@@ -193,10 +208,12 @@ class RouteSearch(
         val days = max(toSourceDays + travel.days(source.id, dest.id), 1f)
         val net = sellRevenue - buyCost - travelCost(days, toSourceLy + travel.ly(source.id, dest.id))
         if (net <= 0f) return reject("negative_net_profit")
+        val beyondImbalance = quantity > excessLeft(source, c, flow) || quantity > deficitLeft(dest, c, flow)
+        if (beyondImbalance && net < buyCost * settings.priceTradeMinMargin) return reject("thin_price_margin")
 
         var economyMultiplier = 1f
-        economyMultiplier += settings.excessBonusMax * min(excessLeft / 10f, 1f)
-        economyMultiplier += settings.deficitBonusMax * min(deficitLeft / 10f, 1f)
+        economyMultiplier += settings.excessBonusMax * (excessLeft(source, c, flow) / 10f).coerceIn(0f, 1f)
+        economyMultiplier += settings.deficitBonusMax * (deficitLeft(dest, c, flow) / 10f).coerceIn(0f, 1f)
         if (dest.disrupted) economyMultiplier += settings.disruptionBonus
         val adjustedPerDay = net / days * economyMultiplier
         if (adjustedPerDay <= settings.minProfitPerDay) return reject("below_min_profit")
@@ -219,15 +236,34 @@ class RouteSearch(
         return 1f / (1f + days * perDay * disruption)
     }
 
+    private fun sizeCap(size: Int): Int = size * size * settings.quantityQuadratic + size * settings.quantityLinear
+
     private fun excessLeft(m: MarketView, c: String, flow: FlowUsage): Int =
         (m.quote(c)?.excess ?: 0).coerceAtLeast(0) - flow.excessUsed(m.id, c)
 
     private fun deficitLeft(m: MarketView, c: String, flow: FlowUsage): Int =
         (m.quote(c)?.deficit ?: 0).coerceAtLeast(0) - flow.deficitUsed(m.id, c)
 
+    /**
+     * Units [m] can still sell: its excess, or up to its size cap when it has the goods, price trades are
+     * allowed and nobody has claimed this market's supply of [c].
+     */
+    private fun sourceLeft(m: MarketView, c: String, flow: FlowUsage): Int {
+        val fromExcess = excessLeft(m, c, flow)
+        if (settings.imbalancesOnly || m.quote(c)?.supplied != true || flow.excessUsed(m.id, c) > 0) return fromExcess
+        return maxOf(fromExcess, sizeCap(m.size))
+    }
+
+    /** Units [m] can still buy; the mirror of [sourceLeft] with shortage and demand. */
+    private fun destLeft(m: MarketView, c: String, flow: FlowUsage): Int {
+        val fromDeficit = deficitLeft(m, c, flow)
+        if (settings.imbalancesOnly || m.quote(c)?.demanded != true || flow.deficitUsed(m.id, c) > 0) return fromDeficit
+        return maxOf(fromDeficit, sizeCap(m.size))
+    }
+
     private fun topDestinations(candidates: List<MarketView>, c: String, flow: FlowUsage): List<MarketView> =
         candidates
-            .filter { m -> m.quote(c)?.let { it.unitSellPrice > 0f } == true && deficitLeft(m, c, flow) > 0 }
+            .filter { m -> m.quote(c)?.let { it.unitSellPrice > 0f } == true && destLeft(m, c, flow) > 0 }
             .sortedByDescending { it.quote(c)!!.unitSellPrice }
 
     /** The [count] cheapest sources plus up to [NEAREST_SAMPLES] of the nearest ones. */

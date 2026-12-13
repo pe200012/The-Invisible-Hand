@@ -22,12 +22,18 @@ class CargoSelection(quantities: Map<CargoKey, Float>) {
     }
 }
 
-/** Which stacks a dispatch fleet may take. Special items and protected commodities stay with the player. */
-class SellableRules(private val protectedCommodities: Set<String>) {
-    fun canDispatch(key: CargoKey): Boolean = when (key.kind) {
-        CargoKind.COMMODITY -> key.id !in protectedCommodities
-        CargoKind.WEAPON, CargoKind.FIGHTER -> true
-        CargoKind.SPECIAL -> false
+/**
+ * Which stacks a dispatch fleet may take. A sale never takes special items or protected commodities
+ * (AI cores by default); storing takes anything, because nothing is sold.
+ */
+class DispatchRules(private val protectedCommodities: Set<String>) {
+    fun allows(key: CargoKey, mode: DispatchMode): Boolean = when (mode) {
+        DispatchMode.STORE -> true
+        DispatchMode.SELL -> when (key.kind) {
+            CargoKind.COMMODITY -> key.id !in protectedCommodities
+            CargoKind.WEAPON, CargoKind.FIGHTER -> true
+            CargoKind.SPECIAL -> false
+        }
     }
 }
 

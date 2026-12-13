@@ -63,7 +63,7 @@ Consequences:
 
 `AutoTradeManager` is a single persisted sector script that owns one `AutoTradeAgent` per fleet. It replaces the per-fleet `TradeFleetScript` and the coordinator singleton:
 
-- **Budget and market-flow reservations are derived each time from the agents' current legs.** No persisted ledger exists, so it cannot go stale. This removes the expiry and queue logic behind the v1.0.1 / v1.0.2 bugs.
+- **Budget and market-flow reservations are derived each time from the agents' plans.** Budget comes from each fleet's current leg only, because later legs are paid from earlier proceeds. Market flow counts the current and the queued legs, so a second fleet does not plan the same chain. No persisted ledger exists, so it cannot go stale. This removes the expiry and queue logic behind the v1.0.1 / v1.0.2 bugs.
 - **Planning throttle**: at most one agent plans per `planningSlotSpacingDays`. The agent that planned least recently goes first, which gives fairness without a queue.
 - **Planning stays inside the budget**: the planner receives the available budget, so a chosen leg always fits it. "Waiting for global budget" becomes an idle reason, not a deadlock.
 
@@ -82,7 +82,19 @@ STAGING -> OFFLOADING -> EVALUATING -> TO_SOURCE -> TO_DEST -> EVALUATING ...
 - **`IDLE`**: no route was found, or no budget is available. The agent retries at its normal cadence.
 - **`RELOCATING`**: after `idle.relocateAfterDays` of idling, the agent moves to the accessible market whose neighbourhood holds the most accessible markets inside `idle.relocationRadiusLy`. It skips its current system and recent relocation targets.
 
-Route search unifies the four near-identical v1 search functions into one: "from the fleet position" and "from market X" are the same search with a different origin.
+Route rules. v1 required excess at the source and a shortage at the destination, capped at the smaller of the two, which leaves stable sectors with almost no routes (reported by IceFire; matches the "no profitable route" complaints in the forum thread). v2 caps each side separately:
+
+- **Source**: its excess, or, when it has the goods at all (`getAvailable() > 0`), up to the market-size cap.
+- **Destination**: its shortage, or, when it uses the goods (`getMaxDemand() > 0`), up to the market-size cap.
+- **Both sides**: what other fleets already claimed is subtracted, and illegal commodities are skipped.
+- **Payoff**: the price for the actual quantity decides whether the leg is worth it.
+- **Market impact**: purchases and sales apply to the full quantity, like a player's own trades. Within the excess or shortage this equals v1's capped impact; beyond it, it makes prices react, so the same price gap cannot be harvested forever.
+- **Stale prices**: the game folds trade impact into prices only at its economy updates, about every 3 days (`economyIterPerMonth` = 10). First tests showed a fleet losing money after selling into a market it had just sold to. Two safeguards follow:
+  - A market side that any fleet has claimed is limited to its excess or shortage. Claims cover current and queued legs, plus every fleet's own trades of the last 3 days.
+  - A leg that goes beyond excess or shortage must clear `priceTradeMinMargin` (10 percent of cost) after travel costs.
+- **`tradeOnlyImbalances`** restores the v1 rule.
+
+Route search also unifies the four near-identical v1 search functions into one: "from the fleet position" and "from market X" are the same search with a different origin.
 
 ## Settings
 
@@ -128,6 +140,11 @@ Same player flow as the March prototype: ability, the fleet intercepts the playe
 | A transient script handled spawn timing; a failed spawn left a record stuck forever | Pending spawns are records with a due time in the persisted manager. A failed spawn is reported and the record removed. |
 
 Dispatch fleets get the same non-hostile flags as trade fleets. `dispatch.maxActive` limits how many can be out at once.
+
+Destinations:
+
+- **Store** (`DispatchMode.STORE`): the fleet hauls the manifest to a market where `Misc.playerHasStorageAccess` holds and moves it into that storage. AI cores and special items are allowed, because nothing is sold. Vanilla bills the monthly storage fees. If access is lost before arrival, the fleet brings the cargo back.
+- **Trip cost**: both modes charge it when the fleet leaves, as supplies per day times travel days plus fuel per light-year times distance, at base prices. The dialog's "estimated profit" was already net of this cost, so charging it makes the estimate true.
 
 ## Out of scope
 

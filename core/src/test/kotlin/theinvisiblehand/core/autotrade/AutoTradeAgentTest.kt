@@ -1,6 +1,7 @@
 package theinvisiblehand.core.autotrade
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -46,9 +47,99 @@ class AutoTradeAgentTest {
         val sim = Simulation(world)
         sim.add(FakeFleet("f1", world, x = 0f))
 
-        sim.run(4) // buy, sell, plan the way back, buy again
+        sim.run(2) // buy, sell
+        sim.step(days = 3.5f) // the game's prices have caught up with the first trade: plan the way back
+        sim.step() // buy again
 
         assertEquals(listOf(true, false), sim.eventsOf<AgentEvent.Bought>().map { it.firstOfRun })
+    }
+
+    @Test
+    fun `a fleet far behind schedule is reported as overdue`() {
+        val world = foodRun()
+        val sim = Simulation(world)
+        val agent = sim.add(FakeFleet("f1", world, x = 4f).apply { stuck = true })
+
+        sim.step() // plans a 12-day leg: 8 days to "a", 4 more to "b"
+        sim.step(days = 33f)
+        assertFalse(agent.isOverdue(world))
+        sim.step(days = 2f) // 35 days on a 12-day leg: past 2 x 12 + 10
+
+        assertTrue(agent.isOverdue(world))
+        assertEquals(listOf("f1"), TradeSummary.of(sim.agents.values.map { it.first }, since = 0L, clock = world).overdueFleetIds)
+    }
+
+    @Test
+    fun `fleets trade on price differences in a stable sector`() {
+        val world = FakeWorld().apply {
+            market("a", x = 0f)
+            market("b", x = 2f)
+            quote("a", "food", buy = 10f, sell = 8f, supplied = true)
+            quote("b", "food", buy = 30f, sell = 25f, demanded = true)
+        }
+        val sim = Simulation(world)
+        sim.add(FakeFleet("f1", world, x = 0f))
+
+        sim.run(2)
+
+        assertEquals(1_000, sim.eventsOf<AgentEvent.Bought>().single().quantity) // fills the holds
+        assertEquals(15_000f, sim.eventsOf<AgentEvent.Sold>().single().profit)
+    }
+
+    @Test
+    fun `a market just traded is not price-traded again until the game updates its prices`() {
+        val world = FakeWorld().apply {
+            market("a", x = 0f)
+            market("b", x = 2f)
+            quote("a", "food", buy = 10f, sell = 8f, supplied = true)
+            quote("b", "food", buy = 30f, sell = 25f, demanded = true)
+        }
+        val sim = Simulation(world)
+        val agent = sim.add(FakeFleet("f1", world, x = 0f))
+
+        sim.run(3) // buy at "a", sell at "b", then plan again a day after the trades
+        assertEquals(AgentPhase.IDLE, agent.phase)
+
+        sim.step(days = 3f) // more than three days after both trades
+        sim.step()
+        assertEquals(2, sim.eventsOf<AgentEvent.Bought>().size)
+    }
+
+    @Test
+    fun `imbalances-only mode ignores plain price differences`() {
+        val world = FakeWorld().apply {
+            market("a", x = 0f)
+            market("b", x = 2f)
+            quote("a", "food", buy = 10f, sell = 8f, supplied = true)
+            quote("b", "food", buy = 30f, sell = 25f, demanded = true)
+            settings = settings.copy(search = settings.search.copy(imbalancesOnly = true))
+        }
+        val sim = Simulation(world)
+        val agent = sim.add(FakeFleet("f1", world, x = 0f))
+
+        sim.step()
+
+        assertEquals(IdleReason.NO_ROUTE, agent.idleReason)
+    }
+
+    @Test
+    fun `a price trade is dropped when the source stops selling`() {
+        val world = FakeWorld().apply {
+            market("a", x = 0f)
+            market("b", x = 2f)
+            market("c", x = 4f)
+            quote("a", "food", buy = 10f, sell = 8f, supplied = true)
+            quote("b", "food", buy = 30f, sell = 25f, demanded = true)
+        }
+        val sim = Simulation(world)
+        val agent = sim.add(FakeFleet("f1", world, x = 4f))
+
+        sim.step()
+        assertEquals(AgentPhase.TO_SOURCE, agent.phase)
+        world.quote("a", "food", buy = 10f, sell = 8f, supplied = false)
+        sim.step()
+
+        assertEquals(AgentEvent.Replanned("goods no longer offered or wanted"), sim.eventsOf<AgentEvent.Replanned>().single())
     }
 
     @Test
@@ -100,6 +191,48 @@ class AutoTradeAgentTest {
         val sold = sim.eventsOf<AgentEvent.Sold>().single()
         assertEquals("d", sold.marketId)
         assertEquals(500 * 20f - 5_000f, sold.profit)
+    }
+
+    @Test
+    fun `when every sale loses money the fleet picks the smallest loss, not the farthest market`() {
+        val world = foodRun().apply {
+            market("near", x = 1f)
+            market("far", x = 50f)
+            quote("near", "food", buy = 30f, sell = 4.5f, deficit = 1)
+            quote("far", "food", buy = 30f, sell = 5f, deficit = 1)
+        }
+        val sim = Simulation(world)
+        val fleet = FakeFleet("f1", world, x = 0f)
+        val agent = sim.add(fleet)
+
+        sim.step() // buys 500 food at "a" for 5_000, heads for "b"
+        world.quote("a", "food", buy = 10f, sell = 1f, excess = 500)
+        world.quote("b", "food", buy = 30f, sell = 4f, deficit = 500) // the sale would now lose 60 percent
+        fleet.destination = null // still at "a" when it notices
+        sim.step()
+
+        // near: 2_250 revenue - 250 travel = -3_000; far: 2_500 - 12_500 = -15_000; b: 2_000 - 500 = -3_500
+        assertEquals("near", agent.leg?.destId)
+    }
+
+    @Test
+    fun `a detour that barely beats the current destination is not taken`() {
+        val world = foodRun().apply {
+            market("near", x = 1f)
+            quote("near", "food", buy = 30f, sell = 3.9f, deficit = 1)
+        }
+        val sim = Simulation(world)
+        val fleet = FakeFleet("f1", world, x = 0f)
+        val agent = sim.add(fleet)
+
+        sim.step()
+        world.quote("a", "food", buy = 10f, sell = 1f, excess = 500)
+        world.quote("b", "food", buy = 30f, sell = 4f, deficit = 500)
+        fleet.destination = null
+        sim.step()
+
+        // near: 1_950 - 5_000 - 250 = -3_300; b: 2_000 - 5_000 - 500 = -3_500; 200 gain, under 5 percent of 5_000
+        assertEquals("b", agent.leg?.destId)
     }
 
     @Test
@@ -164,6 +297,26 @@ class AutoTradeAgentTest {
         assertEquals(AgentPhase.TO_DEST, first.phase)
         assertEquals(AgentPhase.IDLE, second.phase)
         assertEquals(IdleReason.CLAIMED_BY_OTHERS, second.idleReason)
+    }
+
+    @Test
+    fun `queued legs are claimed so other fleets plan around them`() {
+        val world = foodRun().apply {
+            market("c", x = 4f)
+            quote("b", "metals", buy = 20f, sell = 15f, excess = 300)
+            quote("c", "metals", buy = 60f, sell = 50f, deficit = 300)
+        }
+        val sim = Simulation(world)
+        val first = sim.add(FakeFleet("f1", world, x = 0f))
+
+        sim.step() // plans food a->b, then metals b->c
+
+        val coordinator = TradeCoordinator({ sim.agents.values.map { it.first } }, world, { world.settings }, world)
+        val flow = coordinator.flowFor("f2")
+        assertEquals("b", first.leg?.destId)
+        assertEquals(300, flow.excessUsed("b", "metals"))
+        assertEquals(300, flow.deficitUsed("c", "metals"))
+        assertEquals(0, coordinator.flowFor("f1").excessUsed("b", "metals"))
     }
 
     @Test

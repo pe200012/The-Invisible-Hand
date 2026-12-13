@@ -35,8 +35,21 @@ class TradeCoordinator(
         )
     }
 
-    override fun flowFor(fleetId: String): FlowUsage =
-        Coordination.flowClaimedByOthers(commitments(), fleetId, settings().coordination.enabled)
+    /**
+     * Market flow [fleetId] must leave alone: what other fleets plan to trade, plus what any fleet,
+     * including this one, traded recently, because the game's prices do not show that yet.
+     */
+    override fun flowFor(fleetId: String): FlowUsage {
+        val all = agents()
+        val usage = Coordination.flowClaimedByOthers(all.flatMap { it.flowClaims() }, fleetId, settings().coordination.enabled)
+        for (agent in all) {
+            for (trade in agent.recentTrades(clock)) {
+                if (trade.sale) usage.claimDeficit(trade.marketId, trade.commodityId, trade.quantity)
+                else usage.claimExcess(trade.marketId, trade.commodityId, trade.quantity)
+            }
+        }
+        return usage
+    }
 
     override fun mayPlan(agent: AutoTradeAgent): Boolean {
         val s = settings()

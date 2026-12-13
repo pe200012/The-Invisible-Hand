@@ -56,6 +56,49 @@ class RouteSearchTest {
     }
 
     @Test
+    fun `price differences count when there is no excess or shortage`() {
+        val seller = market("a", 0f, quotes = arrayOf("food" to CommodityQuote(10f, 8f, 0, 0, supplied = true)))
+        val buyer = market("b", 2f, quotes = arrayOf("food" to CommodityQuote(30f, 25f, 0, 0, demanded = true)))
+
+        assertEquals(1_000, search(listOf(seller, buyer)).candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5).single().leg.quantity)
+        assertTrue(search(listOf(seller, buyer), defaults.copy(imbalancesOnly = true))
+            .candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5).isEmpty())
+    }
+
+    @Test
+    fun `a small shortage no longer caps the sale unless only imbalances are traded`() {
+        val buyer = market("b", 2f, quotes = arrayOf("food" to CommodityQuote(30f, 25f, 0, 100, demanded = true)))
+
+        assertEquals(500, search(listOf(a, buyer)).candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5).single().leg.quantity)
+        assertEquals(100, search(listOf(a, buyer), defaults.copy(imbalancesOnly = true))
+            .candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5).single().leg.quantity)
+    }
+
+    @Test
+    fun `a claimed market side is closed to price trades`() {
+        val seller = market("a", 0f, quotes = arrayOf("food" to CommodityQuote(10f, 8f, 0, 0, supplied = true)))
+        val buyer = market("b", 2f, quotes = arrayOf("food" to CommodityQuote(30f, 25f, 0, 0, demanded = true)))
+        val claimed = FlowUsage().apply { claimDeficit("b", "food", 1) }
+
+        assertTrue(search(listOf(seller, buyer)).candidates(SearchOrigin.Fleet, 1e6f, claimed, 5).isEmpty())
+    }
+
+    @Test
+    fun `price trades need the minimum margin, trades within the imbalance do not`() {
+        val seller = market("a", 0f, quotes = arrayOf("food" to CommodityQuote(10f, 8f, 0, 0, supplied = true)))
+        val buyer = market("b", 2f, quotes = arrayOf("food" to CommodityQuote(12f, 11f, 0, 0, demanded = true)))
+        val diagnostics = SearchDiagnostics()
+
+        // 1000 units: cost 10_000, revenue 11_000, travel 500, net 500, under 10 percent of cost
+        assertTrue(search(listOf(seller, buyer)).candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5, diagnostics).isEmpty())
+        assertEquals(1, diagnostics.rejections["thin_price_margin"])
+
+        val flowSeller = market("a", 0f, quotes = arrayOf("food" to CommodityQuote(10f, 8f, 1_000, 0)))
+        val flowBuyer = market("b", 2f, quotes = arrayOf("food" to CommodityQuote(12f, 11f, 0, 1_000)))
+        assertEquals(500f, search(listOf(flowSeller, flowBuyer)).candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5).single().leg.netProfit)
+    }
+
+    @Test
     fun `other fleets' claims reduce available flow`() {
         val flow = FlowUsage().apply { claimDeficit("b", "food", 300) }
 

@@ -17,6 +17,10 @@ data class SearchSettings(
     val commodityBlacklist: Set<String>,
     val marketBlacklist: Set<String>,
     val tradeFuel: Boolean,
+    /** Only buy where there is excess and sell where there is a shortage, as v1 did. */
+    val imbalancesOnly: Boolean,
+    /** Net profit a leg must make, as a share of its purchase cost, when it trades beyond excess or shortage. */
+    val priceTradeMinMargin: Float,
 )
 
 data class PlanningSettings(
@@ -108,6 +112,8 @@ data class TIHSettings(
                     commodityBlacklist = s[D.COMMODITY_BLACKLIST].toSet(),
                     marketBlacklist = s[D.MARKET_BLACKLIST].toSet(),
                     tradeFuel = s[D.TRADE_FUEL],
+                    imbalancesOnly = s[D.IMBALANCES_ONLY],
+                    priceTradeMinMargin = s[D.PRICE_TRADE_MIN_MARGIN].toFloat(),
                 ),
                 planning = PlanningSettings(
                     lookaheadDepth = s[D.LOOKAHEAD_DEPTH],

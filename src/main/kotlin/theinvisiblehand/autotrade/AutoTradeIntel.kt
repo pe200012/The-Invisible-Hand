@@ -50,9 +50,7 @@ class AutoTradeIntel(val fleetId: String, fleetName: String) : BaseIntelPlugin()
         val tags = super.getIntelTags(map)
         tags += Tags.INTEL_TRADE
         tags += Factions.PLAYER
-        // Nexerelin lists task groups under these tags; trade fleets belong next to them.
-        nexString("nex_specialForces", "intelTag")?.let { tags += it }
-        nexString("nex_specialForces", "intelTagPersonal")?.let { tags += it }
+        tags += nexTags
         return tags
     }
 
@@ -146,13 +144,24 @@ class AutoTradeIntel(val fleetId: String, fleetName: String) : BaseIntelPlugin()
         info.addSectionHeading(Text.get(key), faction.baseUIColor, faction.darkUIColor, Alignment.MID, 10f)
     }
 
-    private fun nexString(category: String, key: String): String? = try {
-        Global.getSettings().getString(category, key)
-    } catch (e: RuntimeException) {
-        null
-    }
-
     companion object {
         private const val serialVersionUID = 1L
+
+        /**
+         * The tags Nexerelin files task groups under, so trade fleets are listed next to them. Read once:
+         * the game logs an error for every lookup of a missing string.
+         */
+        private val nexTags: List<String> by lazy {
+            listOfNotNull(
+                nexString("nex_specialForces", "intelTag"),
+                nexString("exerelin_misc", "intelTagPersonal"),
+            )
+        }
+
+        private fun nexString(category: String, key: String): String? = try {
+            Global.getSettings().getString(category, key)
+        } catch (e: RuntimeException) {
+            null
+        }
     }
 }

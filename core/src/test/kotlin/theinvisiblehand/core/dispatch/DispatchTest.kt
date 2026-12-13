@@ -15,7 +15,7 @@ class DispatchTest {
         val state = DispatchMenuState()
         assertEquals(DispatchCheck.MissingTarget, state.dispatchCheck())
 
-        state.selectTarget("jangala", "Jangala")
+        state.selectTarget("jangala", "Jangala", DispatchMode.SELL)
         assertEquals(DispatchCheck.MissingCargo, state.dispatchCheck())
 
         state.selectCargo(CargoSelection(mapOf(metals to 0f)))
@@ -23,7 +23,10 @@ class DispatchTest {
 
         val selection = CargoSelection(mapOf(metals to 100f))
         state.selectCargo(selection)
-        assertEquals(DispatchCheck.Ready("jangala", selection), state.dispatchCheck())
+        assertEquals(DispatchCheck.Ready("jangala", selection, DispatchMode.SELL), state.dispatchCheck())
+
+        state.selectTarget("chicomoztoc", "Chicomoztoc", DispatchMode.STORE)
+        assertEquals(DispatchCheck.Ready("chicomoztoc", selection, DispatchMode.STORE), state.dispatchCheck())
     }
 
     @Test
@@ -35,8 +38,10 @@ class DispatchTest {
 
         assertEquals(BestRouteCheck.Ready(selection), state.bestRouteCheck())
         assertFalse(state.canEstimateTarget())
-        state.selectTarget("a", "A")
+        state.selectTarget("a", "A", DispatchMode.SELL)
         assertTrue(state.canEstimateTarget())
+        state.selectTarget("a", "A", DispatchMode.STORE)
+        assertFalse(state.canEstimateTarget()) // nothing is sold, so there is no profit to estimate
     }
 
     @Test
@@ -48,12 +53,22 @@ class DispatchTest {
     }
 
     @Test
-    fun `special items and protected commodities never leave the player`() {
-        val rules = SellableRules(setOf("alpha_core"))
-        assertTrue(rules.canDispatch(metals))
-        assertTrue(rules.canDispatch(gun))
-        assertFalse(rules.canDispatch(CargoKey(CargoKind.COMMODITY, "alpha_core")))
-        assertFalse(rules.canDispatch(CargoKey(CargoKind.SPECIAL, "pristine_nanoforge")))
+    fun `special items and protected commodities are never sold but can be stored`() {
+        val rules = DispatchRules(setOf("alpha_core"))
+        val core = CargoKey(CargoKind.COMMODITY, "alpha_core")
+        val nanoforge = CargoKey(CargoKind.SPECIAL, "pristine_nanoforge")
+        assertTrue(rules.allows(metals, DispatchMode.SELL))
+        assertTrue(rules.allows(gun, DispatchMode.SELL))
+        assertFalse(rules.allows(core, DispatchMode.SELL))
+        assertFalse(rules.allows(nanoforge, DispatchMode.SELL))
+        assertTrue(rules.allows(core, DispatchMode.STORE))
+        assertTrue(rules.allows(nanoforge, DispatchMode.STORE))
+    }
+
+    @Test
+    fun `trip cost covers at least one day of supplies plus the fuel`() {
+        assertEquals(30f + 2f * 5f * 25f, DispatchEstimates.tripCost(0.2f, 5f, 1f, 2f, 30f, 25f))
+        assertEquals(10f * 30f, DispatchEstimates.tripCost(10f, 0f, 1f, 2f, 30f, 25f))
     }
 
     @Test

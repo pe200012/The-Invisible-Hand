@@ -66,8 +66,17 @@ class FakeWorld(var settings: TIHSettings = TIHSettings.DEFAULTS) : GameClock, T
     fun market(id: String, system: String = "sys_$id", x: Float, y: Float = 0f, size: Int = 6): Market =
         Market(id, system, x, y, size).also { markets[id] = it }
 
-    fun quote(marketId: String, commodity: String, buy: Float, sell: Float, excess: Int = 0, deficit: Int = 0) {
-        markets.getValue(marketId).quotes[commodity] = CommodityQuote(buy, sell, excess, deficit)
+    fun quote(
+        marketId: String,
+        commodity: String,
+        buy: Float,
+        sell: Float,
+        excess: Int = 0,
+        deficit: Int = 0,
+        supplied: Boolean = false,
+        demanded: Boolean = false,
+    ) {
+        markets.getValue(marketId).quotes[commodity] = CommodityQuote(buy, sell, excess, deficit, supplied, demanded)
     }
 
     override fun snapshot(): List<MarketView> = markets.values.filter { it.accessible }.map {
@@ -108,6 +117,12 @@ class FakeWorld(var settings: TIHSettings = TIHSettings.DEFAULTS) : GameClock, T
     override fun excess(marketId: String, commodityId: String): Int = markets[marketId]?.quotes?.get(commodityId)?.excess ?: 0
 
     override fun deficit(marketId: String, commodityId: String): Int = markets[marketId]?.quotes?.get(commodityId)?.deficit ?: 0
+
+    override fun hasSupply(marketId: String, commodityId: String): Boolean =
+        markets[marketId]?.quotes?.get(commodityId)?.supplied == true
+
+    override fun hasDemand(marketId: String, commodityId: String): Boolean =
+        markets[marketId]?.quotes?.get(commodityId)?.demanded == true
 
     override fun nearestAccessible(fleet: TradeFleet): String? {
         val f = fleet as FakeFleet
@@ -169,6 +184,9 @@ class FakeFleet(
     var heldAt: String? = null
     var lastActivity: Activity? = null
 
+    /** A stuck fleet never reaches its destination. */
+    var stuck: Boolean = false
+
     val location: String? get() = world.markets.values.firstOrNull { it.x == x && it.y == y }?.id
 
     override fun logistics(): FleetLogistics {
@@ -212,6 +230,7 @@ class FakeFleet(
 
     /** Moves the fleet to its destination. */
     fun arrive() {
+        if (stuck) return
         val target = destination ?: return
         val m = world.markets.getValue(target)
         x = m.x

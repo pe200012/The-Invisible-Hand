@@ -71,6 +71,12 @@ interface TradeMarkets {
 
     fun deficit(marketId: String, commodityId: String): Int
 
+    /** Live: the market has the commodity and may trade it legally. */
+    fun hasSupply(marketId: String, commodityId: String): Boolean
+
+    /** Live: the market uses the commodity and may trade it legally. */
+    fun hasDemand(marketId: String, commodityId: String): Boolean
+
     fun nearestAccessible(fleet: TradeFleet): String?
 
     fun marketName(marketId: String): String

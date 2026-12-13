@@ -71,22 +71,31 @@ class TradeNotifications(private val intelFor: (String) -> AutoTradeIntel?) : Ag
     /** The periodic report covering every auto-trading fleet. */
     fun summary(summary: TradeSummary, periodDays: Float) {
         val message = MessageIntel(Text.format("notify.summary.title", Text.days(periodDays)), Misc.getBasePlayerColor())
-        if (summary.trades > 0) {
-            Text.line(message, "notify.summary.trades", listOf(summary.trades to hl(), Text.credits(summary.profit) to profitColor(summary.profit)))
-        } else {
-            Text.line(message, "notify.summary.none", emptyList())
+        when {
+            summary.trades > 0 -> Text.line(
+                message, "notify.summary.trades",
+                listOf(summary.trades to hl(), Text.credits(summary.profit) to profitColor(summary.profit)),
+            )
+            summary.underwayFleetIds.isNotEmpty() ->
+                Text.line(message, "notify.summary.noSalesUnderway", listOf(summary.underwayFleetIds.size to hl()))
+            else -> Text.line(message, "notify.summary.noSales", emptyList())
         }
         val best = summary.bestFleetId
         if (best != null && summary.fleets > 1) {
             Text.line(message, "notify.summary.best", listOf(fleetName(best) to hl(), Text.credits(summary.bestFleetProfit) to profitColor(summary.bestFleetProfit)))
         }
-        if (summary.idleFleetIds.isNotEmpty()) {
-            val names = summary.idleFleetIds.take(MAX_IDLE_NAMES).joinToString(", ") { fleetName(it) }
-            Text.line(message, "notify.summary.idle", listOf(summary.idleFleetIds.size to Misc.getNegativeHighlightColor(), names to hl()))
-        }
+        problemLine(message, "notify.summary.idle", summary.idleFleetIds)
+        problemLine(message, "notify.summary.overdue", summary.overdueFleetIds)
         message.icon = ICON
         message.sound = SOUND
         Text.notify(message, null)
+    }
+
+    /** Names the fleets that need the player's attention, if any. */
+    private fun problemLine(message: MessageIntel, key: String, fleetIds: List<String>) {
+        if (fleetIds.isEmpty()) return
+        val names = fleetIds.take(MAX_LISTED_NAMES).joinToString(", ") { fleetName(it) }
+        Text.line(message, key, listOf(fleetIds.size to Misc.getNegativeHighlightColor(), names to hl()))
     }
 
     private fun fleetName(fleetId: String) = Fleets.byId(fleetId)?.name ?: fleetId
@@ -108,6 +117,6 @@ class TradeNotifications(private val intelFor: (String) -> AutoTradeIntel?) : Ag
     companion object {
         const val ICON = "graphics/icons/trade.png"
         private const val SOUND = "ui_intel_log_update"
-        private const val MAX_IDLE_NAMES = 3
+        private const val MAX_LISTED_NAMES = 3
     }
 }

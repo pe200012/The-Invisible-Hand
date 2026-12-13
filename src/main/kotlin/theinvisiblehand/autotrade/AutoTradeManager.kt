@@ -122,8 +122,11 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
                 events = rt.notifications,
                 diagnosticsLog = { f, d -> log.info("${f.name}: no route; $d") },
             )
+            val started = System.nanoTime()
             try {
                 agent.tick(StarsectorTradeFleet(fleet), context)
+                val millis = (System.nanoTime() - started) / 1_000_000
+                if (millis >= SLOW_TICK_MILLIS) log.info("${fleet.name}: update took $millis ms (now ${agent.phase})")
             } catch (e: RuntimeException) {
                 // One broken fleet must not stop the others or crash the campaign.
                 log.error("Auto-trade tick failed for ${fleet.name} in $agent", e)
@@ -139,7 +142,7 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
             return
         }
         if (CampaignClock.daysSince(lastSummaryAt) < periodDays) return
-        val summary = TradeSummary.of(agents.values, lastSummaryAt)
+        val summary = TradeSummary.of(agents.values, lastSummaryAt, CampaignClock)
         lastSummaryAt = CampaignClock.now()
         if (summary.fleets > 0) runtime().notifications.summary(summary, periodDays)
     }
@@ -163,6 +166,8 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
         /** Fleet memory flag; rules.csv shows "Stop auto-trading" while it is set. The v1 key is kept. */
         const val MEM_TRADING = "\$tih_trading"
 
+        /** Updates at least this slow are logged; route planning is the expensive part. */
+        private const val SLOW_TICK_MILLIS = 20L
         private const val TICK_MIN_DAYS = 0.25f
         private const val TICK_MAX_DAYS = 0.35f
         private val log = Global.getLogger(AutoTradeManager::class.java)

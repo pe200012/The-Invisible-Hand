@@ -3,6 +3,15 @@ package theinvisiblehand.core.dispatch
 import theinvisiblehand.core.time.NEVER
 import java.io.Serializable
 
+/** What the fleet does at its destination. */
+enum class DispatchMode {
+    /** Sell the cargo at the market. */
+    SELL,
+
+    /** Put the cargo into the player's storage at the market. */
+    STORE,
+}
+
 enum class DispatchStage {
     /** Requested; the fleet appears shortly after [DispatchRecord.requestedAt]. */
     PENDING_SPAWN,
@@ -13,7 +22,7 @@ enum class DispatchStage {
     /** Next to the player, waiting for the dialog. */
     AWAITING_ORDERS,
 
-    /** Carrying the manifest to [DispatchRecord.targetMarketId]. */
+    /** Carrying the manifest to [DispatchRecord.targetMarketId], to sell or store it per [DispatchRecord.mode]. */
     TRAVELING,
 
     /** Bringing unsold cargo back to the player. */
@@ -31,6 +40,7 @@ class DispatchRecord(
     val requestedAt: Long,
 ) : Serializable {
     var stage: DispatchStage = DispatchStage.PENDING_SPAWN
+    var mode: DispatchMode = DispatchMode.SELL
     var fleetId: String? = null
     var targetMarketId: String? = null
     var manifest: MutableList<ManifestLine> = ArrayList()
@@ -58,6 +68,7 @@ class DispatchRecord(
     @Suppress("SENSELESS_COMPARISON")
     private fun readResolve(): Any {
         if (stage == null) stage = DispatchStage.STANDING_DOWN
+        if (mode == null) mode = DispatchMode.SELL
         if (manifest == null) manifest = ArrayList()
         return this
     }
@@ -78,7 +89,11 @@ data class MarketChoice(
 }
 
 object DispatchEstimates {
-    /** Ranks markets by revenue minus the supplies and fuel the dispatch fleet burns getting there. */
+    /** What the player pays for a trip: the supplies and fuel the dispatch fleet burns getting there. */
+    fun tripCost(days: Float, ly: Float, suppliesPerDay: Float, fuelPerLy: Float, supplyUnitCost: Float, fuelUnitCost: Float): Float =
+        suppliesPerDay * maxOf(days, 1f) * supplyUnitCost + fuelPerLy * ly * fuelUnitCost
+
+    /** Ranks markets by revenue minus the trip cost. */
     fun rank(
         marketIds: Collection<String>,
         revenueAt: (String) -> Float,
@@ -90,7 +105,6 @@ object DispatchEstimates {
         fuelUnitCost: Float,
     ): List<MarketChoice> = marketIds.map { id ->
         val days = maxOf(daysTo(id), 1f)
-        val travelCost = suppliesPerDay * days * supplyUnitCost + fuelPerLy * lyTo(id) * fuelUnitCost
-        MarketChoice(id, revenueAt(id), travelCost, days)
+        MarketChoice(id, revenueAt(id), tripCost(days, lyTo(id), suppliesPerDay, fuelPerLy, supplyUnitCost, fuelUnitCost), days)
     }.sortedByDescending { it.estimatedProfit }
 }

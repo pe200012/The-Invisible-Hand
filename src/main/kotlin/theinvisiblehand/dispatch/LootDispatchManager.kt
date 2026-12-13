@@ -14,6 +14,7 @@ import com.fs.starfarer.api.impl.campaign.intel.MessageIntel
 import com.fs.starfarer.api.util.IntervalUtil
 import com.fs.starfarer.api.util.Misc
 import theinvisiblehand.config.ModSettings
+import theinvisiblehand.core.dispatch.DispatchMode
 import theinvisiblehand.core.dispatch.DispatchRecord
 import theinvisiblehand.core.dispatch.DispatchStage
 import theinvisiblehand.core.dispatch.ManifestLine
@@ -133,6 +134,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
     }
 
     private fun travel(record: DispatchRecord, fleet: CampaignFleetAPI) {
+        if (record.mode == DispatchMode.STORE) return storeTrip(record, fleet)
         val faction = Global.getSector().playerFaction
         var market = Markets.byId(record.targetMarketId)?.takeIf { Markets.isTradeable(it, faction) }
         if (market == null) {
@@ -158,6 +160,29 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
             }
         }
         record.manifest.removeAll { it.quantity <= 0f }
+        record.stage = if (record.manifest.isEmpty()) DispatchStage.STANDING_DOWN else DispatchStage.RETURNING
+    }
+
+    /** Carries the manifest to the player's storage; brings it back if the storage became unusable. */
+    private fun storeTrip(record: DispatchRecord, fleet: CampaignFleetAPI) {
+        val market = Markets.byId(record.targetMarketId)?.takeIf { it.primaryEntity != null && Misc.playerHasStorageAccess(it) }
+        if (market == null) {
+            record.stage = DispatchStage.RETURNING
+            return
+        }
+        val entity = market.primaryEntity
+        order(fleet, FleetAssignment.GO_TO_LOCATION, entity, Text.format("dispatch.activity.storing", market.name))
+        if (Misc.getDistance(fleet.location, entity.location) > ARRIVAL_DISTANCE || fleet.containingLocation !== entity.containingLocation) return
+
+        val before = record.manifestUnits()
+        CargoRules.moveManifest(record.manifest, fleet.cargo, Misc.getStorageCargo(market))
+        record.manifest.removeAll { it.quantity <= 0f }
+        val stored = before - record.manifestUnits()
+        if (stored > 0) {
+            notify("dispatch.notify.storedTitle") {
+                Text.line(this, "dispatch.notify.stored", listOf(stored to hl(), market.name to (market.textColorForFactionOrPlanet ?: hl())))
+            }
+        }
         record.stage = if (record.manifest.isEmpty()) DispatchStage.STANDING_DOWN else DispatchStage.RETURNING
     }
 
@@ -215,13 +240,16 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         return moved.toInt()
     }
 
-    fun launch(recordId: String, marketId: String) {
+    /** Sends the fleet off; [tripCost] was already charged and is only reported. */
+    fun launch(recordId: String, marketId: String, mode: DispatchMode, tripCost: Float) {
         val record = records[recordId] ?: return
         val market = Markets.byId(marketId) ?: return
         record.targetMarketId = marketId
+        record.mode = mode
         record.stage = DispatchStage.TRAVELING
         notify("dispatch.notify.launchedTitle") {
             Text.line(this, "dispatch.notify.destination", listOf(market.name to (market.textColorForFactionOrPlanet ?: hl())))
+            Text.line(this, "dispatch.notify.tripCost", listOf(Text.credits(tripCost) to hl()))
         }
     }
 

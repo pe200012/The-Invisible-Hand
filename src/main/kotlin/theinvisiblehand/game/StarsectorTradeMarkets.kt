@@ -72,23 +72,35 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
     override fun deficit(marketId: String, commodityId: String): Int =
         Markets.byId(marketId)?.getCommodityData(commodityId)?.deficitQuantity ?: 0
 
+    override fun hasSupply(marketId: String, commodityId: String): Boolean {
+        val market = Markets.byId(marketId) ?: return false
+        return !market.isIllegal(commodityId) && market.getCommodityData(commodityId).available > 0
+    }
+
+    override fun hasDemand(marketId: String, commodityId: String): Boolean {
+        val market = Markets.byId(marketId) ?: return false
+        return !market.isIllegal(commodityId) && market.getCommodityData(commodityId).maxDemand > 0
+    }
+
     override fun nearestAccessible(fleet: TradeFleet): String? =
         Markets.nearest((fleet as StarsectorTradeFleet).fleet)?.id
 
     override fun marketName(marketId: String): String = Markets.byId(marketId)?.name ?: marketId
 
+    /**
+     * The whole purchase counts against the market's supply, like a player's own purchase. Within the
+     * excess this equals v1's capped impact; beyond it, it is what makes prices rise so the same price
+     * gap cannot be traded forever.
+     */
     override fun applyBuyImpact(marketId: String, commodityId: String, quantity: Float) {
         val data = Markets.byId(marketId)?.getCommodityData(commodityId) ?: return
-        // Nexerelin-style: only stock that is currently in excess is consumed.
-        val impact = min(quantity, data.excessQuantity.toFloat().coerceAtLeast(0f))
-        if (impact > 0f) data.addTradeModMinus(impactId("buy", commodityId), -impact, impactDays())
+        if (quantity > 0f) data.addTradeModMinus(impactId("buy", commodityId), -quantity, impactDays())
     }
 
+    /** The whole sale adds to the market's supply; see [applyBuyImpact]. */
     override fun applySellImpact(marketId: String, commodityId: String, quantity: Float) {
         val data = Markets.byId(marketId)?.getCommodityData(commodityId) ?: return
-        // Nexerelin-style: only the current deficit is satisfied.
-        val impact = min(quantity, data.deficitQuantity.toFloat().coerceAtLeast(0f))
-        if (impact > 0f) data.addTradeModPlus(impactId("sell", commodityId), impact, impactDays())
+        if (quantity > 0f) data.addTradeModPlus(impactId("sell", commodityId), quantity, impactDays())
     }
 
     override fun offload(fleet: TradeFleet, marketId: String): Float {
@@ -138,12 +150,15 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
         return Markets.tradeable(faction).map { market ->
             val quotes = HashMap<String, CommodityQuote>(commodities.size)
             for (id in commodities) {
+                if (market.isIllegal(id)) continue // the open market will not trade it
                 val data = market.getCommodityData(id)
                 quotes[id] = CommodityQuote(
                     unitBuyPrice = market.getSupplyPrice(id, 1.0, true),
                     unitSellPrice = market.getDemandPrice(id, 1.0, true),
                     excess = data.excessQuantity,
                     deficit = data.deficitQuantity,
+                    supplied = data.available > 0,
+                    demanded = data.maxDemand > 0,
                 )
             }
             val hyper = market.locationInHyperspace

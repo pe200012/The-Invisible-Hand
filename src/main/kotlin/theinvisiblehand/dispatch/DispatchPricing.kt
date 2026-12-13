@@ -11,9 +11,10 @@ import theinvisiblehand.core.dispatch.CargoKey
 import theinvisiblehand.core.dispatch.CargoKind
 import theinvisiblehand.core.dispatch.CargoSelection
 import theinvisiblehand.core.dispatch.DispatchEstimates
+import theinvisiblehand.core.dispatch.DispatchMode
+import theinvisiblehand.core.dispatch.DispatchRules
 import theinvisiblehand.core.dispatch.ManifestLine
 import theinvisiblehand.core.dispatch.MarketChoice
-import theinvisiblehand.core.dispatch.SellableRules
 import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.PlayerTreasury
@@ -41,12 +42,30 @@ object DispatchPricing {
         CargoKind.SPECIAL -> key.id
     }
 
-    /** The selected stacks that may be dispatched, limited to what [cargo] holds. */
-    fun selectedItems(cargo: CargoAPI, selection: CargoSelection, rules: SellableRules): Map<CargoKey, Float> =
+    /** The selected stacks [mode] may take, limited to what [cargo] holds. */
+    fun selectedItems(cargo: CargoAPI, selection: CargoSelection, rules: DispatchRules, mode: DispatchMode): Map<CargoKey, Float> =
         selection.quantities.keys
-            .filter(rules::canDispatch)
+            .filter { rules.allows(it, mode) }
             .associateWith { selection.quantityFor(it, CargoRules.quantity(cargo, it)) }
             .filterValues { it > 0f }
+
+    /** Markets whose storage the player may use: own colonies and markets where storage was rented. */
+    fun storageMarkets(): List<MarketAPI> =
+        Global.getSector().economy.marketsCopy.filter { it.primaryEntity != null && Misc.playerHasStorageAccess(it) }
+
+    /** What the player pays for sending [fleet] to [market]: the supplies and fuel it burns on the way. */
+    fun tripCost(fleet: CampaignFleetAPI, market: MarketAPI): Float {
+        val entity = market.primaryEntity ?: return 0f
+        val costs = StarsectorTradeMarkets.forFaction(Global.getSector().playerFaction).unitCosts()
+        return DispatchEstimates.tripCost(
+            days = RouteLocationCalculator.getTravelDays(fleet, entity),
+            ly = Misc.getDistanceLY(fleet, entity),
+            suppliesPerDay = fleet.logistics.totalSuppliesPerDay,
+            fuelPerLy = fleet.logistics.fuelCostPerLightYear,
+            supplyUnitCost = costs.supplies,
+            fuelUnitCost = costs.fuel,
+        )
+    }
 
     /** Markets ranked by estimated profit of selling [items] after [fleet] flies there. */
     fun rankMarkets(fleet: CampaignFleetAPI, items: Map<CargoKey, Float>): List<MarketChoice> {

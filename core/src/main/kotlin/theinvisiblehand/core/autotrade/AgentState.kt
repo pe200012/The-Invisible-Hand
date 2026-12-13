@@ -63,6 +63,19 @@ class PlannedLeg(
     }
 }
 
+/** A purchase or sale whose effect on prices the game may not show yet; see [AutoTradeAgent.RECENT_TRADE_DAYS]. */
+class RecentTrade(
+    val marketId: String,
+    val commodityId: String,
+    val quantity: Int,
+    val sale: Boolean,
+    val timestamp: Long,
+) : Serializable {
+    companion object {
+        private const val serialVersionUID = 1L
+    }
+}
+
 class TradeHistoryEntry(
     val timestamp: Long,
     val commodityId: String,

@@ -41,6 +41,8 @@
   "commodityBlacklist": [],
   "marketBlacklist": [],
   "tradeFuel": true,
+  "tradeOnlyImbalances": false,
+  "priceTradeMinMargin": 0.1,
 
   # --- Multi-hop planning ---
   "multiHopLookaheadDepth": 2,

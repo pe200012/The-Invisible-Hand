@@ -9,6 +9,7 @@ import theinvisiblehand.core.trade.FlowUsage
 import theinvisiblehand.core.trade.Relocation
 import theinvisiblehand.core.trade.RouteSearch
 import theinvisiblehand.core.trade.SearchDiagnostics
+import theinvisiblehand.core.trade.SearchOrigin
 import theinvisiblehand.core.trade.TradePlan
 import theinvisiblehand.core.trade.TradePlanner
 import java.io.Serializable
@@ -72,6 +73,12 @@ class AutoTradeAgent(
     var lastPlanned: Long = NEVER
         private set
     private var lastReroute: Long = NEVER
+
+    /** Trades of the last few days, which still count as claims; see [RECENT_TRADE_DAYS]. */
+    private var recentTrades: MutableList<RecentTrade> = ArrayList()
+
+    /** When the fleet set off on [leg]; NEVER when unknown, e.g. for a leg carried over from v1. */
+    private var legStartedAt: Long = NEVER
     private var lastIdleNotice: Long = NEVER
     private var recentRelocations: MutableList<String> = ArrayList()
 
@@ -87,6 +94,33 @@ class AutoTradeAgent(
     private var history: MutableList<TradeHistoryEntry> = ArrayList()
 
     val tradeHistory: List<TradeHistoryEntry> get() = history
+
+    /**
+     * True when the current leg has taken more than twice its estimate plus [OVERDUE_GRACE_DAYS]:
+     * the fleet is probably stuck rather than slow. Legs with no estimate are never overdue.
+     */
+    fun isOverdue(clock: GameClock): Boolean {
+        val l = leg ?: return false
+        if (phase != AgentPhase.TO_SOURCE && phase != AgentPhase.TO_DEST) return false
+        if (l.estimatedDays <= 0f || legStartedAt == NEVER) return false
+        return clock.daysSince(legStartedAt) > l.estimatedDays * 2f + OVERDUE_GRACE_DAYS
+    }
+
+    /**
+     * Market flow this agent's whole plan claims: the current leg and the legs queued after it, so that
+     * other fleets planning now do not pick the same trades. Only the current leg reserves budget, see
+     * [commitment]; queued legs are paid from the proceeds of the ones before them.
+     */
+    fun flowClaims(): List<Commitment> {
+        val current = commitment() ?: return emptyList()
+        return listOf(current) + queued.map {
+            Commitment(fleetId, it.sourceId, it.destId, it.commodityId, it.quantity, it.expectedBuyCost, paidCost = 0f)
+        }
+    }
+
+    /** This fleet's trades whose market impact the game's prices may not show yet. */
+    fun recentTrades(clock: GameClock): List<RecentTrade> =
+        recentTrades.filter { clock.daysSince(it.timestamp) < RECENT_TRADE_DAYS }
 
     /** Budget and market flow this agent's current leg ties up, for coordinating with other fleets. */
     fun commitment(): Commitment? {
@@ -173,8 +207,9 @@ class AutoTradeAgent(
         }
         ctx.diagnosticsLog(fleet, diagnostics)
         val unconstrained = ctx.treasury.credits() * ctx.settings.search.creditsUsageFraction
+        // A plan exists exactly when a first leg exists, so one search answers "would it work without the others?".
         val budgetLimited = budget < unconstrained &&
-            plan(search, ctx, unconstrained, FlowUsage(), null) != null
+            search.candidates(SearchOrigin.Fleet, unconstrained, FlowUsage(), limit = 1).isNotEmpty()
         becomeIdle(fleet, ctx, if (budgetLimited) IdleReason.CLAIMED_BY_OTHERS else IdleReason.NO_ROUTE, budget)
     }
 
@@ -192,9 +227,7 @@ class AutoTradeAgent(
         val l = leg ?: return enter(AgentPhase.EVALUATING, target = null)
         val m = ctx.markets
         if (!m.isAccessible(l.sourceId) || !m.isAccessible(l.destId)) return replan(fleet, ctx, "market became inaccessible")
-        if (m.excess(l.sourceId, l.commodityId) <= 0 || m.deficit(l.destId, l.commodityId) <= 0) {
-            return replan(fleet, ctx, "market flow vanished")
-        }
+        if (!stillOffered(m, l, ctx.settings.search.imbalancesOnly)) return replan(fleet, ctx, "goods no longer offered or wanted")
         val price = m.prices().buyTotal(l.sourceId, l.commodityId, l.quantity)
         if (l.expectedBuyCost > 0f && price > l.expectedBuyCost * PRICE_SPIKE_LIMIT) {
             return replan(fleet, ctx, "buy price rose above plan")
@@ -210,6 +243,7 @@ class AutoTradeAgent(
         fleet.addCargo(l.commodityId, l.quantity.toFloat())
         ctx.markets.applyBuyImpact(l.sourceId, l.commodityId, l.quantity.toFloat())
         cargoCost = price
+        remember(ctx, RecentTrade(l.sourceId, l.commodityId, l.quantity, sale = false, timestamp = ctx.clock.now()))
         ctx.events.emit(fleet, AgentEvent.Bought(l.sourceId, l.commodityId, l.quantity, price, firstOfRun = !madeFirstPurchase))
         madeFirstPurchase = true
         ctx.markets.resupply(fleet, l.sourceId, totalProfit)
@@ -223,12 +257,14 @@ class AutoTradeAgent(
         if (held <= 0f) return cargoLost(fleet, ctx)
 
         if (!ctx.markets.isAccessible(l.destId)) {
-            if (!reroute(fleet, ctx, "destination became inaccessible")) return replan(fleet, ctx, "no market to sell at")
+            if (!reroute(fleet, ctx, "destination became inaccessible", mustBeatCurrent = false)) {
+                return replan(fleet, ctx, "no market to sell at")
+            }
             return
         }
         val quantity = min(held, l.quantity.toFloat()).toInt()
         val revenue = ctx.markets.prices().sellTotal(l.destId, l.commodityId, quantity)
-        if (isSignificantLoss(revenue) && reroute(fleet, ctx, "sale would lose money")) return
+        if (isSignificantLoss(revenue) && reroute(fleet, ctx, "sale would lose money", mustBeatCurrent = true)) return
 
         val current = leg ?: return
         if (fleet.isAt(current.destId)) sell(fleet, ctx, current, quantity)
@@ -241,6 +277,7 @@ class AutoTradeAgent(
         ctx.treasury.deposit(revenue)
         ctx.markets.applySellImpact(l.destId, l.commodityId, quantity.toFloat())
         val profit = revenue - cargoCost
+        remember(ctx, RecentTrade(l.destId, l.commodityId, quantity, sale = true, timestamp = ctx.clock.now()))
         record(ctx, l, quantity, revenue, profit)
         ctx.events.emit(fleet, AgentEvent.Sold(l.destId, l.commodityId, quantity, revenue, profit))
 
@@ -250,6 +287,7 @@ class AutoTradeAgent(
         if (next != null && next.sourceId == l.destId) {
             queued.removeAt(0)
             leg = next
+            legStartedAt = ctx.clock.now()
             phase = AgentPhase.TO_SOURCE
             toSource(fleet, ctx)
         } else {
@@ -288,6 +326,7 @@ class AutoTradeAgent(
     private fun startPlan(fleet: TradeFleet, ctx: AgentContext, plan: TradePlan) {
         val legs = plan.legs.map(PlannedLeg::of)
         leg = legs.first()
+        legStartedAt = ctx.clock.now()
         queued = ArrayList(legs.drop(1))
         cargoCost = 0f
         idleReason = null
@@ -340,15 +379,25 @@ class AutoTradeAgent(
         fleet.travelTo(target.id, Activity.Relocating(target.id))
     }
 
-    /** Sends the cargo of the current leg to the best market other than its destination. */
-    private fun reroute(fleet: TradeFleet, ctx: AgentContext, reason: String): Boolean {
+    /**
+     * Sends the cargo of the current leg to the best market other than its destination. With
+     * [mustBeatCurrent], the new market has to beat selling at the current destination by
+     * [REROUTE_MIN_GAIN] of the cargo cost; small differences are not worth a detour.
+     */
+    private fun reroute(fleet: TradeFleet, ctx: AgentContext, reason: String, mustBeatCurrent: Boolean): Boolean {
         val l = leg ?: return false
         if (ctx.clock.daysSinceOrInfinity(lastReroute) < REROUTE_COOLDOWN_DAYS) return false
         val quantity = min(fleet.quantityOf(l.commodityId), l.quantity.toFloat()).toInt()
-        val best = newSearch(fleet, ctx).bestSaleFor(l.commodityId, quantity, cargoCost) ?: return false
+        val search = newSearch(fleet, ctx)
+        val best = search.bestSaleFor(l.commodityId, quantity, cargoCost) ?: return false
         if (best.marketId == l.destId) return false
+        if (mustBeatCurrent) {
+            val current = search.saleAt(l.destId, l.commodityId, quantity, cargoCost)
+            if (current != null && best.netProfit < current.netProfit + cargoCost * REROUTE_MIN_GAIN) return false
+        }
         lastReroute = ctx.clock.now()
         leg = l.withDestination(best.marketId, best.revenue, best.netProfit, best.days)
+        legStartedAt = lastReroute
         queued.clear()
         ctx.events.emit(fleet, AgentEvent.Rerouted(l.commodityId, l.destId, best.marketId, reason))
         fleet.travelTo(best.marketId, Activity.Selling(l.commodityId, l.sourceId, best.marketId))
@@ -359,7 +408,7 @@ class AutoTradeAgent(
     private fun replan(fleet: TradeFleet, ctx: AgentContext, reason: String) {
         val l = leg
         if (l != null && cargoCost > 0f && fleet.quantityOf(l.commodityId) > 0f) {
-            reroute(fleet, ctx, reason)
+            reroute(fleet, ctx, reason, mustBeatCurrent = false)
             return
         }
         ctx.events.emit(fleet, AgentEvent.Replanned(reason))
@@ -376,6 +425,19 @@ class AutoTradeAgent(
         queued.clear()
         cargoCost = 0f
         enter(AgentPhase.EVALUATING, target = null)
+    }
+
+    /** Whether the source still sells and the destination still buys, under the same rules the search used. */
+    private fun stillOffered(m: TradeMarkets, l: PlannedLeg, imbalancesOnly: Boolean): Boolean {
+        val c = l.commodityId
+        val canBuy = m.excess(l.sourceId, c) > 0 || (!imbalancesOnly && m.hasSupply(l.sourceId, c))
+        val canSell = m.deficit(l.destId, c) > 0 || (!imbalancesOnly && m.hasDemand(l.destId, c))
+        return canBuy && canSell
+    }
+
+    private fun remember(ctx: AgentContext, trade: RecentTrade) {
+        recentTrades.removeAll { ctx.clock.daysSince(it.timestamp) >= RECENT_TRADE_DAYS }
+        recentTrades.add(trade)
     }
 
     private fun isSignificantLoss(revenue: Float): Boolean =
@@ -411,6 +473,8 @@ class AutoTradeAgent(
         if (queued == null) queued = ArrayList()
         if (recentRelocations == null) recentRelocations = ArrayList()
         if (history == null) history = ArrayList()
+        if (recentTrades == null) recentTrades = ArrayList()
+        if (legStartedAt == 0L) legStartedAt = NEVER // absent from saves made before the field existed
         return this
     }
 
@@ -444,6 +508,17 @@ class AutoTradeAgent(
         const val LOSS_TOLERANCE = 0.1f
 
         const val REROUTE_COOLDOWN_DAYS = 2f
+
+        /** A detour must improve on the current destination by this share of the cargo cost. */
+        const val REROUTE_MIN_GAIN = 0.05f
+        const val OVERDUE_GRACE_DAYS = 10f
+
+        /**
+         * How long a trade keeps counting as a claim on its market. The game folds trade impact into
+         * prices at each economy update, 10 per month by default (`economyIterPerMonth`), so a market's
+         * prices can be this stale right after a trade.
+         */
+        const val RECENT_TRADE_DAYS = 3f
         const val RECENT_RELOCATIONS = 3
     }
 }

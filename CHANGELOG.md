@@ -4,18 +4,24 @@
 Rewrite of the whole mod. Saves from v0.1.0 to v1.0.2 load as they are; fleets that were auto-trading keep trading, and their trade history carries over.
 
 ### Added
-- **Loot Dispatch** ability: call a freighter group, choose the loot to sell and a market (or let it pick the most profitable one). It sells there, sends you the credits and brings back anything it could not sell. AI cores and special items are never taken; the protected list is configurable.
+- **Loot Dispatch** ability: call a freighter group and hand it the cargo you choose.
+  - **Sell**: pick a market, or let it pick the most profitable one. It sells there, sends you the credits and brings back anything it could not sell. AI cores and special items are never sold; the protected list is configurable.
+  - **Store**: it hauls the cargo, AI cores and special items included, to one of your storages (your colonies, or markets where you rent storage).
+  - You pay the fuel and supplies for the trip when it leaves.
 - **Auto-trade, starting from a market...**: the task group flies to a market you pick, then starts trading. Useful for groups far from the core worlds.
 - **Idle relocation**: a fleet that finds no route for 10 days moves to the busiest nearby group of markets and tries again.
 - **Notification toggles** for purchases, sales, offloading, idling, relocation and loot dispatch. Purchase notifications are off by default, except each fleet's first purchase after auto-trade starts, which confirms the fleet is working.
-- **Weekly report**: one message covering all trade fleets, with trades, profit, the best fleet and any idle fleets. The interval is configurable; 0 turns it off.
+- **Weekly report**: one message covering all trade fleets: trades and profit, the best fleet, fleets idling without a route, and fleets far behind schedule on their current trip, which are probably stuck. The interval is configurable; 0 turns it off.
 - **Fuel trading** within the fleet's free fuel tank space.
 - Commodity and market blacklists in the settings.
 - Chinese translation, available as a separate download.
 - More fleet details in the intel entry: location, cargo and fuel capacity, burn level.
 
 ### Fixed
+- **Fleets only traded between a market with excess and a market with a shortage**, so in a stable sector they found almost nothing to do. They now also trade on plain price differences, as long as the source has the goods and the destination uses them. Because the game only updates prices every few days, a price trade needs a 10 percent safety margin, and a market side that a fleet is trading or traded in the last 3 days is not price-traded again until its prices have caught up. The old behaviour is available as "Trade only imbalances". Thanks to IceFire for spotting this.
+- Fleets no longer try to trade goods that are illegal at a market; its open market does not deal in them.
 - The minimum profit per day setting had no effect; routes always used 100 credits per day.
+- A fleet carrying cargo that could only be sold at a loss could keep changing its destination. It now picks the smallest loss, and only takes a detour when it is clearly better.
 - The intel entry disappeared unless it was marked important.
 - Stopping auto-trade left the task group waiting 99999 days at an unknown destination; it now orbits the nearest market.
 - Offloading sold the fleet's crew and marines.

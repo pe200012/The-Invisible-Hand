@@ -76,6 +76,12 @@ marketBlacklist  (default: [])
 tradeFuel  (default: true)
   Trade Fuel: Allow fuel routes. Fuel fills the fleet's free fuel tank space, not its cargo holds.
 
+tradeOnlyImbalances  (default: false)
+  Trade Only Imbalances: Only buy where a market has excess and only sell where a market has a shortage, as v1 did. Off: fleets also trade on plain price differences, which finds far more routes in stable sectors.
+
+priceTradeMinMargin  (default: 0.1)
+  Price Trade Safety Margin: A trade that goes beyond a market's excess or shortage must earn at least this share of its purchase cost after travel costs, because prices can shift before the cargo arrives. 0.1 means 10 percent.
+
 multiHopLookaheadDepth  (default: 2)
   Lookahead Depth: Number of trade legs planned ahead (1 to 3). Higher is smarter and slower.
 

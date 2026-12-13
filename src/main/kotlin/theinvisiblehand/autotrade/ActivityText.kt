@@ -5,6 +5,7 @@ import theinvisiblehand.core.autotrade.Activity
 import theinvisiblehand.core.autotrade.AgentPhase
 import theinvisiblehand.core.autotrade.AutoTradeAgent
 import theinvisiblehand.core.autotrade.IdleReason
+import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.StarsectorTradeMarkets
 import theinvisiblehand.text.Text
@@ -35,7 +36,8 @@ object ActivityText {
             AgentPhase.TO_SOURCE -> leg?.let { Activity.Buying(it.commodityId, it.sourceId) }
             AgentPhase.TO_DEST -> leg?.let { Activity.Selling(it.commodityId, it.sourceId, it.destId) }
         }
-        return activity?.let(::of) ?: Text.get("activity.waiting")
+        val text = activity?.let(::of) ?: Text.get("activity.waiting")
+        return if (agent.isOverdue(CampaignClock)) Text.format("activity.overdue", text) else text
     }
 
     /** Shown as the task in Nexerelin's special task group panel. */
