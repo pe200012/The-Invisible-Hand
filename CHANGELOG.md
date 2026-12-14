@@ -1,5 +1,50 @@
 # Changelog
 
+## v2.1.0
+
+### Added
+- **Idle location for auto-trading task groups**: pick a market where the group waits while it finds no profitable trade, and after you stop auto-trading. A group with an idle location does not relocate on its own.
+
+### Changed
+- **Auto-trade settles with your monthly income.** Trades no longer change your credits as they happen.
+  - In the income report, each task group's entry gets an "Auto-trade" line beside the upkeep Nexerelin charges, so the entry's net shows whether trading pays for the group. A purchase is deducted only when its cargo sells, so the line holds profits and losses; hovering over it shows the sales and what the cargo sold had cost. The group's intel entry shows this month's result so far.
+  - Cargo still aboard when you stop a group or give it other orders, and cargo that is lost, is charged at its purchase price. Cargo left aboard sells when the group trades again.
+  - The credit cap counts this month's trade results and subtracts any debt from last month.
+  - Cargo bought before updating sells straight into your credits, as before.
+  - A sale notice gives the price and the profit, added to this month's income. A purchase notice says the cost is charged when the cargo sells or is lost.
+- **More trades go ahead.**
+  - A task group buys the amount of each commodity that earns most instead of as much as fits. Each unit bought costs more than the last and each unit sold fetches less, so a full hold often came out at a loss and the trade was dropped.
+  - Supplies no longer count as a trip cost: Nexerelin charges a group's maintenance every month whether it trades or not. The fuel it charges per light-year still counts.
+- **Mixed cargo.** A task group fills the room its best commodity leaves with other commodities bound for the same market, fuel in its tanks included. Buying or selling several commodities at once makes one notice; the group's intel entry lists each commodity.
+- A task group that finds no profitable trade says so once, and again only after it has traded since, instead of every five days. The notice no longer lists minimum profit, credits and budget. The periodic auto-trade report still lists idle groups.
+- **Loot Dispatch builds a cargo cache** instead of calling freighters to your side. Choose a carrier, the cargo and a destination; the cargo is sealed into a cache and you can fly on. The carrier flies out to the cache, then sells the cargo or takes it to your storage.
+  - A cache goes next to an uncolonized planet without a decivilized population, or next to an asteroid, and only while no other fleet has you on its sensors. It cannot be built in hyperspace.
+  - Building it uses 20 heavy machinery and 20 supplies, plus 10 heavy machinery and 20 metals for every 100 units of cargo begun.
+  - Salvagers empty a cache no carrier collected after 120 days. You are warned 30 days before.
+  - The ability charges for a moment, slowing your fleet, and sends out a pulse before the dispatch opens. It is greyed out, like any other ability, wherever a cache cannot be built; its tooltip lists every rule and what stops it where you are. Your quartermaster, the same officer for the whole game, presents dispatches.
+  - The dispatch menu shows the carrier, cargo and destination you chose on its options. Destinations come from one submenu: the most profitable market and the nearest storage, named with their figures, or any market or storage on the map. Hovering over Confirm shows the whole order (arrival, trip cost, commission, net, cache materials) and anything that still stops it.
+  - **Hired courier**: comes from the market nearest the cache. You pay up front for the fuel and supplies of the whole trip. On a sale it keeps 15% of the proceeds; taking cargo to storage costs freight by amount and distance instead.
+  - **Your own task groups** carry for free, then go back to auto-trading or to the order they had before.
+  - A carrier takes only what fits in its holds. The next dispatch can be booked 7 days later.
+  - If the market falls through, the carrier sells elsewhere. Cargo that does not sell, and AI cores in a sale, go to your nearest storage; without one, the carrier drops them where it is for you to collect. Dropped cargo is found by salvagers like a cache.
+  - Click a cache or dropped cargo to see what it holds, take it back, or call a carrier when none is coming.
+  - Each dispatch has an intel entry that shows where the cargo is and, once the dispatch is over, what was sold, stored, taken back or lost, and what the courier was paid. Its "Change orders" button picks another destination from the same submenu, for a sale or for storage, or cancels the dispatch. A courier charges up front when the new trip costs more than the rest of the old one. When you cancel, a carrier that already has the cargo aboard drops it where it is; in hyperspace, once it reaches the star system it was heading for. When no carrier is coming, you can call one from the intel entry too.
+  - Take some or all of the cargo back from the carrier: intercept a hired courier, or open a comm link with your task group and choose "Loot Dispatch orders". Both also offer the intel entry's orders.
+- New Loot Dispatch settings: cooldown, the cache rules, costs and lifetime, the courier's cut, freight rate and size, and whether auto-trading task groups may carry dispatches.
+- "Auto-trade" in a task group's "Give orders" menu opens a submenu: start now, start from a market, stop, and the idle location.
+
+Dispatches underway in a v2.0.0 save: freighters already carrying cargo finish their trip, and unsold cargo goes to your storage instead of back to you. Freighters still waiting for orders leave.
+
+### Removed
+- The "Idle Notification Interval" setting, which the once-only idle notice replaces.
+- Task groups no longer buy supplies and fuel for themselves, and the five resupply settings are gone. Nexerelin already charges a group's supplies and fuel with its monthly upkeep, and the group uses none from its holds. Supplies in their holds are sold with the leftover cargo.
+
+### Fixed
+- The recent trades table in an auto-trading task group's intel entry cut quantities, commodity names and routes short. Its columns now fit their contents.
+- Intel entries of task groups that stopped auto-trading stayed in the intel list for good. They now leave it three days after trading stops, and entries already stuck in a save leave three days after loading it.
+- The average profit per day in an auto-trading task group's intel entry divided the last 30 days' sales by the days since the first of them, so a group with few recent sales showed several times its real rate. It now covers the last 90 days, or the days since the group started trading if fewer.
+- tih_config.json said LunaLib settings open with F2, which opens the Codex in 0.98. LunaLib uses F3, or Shift+F2.
+
 ## v2.0.1
 
 ### Changed

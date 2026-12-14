@@ -2,7 +2,7 @@
     "id": "the_invisible_hand",
     "name": "The Invisible Hand",
     "author": "pe200012",
-    "version": {"major": 2, "minor": 0, "patch": 1},
+    "version": {"major": 2, "minor": 1, "patch": 0},
     "description": "Auto-trading for Nexerelin special task groups, and loot beacons that a courier or task group collects to sell your loot or take it to your storage.",
     "gameVersion": "0.98a-RC8",
     "jars": ["jars/TheInvisibleHand.jar"],
