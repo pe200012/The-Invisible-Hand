@@ -8,12 +8,15 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import theinvisiblehand.core.autotrade.AgentPhase
 import theinvisiblehand.core.autotrade.AutoTradeAgent
+import theinvisiblehand.core.dispatch.CarrierKind
 import theinvisiblehand.core.dispatch.DispatchRecord
 import theinvisiblehand.core.dispatch.DispatchStage
 import theinvisiblehand.abilities.LootDispatchAbilityPlugin
 import theinvisiblehand.autotrade.AutoTradeIntel
 import theinvisiblehand.autotrade.AutoTradeManager
+import theinvisiblehand.dispatch.LootDispatchIntel
 import theinvisiblehand.dispatch.LootDispatchManager
+import theinvisiblehand.dispatch.LootHaulTask
 import theinvisiblehand.testing.PersistenceContract
 import theinvisiblehand.AutoTradeIntel as LegacyIntel
 
@@ -142,6 +145,35 @@ class SaveCompatibilityTest {
     }
 
     @Test
+    fun `a v2_0_0 dispatch on its way to market loads as a courier delivery`() {
+        val xml = """
+            <theinvisiblehand.core.dispatch.DispatchRecord>
+              <id>tih_dispatch_1</id>
+              <requestedAt>100</requestedAt>
+              <stage>TRAVELING</stage>
+              <mode>SELL</mode>
+              <fleetId>fleet_9</fleetId>
+              <targetMarketId>jangala</targetMarketId>
+              <manifest>
+                <theinvisiblehand.core.dispatch.ManifestLine><kind>COMMODITY</kind><id>metals</id><quantity>120.0</quantity></theinvisiblehand.core.dispatch.ManifestLine>
+              </manifest>
+              <lastPromptAt>90</lastPromptAt>
+              <revenue>0.0</revenue>
+              <unitsSold>0</unitsSold>
+              <soldMixedGoods>false</soldMixedGoods>
+            </theinvisiblehand.core.dispatch.DispatchRecord>
+        """.trimIndent()
+
+        val record = gameLikeXStream().fromXML(xml) as DispatchRecord
+
+        assertEquals(DispatchStage.TRAVELING, record.stage)
+        assertEquals(CarrierKind.COURIER, record.carrier)
+        assertEquals(0f, record.feeRate) // v2.0.0 couriers took no cut
+        assertEquals(null, record.beaconId)
+        assertEquals(120, record.manifestUnits())
+    }
+
+    @Test
     fun `game-layer classes stored in saves match persisted-classes txt`() {
         val root = java.io.File(System.getProperty("tih.repoRoot") ?: error("tih.repoRoot not set"))
         val legacy = setOf(TradeFleetScript::class.java, LegacyIntel::class.java, TradeRoute::class.java, TradePlan::class.java)
@@ -149,6 +181,7 @@ class SaveCompatibilityTest {
             roots = listOf(
                 AutoTradeManager::class.java, LootDispatchManager::class.java, AutoTradeIntel::class.java,
                 AutoTradeTask::class.java, LootDispatchAbilityPlugin::class.java,
+                LootHaulTask::class.java, LootDispatchIntel::class.java,
                 TIHTradeCoordinator::class.java, TradeRecord::class.java,
             ) + legacy,
             owns = { !it.name.startsWith("theinvisiblehand.core.") },

@@ -31,7 +31,13 @@
   # --- Loot dispatch ---
   "dispatch": {
     "maxActive": 2,
-    "protectedCommodities": ["alpha_core", "beta_core", "gamma_core"]
+    "protectedCommodities": ["alpha_core", "beta_core", "gamma_core"],
+    "cooldownDays": 7,
+    "packingSupplies": 5,
+    "courierFeePercent": 15,
+    "courierStoreFeePerUnitLy": 0.25,
+    "courierFreighterPoints": 40,
+    "useTradingTaskGroups": true
   },
 
   # --- Route search ---

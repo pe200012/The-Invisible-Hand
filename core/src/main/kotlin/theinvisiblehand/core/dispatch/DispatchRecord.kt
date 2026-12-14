@@ -3,7 +3,7 @@ package theinvisiblehand.core.dispatch
 import theinvisiblehand.core.time.NEVER
 import java.io.Serializable
 
-/** What the fleet does at its destination. */
+/** What the carrier does at its destination. */
 enum class DispatchMode {
     /** Sell the cargo at the market. */
     SELL,
@@ -12,24 +12,43 @@ enum class DispatchMode {
     STORE,
 }
 
+/** Who collects the cargo from the beacon. */
+enum class CarrierKind {
+    /** Freighters hired at the market nearest the beacon; they leave once they deliver. */
+    COURIER,
+
+    /** One of the player's Nexerelin special task groups; afterwards it resumes auto-trading or its previous order. */
+    TASK_GROUP,
+}
+
+/**
+ * Stages marked "v2.0.0" only occur in saves from that version, whose freighters met the player in person.
+ * New dispatches go [TO_BEACON] → [TRAVELING] → [STANDING_DOWN] (couriers) or done (task groups).
+ */
 enum class DispatchStage {
-    /** Requested; the fleet appears shortly after [DispatchRecord.requestedAt]. */
+    /** v2.0.0: requested; the freighters had not appeared yet. Nothing was handed over. */
     PENDING_SPAWN,
 
-    /** Flying to the player. */
+    /** v2.0.0: flying to the player. Nothing was handed over. */
     INTERCEPTING,
 
-    /** Next to the player, waiting for the dialog. */
+    /** v2.0.0: next to the player, waiting for the dialog. Nothing was handed over. */
     AWAITING_ORDERS,
 
     /** Carrying the manifest to [DispatchRecord.targetMarketId], to sell or store it per [DispatchRecord.mode]. */
     TRAVELING,
 
-    /** Bringing unsold cargo back to the player. */
+    /** v2.0.0: bringing unsold cargo back to the player. Loaded saves send it to storage instead. */
     RETURNING,
 
-    /** Leaving; despawns once out of the player's sight. */
+    /** The courier leaves; it despawns once out of the player's sight. */
     STANDING_DOWN,
+
+    /** The carrier flies to the beacon that holds the manifest. */
+    TO_BEACON,
+
+    /** The beacon holds the manifest and no carrier is coming; the player takes it back or calls another. */
+    ORPHANED,
 }
 
 /**
@@ -49,6 +68,13 @@ class DispatchRecord(
     var unitsSold: Int = 0
     var soldGoodsName: String? = null
     var soldMixedGoods: Boolean = false
+    var carrier: CarrierKind = CarrierKind.COURIER
+
+    /** The beacon entity holding the manifest; null while a carrier has it aboard. */
+    var beaconId: String? = null
+
+    /** Share of the sale proceeds the carrier keeps, fixed when the trip was booked. */
+    var feeRate: Float = 0f
 
     fun manifestUnits(): Int = manifest.sumOf { it.quantity.toDouble() }.toInt()
 
@@ -70,6 +96,7 @@ class DispatchRecord(
         if (stage == null) stage = DispatchStage.STANDING_DOWN
         if (mode == null) mode = DispatchMode.SELL
         if (manifest == null) manifest = ArrayList()
+        if (carrier == null) carrier = CarrierKind.COURIER // v2.0.0 only had couriers
         return this
     }
 
@@ -84,27 +111,54 @@ data class MarketChoice(
     val estimatedRevenue: Float,
     val travelCost: Float,
     val days: Float,
+    /** The carrier's cut of [estimatedRevenue]. */
+    val fee: Float = 0f,
 ) {
-    val estimatedProfit: Float get() = estimatedRevenue - travelCost
+    val estimatedProfit: Float get() = estimatedRevenue - fee - travelCost
 }
 
 object DispatchEstimates {
-    /** What the player pays for a trip: the supplies and fuel the dispatch fleet burns getting there. */
+    /** The supplies and fuel a carrier burns flying [days] over [ly], in credits; at least one day of supplies. */
     fun tripCost(days: Float, ly: Float, suppliesPerDay: Float, fuelPerLy: Float, supplyUnitCost: Float, fuelUnitCost: Float): Float =
         suppliesPerDay * maxOf(days, 1f) * supplyUnitCost + fuelPerLy * ly * fuelUnitCost
 
-    /** Ranks markets by revenue minus the trip cost. */
+    /** A courier's freight charge for taking [units] of cargo [ly] light-years to a storage. */
+    fun storeFee(units: Float, ly: Float, ratePerUnitLy: Float): Float = units * ly * ratePerUnitLy
+
+    /**
+     * Ranks markets by what the player keeps: revenue minus the carrier's [feeRate] cut and the trip cost.
+     * [daysTo] is the whole trip, pickup included.
+     */
     fun rank(
         marketIds: Collection<String>,
         revenueAt: (String) -> Float,
         daysTo: (String) -> Float,
-        lyTo: (String) -> Float,
-        suppliesPerDay: Float,
-        fuelPerLy: Float,
-        supplyUnitCost: Float,
-        fuelUnitCost: Float,
+        tripCostTo: (String) -> Float,
+        feeRate: Float,
     ): List<MarketChoice> = marketIds.map { id ->
-        val days = maxOf(daysTo(id), 1f)
-        MarketChoice(id, revenueAt(id), tripCost(days, lyTo(id), suppliesPerDay, fuelPerLy, supplyUnitCost, fuelUnitCost), days)
+        val revenue = revenueAt(id)
+        MarketChoice(id, revenue, tripCostTo(id), maxOf(daysTo(id), 1f), revenue * feeRate)
     }.sortedByDescending { it.estimatedProfit }
+}
+
+/** Where a carrier takes the cargo when its destination no longer takes it. */
+sealed interface Reroute {
+    data class Sell(val marketId: String) : Reroute
+
+    data class Store(val marketId: String) : Reroute
+
+    /** Nowhere to go: the cargo is left in a beacon where the carrier is. */
+    data object Drop : Reroute
+
+    companion object {
+        /**
+         * A sale goes to [bestBuyerId] if there is one, then to [nearestStorageId]; cargo meant for storage
+         * goes to [nearestStorageId]. Without either, the cargo is dropped.
+         */
+        fun choose(mode: DispatchMode, bestBuyerId: String?, nearestStorageId: String?): Reroute = when {
+            mode == DispatchMode.SELL && bestBuyerId != null -> Sell(bestBuyerId)
+            nearestStorageId != null -> Store(nearestStorageId)
+            else -> Drop
+        }
+    }
 }

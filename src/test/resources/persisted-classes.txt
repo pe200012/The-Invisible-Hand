@@ -1,9 +1,11 @@
 # Game-layer classes the game writes into saves, as of the latest release. SaveCompatibilityTest explains
 # each rule when it fails. `+` marks fields that some saves lack. Core classes are in core/src/test/resources.
 theinvisiblehand.autotrade.AutoTradeManager: agents intels +lastSummaryAt
-theinvisiblehand.dispatch.LootDispatchManager: records
+theinvisiblehand.dispatch.LootDispatchManager: records +lastBookedAt
 theinvisiblehand.autotrade.AutoTradeIntel: fleetId fleetName stopReasonKey
 theinvisiblehand.AutoTradeTask: tradeActionText
+theinvisiblehand.dispatch.LootHaulTask: actionText previousTask
+theinvisiblehand.dispatch.LootDispatchIntel: recordId endKey destination
 theinvisiblehand.abilities.LootDispatchAbilityPlugin:
 theinvisiblehand.TIHTradeCoordinator:
 theinvisiblehand.TradeRecord: timestamp commodityId sourceMarketName destMarketName quantity profit

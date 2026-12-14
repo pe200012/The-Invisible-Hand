@@ -67,6 +67,18 @@ data class ResupplySettings(
 data class DispatchSettings(
     val maxActive: Int,
     val protectedCommodities: Set<String>,
+    /** Days after booking a dispatch before the ability can be used again; 0 turns the cooldown off. */
+    val cooldownDays: Float,
+    /** Supplies used up packing the cargo into a beacon. */
+    val packingSupplies: Float,
+    /** Share of the sale proceeds a hired courier keeps, 0 to 1. */
+    val courierFeeRate: Float,
+    /** Credits a hired courier charges per unit of cargo and light-year to the storage. */
+    val courierStoreFeePerUnitLy: Float,
+    /** Freighter fleet points of a hired courier, which set its cargo space. */
+    val courierFreighterPoints: Int,
+    /** Task groups that are auto-trading may carry dispatches; they resume trading afterwards. */
+    val useTradingTaskGroups: Boolean,
 )
 
 data class BehaviorSettings(
@@ -154,6 +166,12 @@ data class TIHSettings(
                 dispatch = DispatchSettings(
                     maxActive = s[D.DISPATCH_MAX_ACTIVE],
                     protectedCommodities = s[D.DISPATCH_PROTECTED_COMMODITIES].toSet(),
+                    cooldownDays = s[D.DISPATCH_COOLDOWN_DAYS].toFloat(),
+                    packingSupplies = s[D.DISPATCH_PACKING_SUPPLIES].toFloat(),
+                    courierFeeRate = (s[D.DISPATCH_COURIER_FEE_PERCENT] / 100.0).toFloat(),
+                    courierStoreFeePerUnitLy = s[D.DISPATCH_COURIER_STORE_FEE].toFloat(),
+                    courierFreighterPoints = s[D.DISPATCH_COURIER_FREIGHTER_POINTS],
+                    useTradingTaskGroups = s[D.DISPATCH_USE_TRADING_GROUPS],
                 ),
                 behavior = BehaviorSettings(
                     payTariffs = s[D.PAY_TARIFFS],

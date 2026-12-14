@@ -3,6 +3,9 @@ package theinvisiblehand.core.dispatch
 sealed interface DispatchCheck {
     data object MissingTarget : DispatchCheck
     data object MissingCargo : DispatchCheck
+
+    /** The selection takes more room than the carrier has. */
+    data object DoesNotFit : DispatchCheck
     data class Ready(val targetMarketId: String, val selection: CargoSelection, val mode: DispatchMode) : DispatchCheck
 }
 
@@ -12,9 +15,8 @@ sealed interface BestRouteCheck {
 }
 
 /**
- * The dialog's choices so far. Cargo stays in the player's holds until the player sends the fleet
- * off, so cancelling never has anything to hand back. The fleet only takes cargo the player selected.
- * Choosing a market to sell at or a storage sets the [mode].
+ * The dialog's choices so far. Cargo stays in the player's holds until the player sends it off, so
+ * leaving the dialog has nothing to hand back. Choosing a market to sell at or a storage sets the [mode].
  */
 class DispatchMenuState {
     var mode: DispatchMode = DispatchMode.SELL
@@ -37,9 +39,11 @@ class DispatchMenuState {
         this.selection = selection
     }
 
-    fun dispatchCheck(): DispatchCheck {
+    /** [fits] says whether a selection fits in the chosen carrier. */
+    fun dispatchCheck(fits: (CargoSelection) -> Boolean): DispatchCheck {
         val target = targetMarketId ?: return DispatchCheck.MissingTarget
         val chosen = selection?.takeUnless { it.isEmpty() } ?: return DispatchCheck.MissingCargo
+        if (!fits(chosen)) return DispatchCheck.DoesNotFit
         return DispatchCheck.Ready(target, chosen, mode)
     }
 

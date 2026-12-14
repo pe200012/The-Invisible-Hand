@@ -1,10 +1,12 @@
 package theinvisiblehand.game
 
+import com.fs.starfarer.api.Global
 import com.fs.starfarer.api.campaign.CargoAPI
 import com.fs.starfarer.api.campaign.CargoStackAPI
 import com.fs.starfarer.api.campaign.SpecialItemData
 import theinvisiblehand.core.dispatch.CargoKey
 import theinvisiblehand.core.dispatch.CargoKind
+import theinvisiblehand.core.dispatch.CargoRoom
 import theinvisiblehand.core.dispatch.ManifestLine
 
 /** Cargo helpers shared by auto-trade and loot dispatch. */
@@ -62,4 +64,53 @@ object CargoRules {
         }
         from.removeEmptyStacks()
     }
+
+    /** Removes up to the given quantities from [cargo] and returns what was removed, as manifest lines. */
+    fun take(cargo: CargoAPI, items: Map<CargoKey, Float>): MutableList<ManifestLine> {
+        val lines = ArrayList<ManifestLine>()
+        for ((key, wanted) in items) {
+            val amount = minOf(wanted, quantity(cargo, key))
+            if (amount <= 0f) continue
+            cargo.removeItems(itemType(key.kind), itemData(key), amount)
+            lines += ManifestLine(key.kind, key.id, key.data, amount)
+        }
+        cargo.removeEmptyStacks()
+        return lines
+    }
+
+    /** Adds every manifest line to [cargo]. */
+    fun put(manifest: Collection<ManifestLine>, cargo: CargoAPI) {
+        for (line in manifest) {
+            if (line.quantity > 0f) cargo.addItems(itemType(line.kind), itemData(line.key), line.quantity)
+        }
+    }
+
+    /** Removes the manifest from [cargo]; a line whose goods are partly gone keeps only what was there. */
+    fun takeManifest(manifest: MutableList<ManifestLine>, cargo: CargoAPI) {
+        for (line in manifest) {
+            val amount = minOf(line.quantity, quantity(cargo, line.key))
+            if (amount > 0f) cargo.removeItems(itemType(line.kind), itemData(line.key), amount)
+            line.quantity = amount
+        }
+        manifest.removeAll { it.quantity <= 0f }
+        cargo.removeEmptyStacks()
+    }
+
+    /** The room [items] take up. */
+    fun load(items: Map<CargoKey, Float>): CargoRoom {
+        val cargo = Global.getFactory().createCargo(true)
+        for ((key, quantity) in items) {
+            if (quantity > 0f) cargo.addItems(itemType(key.kind), itemData(key), quantity)
+        }
+        return CargoRoom(cargo.spaceUsed, cargo.fuel, cargo.totalPersonnel.toFloat())
+    }
+
+    fun load(manifest: Collection<ManifestLine>): CargoRoom = load(manifest.associate { it.key to it.quantity })
+
+    /** The room left in [cargo]. */
+    fun room(cargo: CargoAPI): CargoRoom = CargoRoom(
+        cargo = cargo.spaceLeft.coerceAtLeast(0f),
+        fuel = (cargo.maxFuel - cargo.fuel).coerceAtLeast(0f),
+        personnel = (cargo.maxPersonnel - cargo.totalPersonnel).coerceAtLeast(0f),
+    )
 }

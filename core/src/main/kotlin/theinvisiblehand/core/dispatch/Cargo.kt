@@ -22,6 +22,17 @@ class CargoSelection(quantities: Map<CargoKey, Float>) {
     }
 }
 
+/** Cargo, fuel and personnel space: what a carrier has free, or what a load takes up. */
+data class CargoRoom(val cargo: Float, val fuel: Float, val personnel: Float) {
+    /** True when [load] fits in this much room. */
+    fun holds(load: CargoRoom): Boolean =
+        load.cargo <= cargo + EPSILON && load.fuel <= fuel + EPSILON && load.personnel <= personnel + EPSILON
+
+    private companion object {
+        const val EPSILON = 0.01f
+    }
+}
+
 /**
  * Which stacks a dispatch fleet may take. A sale never takes special items or protected commodities
  * (AI cores by default); storing takes anything, because nothing is sold.

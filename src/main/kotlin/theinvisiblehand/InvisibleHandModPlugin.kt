@@ -6,6 +6,7 @@ import theinvisiblehand.abilities.LootDispatchAbilityPlugin
 import theinvisiblehand.autotrade.AutoTradeManager
 import theinvisiblehand.autotrade.TradeNotifications
 import theinvisiblehand.config.ModSettings
+import theinvisiblehand.dispatch.LootDispatchCampaignPlugin
 import theinvisiblehand.dispatch.LootDispatchManager
 import theinvisiblehand.game.StarsectorTradeMarkets
 import theinvisiblehand.migration.SaveMigrationV1
@@ -23,6 +24,7 @@ class InvisibleHandModPlugin : BaseModPlugin() {
         StarsectorTradeMarkets.resetCaches()
         AutoTradeManager.install()
         LootDispatchManager.install()
+        Global.getSector().registerPlugin(LootDispatchCampaignPlugin())
         SaveMigrationV1.run()
         grantLootDispatchAbility()
     }

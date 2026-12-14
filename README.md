@@ -3,7 +3,7 @@
 A Starsector mod that adds two features:
 
 - **Auto-trade** for Nexerelin special task groups. The group buys commodities where they are in excess and sells them where they are short, and the profit goes to the player.
-- **Loot Dispatch**, an ability that calls a freighter group to sell the loot the player chooses, or haul it to one of the player's storages.
+- **Loot Dispatch**, an ability that packs the loot the player chooses into a beacon. A hired courier or one of the player's task groups collects it, then sells it at a market or takes it to one of the player's storages.
 
 The mod requires Starsector 0.98a, Nexerelin and LazyLib; LunaLib is optional. Forum thread: <https://fractalsoftworks.com/forum/index.php?topic=34932>.
 

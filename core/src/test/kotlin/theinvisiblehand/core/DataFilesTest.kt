@@ -117,7 +117,7 @@ class DataFilesTest {
 
     @Test
     fun `Chinese CSV overlays match the English rows`() {
-        for (path in listOf("data/campaign/rules.csv", "data/campaign/abilities.csv")) {
+        for (path in listOf("data/campaign/rules.csv", "data/campaign/abilities.csv", "data/strings/descriptions.csv")) {
             val en = csvRows(File(root, path))
             val zh = csvRows(File(root, "localization/zh_CN/$path"))
             assertEquals(en.first(), zh.first(), "$path header")

@@ -38,7 +38,7 @@ notifications.relocation  (default: true)
   Relocation Notifications: Show a message when an idle fleet relocates.
 
 notifications.dispatch  (default: true)
-  Loot Dispatch Notifications: Show messages about loot dispatch fleets.
+  Loot Dispatch Notifications: Show messages about loot dispatches.
 
 notifications.firstPurchase  (default: true)
   First Purchase Notification: Announce each fleet's first purchase after auto-trade starts, even when purchase notifications are off.
@@ -50,10 +50,28 @@ idle.noticeCooldownDays  (default: 5)
   Idle Notification Interval (days): Minimum days between two idle messages for the same fleet.
 
 dispatch.maxActive  (default: 2)
-  Maximum Dispatch Fleets: How many loot dispatch fleets can be out at once.
+  Maximum Active Dispatches: How many loot dispatches can be underway at once, including beacons waiting for a carrier.
 
 dispatch.protectedCommodities  (default: ["alpha_core", "beta_core", "gamma_core"])
-  Protected Commodities: Comma-separated commodity IDs a dispatch fleet never takes. Special items are always protected.
+  Protected Commodities: Comma-separated commodity IDs that are never sold. They, and special items, can still be sent to storage.
+
+dispatch.cooldownDays  (default: 7)
+  Cooldown (days): Days after you book a dispatch before Loot Dispatch can be used again. 0 turns the cooldown off.
+
+dispatch.packingSupplies  (default: 5)
+  Supplies to Pack a Beacon: Supplies used up each time you pack cargo into a beacon.
+
+dispatch.courierFeePercent  (default: 15)
+  Courier's Cut (percent): Share of the sale proceeds a hired courier keeps. Your own task groups keep nothing.
+
+dispatch.courierStoreFeePerUnitLy  (default: 0.25)
+  Courier Freight Rate: Credits a hired courier charges per unit of cargo and light-year when taking it to storage.
+
+dispatch.courierFreighterPoints  (default: 40)
+  Courier Size: Freighter fleet points of a hired courier. A bigger courier carries more and burns more fuel and supplies, which you pay for.
+
+dispatch.useTradingTaskGroups  (default: true)
+  Use Auto-Trading Task Groups: Task groups that are auto-trading can carry dispatches. They stop trading for the trip and resume afterwards.
 
 cacheRefreshDays  (default: 1)
   Market Data Refresh (days): How often market prices and supply are re-read for route planning. Lower values are more accurate and use more CPU.

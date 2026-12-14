@@ -11,22 +11,33 @@ class DispatchTest {
     private val gun = CargoKey(CargoKind.WEAPON, "heavymauler")
 
     @Test
-    fun `dispatch needs a target and an explicit, non-empty selection`() {
+    fun `dispatch needs a target and an explicit, non-empty selection that fits the carrier`() {
         val state = DispatchMenuState()
-        assertEquals(DispatchCheck.MissingTarget, state.dispatchCheck())
+        val fitsAll = { _: CargoSelection -> true }
+        assertEquals(DispatchCheck.MissingTarget, state.dispatchCheck(fitsAll))
 
         state.selectTarget("jangala", "Jangala", DispatchMode.SELL)
-        assertEquals(DispatchCheck.MissingCargo, state.dispatchCheck())
+        assertEquals(DispatchCheck.MissingCargo, state.dispatchCheck(fitsAll))
 
         state.selectCargo(CargoSelection(mapOf(metals to 0f)))
-        assertEquals(DispatchCheck.MissingCargo, state.dispatchCheck())
+        assertEquals(DispatchCheck.MissingCargo, state.dispatchCheck(fitsAll))
 
         val selection = CargoSelection(mapOf(metals to 100f))
         state.selectCargo(selection)
-        assertEquals(DispatchCheck.Ready("jangala", selection, DispatchMode.SELL), state.dispatchCheck())
+        assertEquals(DispatchCheck.Ready("jangala", selection, DispatchMode.SELL), state.dispatchCheck(fitsAll))
+        assertEquals(DispatchCheck.DoesNotFit, state.dispatchCheck { false })
 
         state.selectTarget("chicomoztoc", "Chicomoztoc", DispatchMode.STORE)
-        assertEquals(DispatchCheck.Ready("chicomoztoc", selection, DispatchMode.STORE), state.dispatchCheck())
+        assertEquals(DispatchCheck.Ready("chicomoztoc", selection, DispatchMode.STORE), state.dispatchCheck(fitsAll))
+    }
+
+    @Test
+    fun `a load fits only when cargo, fuel and personnel each fit`() {
+        val room = CargoRoom(cargo = 300f, fuel = 100f, personnel = 50f)
+        assertTrue(room.holds(CargoRoom(300f, 100f, 50f)))
+        assertFalse(room.holds(CargoRoom(301f, 0f, 0f)))
+        assertFalse(room.holds(CargoRoom(0f, 101f, 0f)))
+        assertFalse(room.holds(CargoRoom(0f, 0f, 51f)))
     }
 
     @Test
@@ -86,13 +97,29 @@ class DispatchTest {
     }
 
     @Test
-    fun `markets are ranked by revenue minus travel cost`() {
+    fun `markets are ranked by what the player keeps after the carrier's cut and the trip cost`() {
         val revenue = mapOf("near" to 1_000f, "far" to 1_500f)
         val days = mapOf("near" to 2f, "far" to 20f)
+        val cost = mapOf("near" to 100f, "far" to 700f)
 
-        val ranked = DispatchEstimates.rank(revenue.keys, revenue::getValue, days::getValue, { days.getValue(it) / 2f }, 1f, 1f, 30f, 25f)
+        val ranked = DispatchEstimates.rank(revenue.keys, revenue::getValue, days::getValue, cost::getValue, feeRate = 0.5f)
 
         assertEquals(listOf("near", "far"), ranked.map { it.marketId })
-        assertEquals(1_000f - 60f - 25f, ranked.first().estimatedProfit)
+        assertEquals(1_000f - 500f - 100f, ranked.first().estimatedProfit)
+        assertEquals(750f, ranked.last().fee)
+    }
+
+    @Test
+    fun `store fee grows with the cargo and the distance`() {
+        assertEquals(500f * 10f * 0.25f, DispatchEstimates.storeFee(500f, 10f, 0.25f))
+    }
+
+    @Test
+    fun `a failed sale goes to another buyer, then to storage, then into a beacon`() {
+        assertEquals(Reroute.Sell("b"), Reroute.choose(DispatchMode.SELL, "b", "s"))
+        assertEquals(Reroute.Store("s"), Reroute.choose(DispatchMode.SELL, null, "s"))
+        assertEquals(Reroute.Store("s"), Reroute.choose(DispatchMode.STORE, "b", "s"))
+        assertEquals(Reroute.Drop, Reroute.choose(DispatchMode.SELL, null, null))
+        assertEquals(Reroute.Drop, Reroute.choose(DispatchMode.STORE, "b", null))
     }
 }

@@ -13,6 +13,7 @@ import theinvisiblehand.core.autotrade.AutoTradeAgent
 import theinvisiblehand.core.autotrade.TradeCoordinator
 import theinvisiblehand.core.autotrade.TradeSummary
 import theinvisiblehand.core.time.NEVER
+import theinvisiblehand.dispatch.LootDispatchManager
 import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.Fleets
 import theinvisiblehand.game.Markets
@@ -81,13 +82,26 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
         if (!manager.hasIntel(entry)) manager.addIntel(entry, true)
     }
 
+    /**
+     * Hands a task group that was away on other business back to its auto-trade agent, which carries on
+     * where it left off. Returns false when the group no longer auto-trades.
+     */
+    fun resume(fleet: CampaignFleetAPI): Boolean {
+        if (!isTrading(fleet.id)) return false
+        val status = ActivityText.status(Activity.WaitingToPlan)
+        if (!NexBridge.assignAutoTradeTask(fleet, ModSettings.current.behavior.taskTimeLimitDays, status)) return false
+        Fleets.applySafetyFlags(fleet)
+        return true
+    }
+
     fun stop(fleetId: String, reason: StopReason) {
         agents.remove(fleetId) ?: return
         val fleet = Fleets.byId(fleetId)
         if (fleet != null) {
             fleet.memoryWithoutUpdate.unset(MEM_TRADING)
             Fleets.clearSafetyFlags(fleet)
-            if (reason.playerOrdered) {
+            // A group away carrying a loot dispatch keeps that task; the dispatch releases it afterwards.
+            if (reason.playerOrdered && NexBridge.holdsAutoTradeTask(fleet)) {
                 fleet.clearAssignments()
                 NexBridge.releaseToOrbit(fleet, Markets.nearest(fleet)?.primaryEntity)
             }
@@ -108,6 +122,8 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
                 stop(agent.fleetId, StopReason.FLEET_LOST)
                 continue
             }
+            // Away carrying a loot dispatch; the dispatch hands the group back through resume().
+            if (LootDispatchManager.get().isCarrying(fleet.id)) continue
             if (!NexBridge.holdsAutoTradeTask(fleet)) {
                 stop(agent.fleetId, StopReason.TASK_REPLACED)
                 continue

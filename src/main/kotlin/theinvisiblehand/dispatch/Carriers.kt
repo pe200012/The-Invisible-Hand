@@ -1,0 +1,140 @@
+package theinvisiblehand.dispatch
+
+import com.fs.starfarer.api.Global
+import com.fs.starfarer.api.campaign.CampaignFleetAPI
+import com.fs.starfarer.api.campaign.SectorEntityToken
+import com.fs.starfarer.api.campaign.econ.MarketAPI
+import com.fs.starfarer.api.impl.campaign.fleets.FleetFactoryV3
+import com.fs.starfarer.api.impl.campaign.fleets.FleetParamsV3
+import com.fs.starfarer.api.impl.campaign.fleets.RouteLocationCalculator
+import com.fs.starfarer.api.impl.campaign.ids.Factions
+import com.fs.starfarer.api.impl.campaign.ids.FleetTypes
+import com.fs.starfarer.api.util.Misc
+import theinvisiblehand.autotrade.AutoTradeManager
+import theinvisiblehand.config.ModSettings
+import theinvisiblehand.core.dispatch.CargoRoom
+import theinvisiblehand.core.dispatch.CarrierKind
+import theinvisiblehand.core.dispatch.DispatchEstimates
+import theinvisiblehand.core.dispatch.DispatchMode
+import theinvisiblehand.game.CargoRules
+import theinvisiblehand.game.Markets
+import theinvisiblehand.game.NexBridge
+import theinvisiblehand.game.StarsectorTradeMarkets
+import theinvisiblehand.text.Text
+
+/** Who can collect a dispatch from its beacon and deliver it. */
+sealed class Carrier {
+    abstract val kind: CarrierKind
+    abstract val fleet: CampaignFleetAPI
+    abstract val name: String
+
+    /** Share of the sale proceeds the carrier keeps. */
+    abstract val feeRate: Float
+
+    fun room(): CargoRoom = CargoRules.room(fleet.cargo)
+
+    /** Whether the carrier can still take the job when the player books it. */
+    abstract fun isAvailable(): Boolean
+
+    /** Days from where the carrier is now to [pickup]. */
+    abstract fun daysTo(pickup: SectorEntityToken): Float
+
+    /** What the player pays when booking a trip from [pickup] to [target] with [units] of cargo. */
+    abstract fun tripCost(pickup: SectorEntityToken, target: SectorEntityToken, mode: DispatchMode, units: Float): Float
+
+    /**
+     * Freighters hired at [origin], the market nearest the pickup. [fleet] is assembled when the dialog
+     * opens, so its holds are known, and joins the sector only when the trip is booked.
+     */
+    class Courier(val origin: MarketAPI, override val fleet: CampaignFleetAPI) : Carrier() {
+        override val kind = CarrierKind.COURIER
+        override val name: String get() = fleet.name
+        override val feeRate: Float = ModSettings.current.dispatch.courierFeeRate
+
+        /** Its fleet is not in the sector before booking, so only its market is checked. */
+        override fun isAvailable(): Boolean = Markets.isTradeable(origin, Global.getSector().playerFaction)
+
+        override fun daysTo(pickup: SectorEntityToken): Float = RouteLocationCalculator.getTravelDays(origin.primaryEntity, pickup)
+
+        /** Fuel and supplies for both legs, origin to pickup to target, plus freight when storing. */
+        override fun tripCost(pickup: SectorEntityToken, target: SectorEntityToken, mode: DispatchMode, units: Float): Float {
+            val start = origin.primaryEntity
+            val days = RouteLocationCalculator.getTravelDays(start, pickup) + RouteLocationCalculator.getTravelDays(pickup, target)
+            val deliveryLy = Misc.getDistanceLY(pickup, target)
+            val ly = Misc.getDistanceLY(start, pickup) + deliveryLy
+            val costs = StarsectorTradeMarkets.forFaction(Global.getSector().playerFaction).unitCosts()
+            val burn = DispatchEstimates.tripCost(
+                days, ly, fleet.logistics.totalSuppliesPerDay, fleet.logistics.fuelCostPerLightYear, costs.supplies, costs.fuel,
+            )
+            val freight = if (mode == DispatchMode.STORE) {
+                DispatchEstimates.storeFee(units, deliveryLy, ModSettings.current.dispatch.courierStoreFeePerUnitLy)
+            } else {
+                0f
+            }
+            return burn + freight
+        }
+
+        /** Puts the freighters into the sector next to [origin]. */
+        fun spawn() {
+            val entity = origin.primaryEntity
+            entity.containingLocation.addEntity(fleet)
+            fleet.setLocation(entity.location.x, entity.location.y)
+        }
+    }
+
+    /** One of the player's task groups; it carries for free. */
+    class TaskGroup(override val fleet: CampaignFleetAPI) : Carrier() {
+        override val kind = CarrierKind.TASK_GROUP
+        override val name: String get() = fleet.name
+        override val feeRate: Float = 0f
+        val trading: Boolean get() = AutoTradeManager.get().isTrading(fleet.id)
+
+        override fun isAvailable(): Boolean =
+            fleet.isAlive && NexBridge.intel(fleet) != null && !LootDispatchManager.get().isCarrying(fleet.id)
+
+        override fun daysTo(pickup: SectorEntityToken): Float = RouteLocationCalculator.getTravelDays(fleet, pickup)
+
+        override fun tripCost(pickup: SectorEntityToken, target: SectorEntityToken, mode: DispatchMode, units: Float): Float = 0f
+    }
+
+    companion object {
+        /** Carriers that could collect at [pickup]: a courier from the nearest market, then the player's free task groups. */
+        fun available(pickup: SectorEntityToken): List<Carrier> {
+            val out = ArrayList<Carrier>()
+            courier(pickup)?.let { out += it }
+            val manager = LootDispatchManager.get()
+            val useTrading = ModSettings.current.dispatch.useTradingTaskGroups
+            for (fleet in NexBridge.playerTaskGroups()) {
+                if (manager.isCarrying(fleet.id)) continue
+                if (!useTrading && AutoTradeManager.get().isTrading(fleet.id)) continue
+                out += TaskGroup(fleet)
+            }
+            return out
+        }
+
+        private fun courier(pickup: SectorEntityToken): Courier? {
+            val origin = Markets.tradeable(Global.getSector().playerFaction)
+                .minByOrNull { RouteLocationCalculator.getTravelDays(it.primaryEntity, pickup) } ?: return null
+            val fleet = assembleCourier(origin) ?: return null
+            return Courier(origin, fleet)
+        }
+
+        /** An empty-holds freighter group flying for the player, not yet in the sector. */
+        private fun assembleCourier(origin: MarketAPI): CampaignFleetAPI? {
+            val points = ModSettings.current.dispatch.courierFreighterPoints.toFloat()
+            val params = FleetParamsV3(
+                origin.locationInHyperspace, Factions.INDEPENDENT, null, FleetTypes.TRADE_SMALL,
+                0f, points, points / 4f, 0f, 0f, 0f, 0f,
+            )
+            val fleet = FleetFactoryV3.createFleet(params) ?: return null
+            if (fleet.fleetData.membersListCopy.isEmpty()) return null
+            fleet.setFaction(Factions.PLAYER, true)
+            fleet.name = Text.format("dispatch.courier.fleetName", origin.name)
+            fleet.isNoFactionInName = true
+            fleet.setNoAutoDespawn(true)
+            // Only the manifest belongs to the player; generated trade goods would otherwise be sold for free.
+            fleet.cargo.clear()
+            return fleet
+        }
+    }
+}
