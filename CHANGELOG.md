@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.0.1
+
+### Changed
+- **Trade fleets now pay tariffs**, as you do at the open market. Their prices used to leave the tariff out, so they traded tariff-free; with tariffs, far fewer routes pay off. Turn off "Pay Tariffs" to trade tariff-free as before.
+
+### Fixed
+- Fuel was never traded, although "Trade Fuel" was on.
+- Loot Dispatch sold commodities without paying the tariff; weapons and fighters already paid it.
+- LunaLib showed no author and no icon for the mod.
+
 ## v2.0.0
 Rewrite of the whole mod. Saves from v0.1.0 to v1.0.2 load as they are; fleets that were auto-trading keep trading, and their trade history carries over.
 
