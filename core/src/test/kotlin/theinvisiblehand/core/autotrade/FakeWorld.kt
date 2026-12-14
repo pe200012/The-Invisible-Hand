@@ -57,7 +57,7 @@ class FakeWorld(var settings: TIHSettings = TIHSettings.DEFAULTS) : GameClock, T
     val commodityInfo = linkedMapOf(
         "food" to CommodityInfo("food", 1f, storedAsFuel = false),
         "metals" to CommodityInfo("metals", 1f, storedAsFuel = false),
-        "fuel" to CommodityInfo("fuel", 1f, storedAsFuel = true),
+        "fuel" to CommodityInfo("fuel", 0f, storedAsFuel = true),
     )
     val buyImpacts = ArrayList<Pair<String, Float>>()
     val sellImpacts = ArrayList<Pair<String, Float>>()

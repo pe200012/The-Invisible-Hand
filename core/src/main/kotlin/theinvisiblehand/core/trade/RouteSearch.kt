@@ -79,9 +79,8 @@ class RouteSearch(
     private val markets: List<MarketView> = markets.filter { it.id !in settings.marketBlacklist }
     private val marketsById: Map<String, MarketView> = this.markets.associateBy { it.id }
     private val tradeable: List<CommodityInfo> = commodities.filter { c ->
-        c.cargoSpacePerUnit > 0f &&
-            c.id !in settings.commodityBlacklist &&
-            (settings.tradeFuel || !c.storedAsFuel)
+        (if (c.storedAsFuel) settings.tradeFuel else c.cargoSpacePerUnit > 0f) &&
+            c.id !in settings.commodityBlacklist
     }
 
     fun market(id: String): MarketView? = marketsById[id]
@@ -194,7 +193,7 @@ class RouteSearch(
         val destQuote = dest.quote(c) ?: return reject("no_quote")
         if (destQuote.unitSellPrice - sourceQuote.unitBuyPrice <= 0f) return reject("no_margin")
 
-        val maxByCapacity = (logistics.capacityFor(commodity) / commodity.cargoSpacePerUnit).toInt()
+        val maxByCapacity = logistics.unitsFor(commodity)
         val maxByBudget = (budget / sourceQuote.unitBuyPrice).toInt()
         val maxForMarketSize = sizeCap(min(source.size, dest.size))
         val quantity = minOf(maxByCapacity, maxByBudget, maxForMarketSize, sourceLeft(source, c, flow), destLeft(dest, c, flow))

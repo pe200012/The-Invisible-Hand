@@ -39,7 +39,7 @@ class MarketView(
     override fun toString(): String = "MarketView($id)"
 }
 
-/** [storedAsFuel] commodities occupy fuel tanks instead of cargo holds. */
+/** [storedAsFuel] commodities occupy fuel tanks instead of cargo holds, so the game gives them no cargo space. */
 data class CommodityInfo(
     val id: String,
     val cargoSpacePerUnit: Float,
@@ -53,8 +53,9 @@ data class FleetLogistics(
     val suppliesPerDay: Float,
     val fuelPerLy: Float,
 ) {
-    fun capacityFor(commodity: CommodityInfo): Float =
-        if (commodity.storedAsFuel) fuelSpaceLeft else cargoSpaceLeft
+    /** Units of [commodity] the fleet still has room for; a unit of fuel takes a unit of tank space. */
+    fun unitsFor(commodity: CommodityInfo): Int =
+        if (commodity.storedAsFuel) fuelSpaceLeft.toInt() else (cargoSpaceLeft / commodity.cargoSpacePerUnit).toInt()
 }
 
 /** Base prices used to value the supplies and fuel a trip consumes. */

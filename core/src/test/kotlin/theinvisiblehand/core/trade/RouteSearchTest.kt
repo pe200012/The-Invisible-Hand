@@ -15,7 +15,7 @@ class RouteSearchTest {
         MarketView(id, id, size, "sys_$id", x, 0f, disrupted = false, quotes = mapOf(*quotes))
 
     private val food = CommodityInfo("food", 1f, storedAsFuel = false)
-    private val fuel = CommodityInfo("fuel", 1f, storedAsFuel = true)
+    private val fuel = CommodityInfo("fuel", 0f, storedAsFuel = true) // the game gives fuel no cargo space
 
     private val linearPrices = object : PriceModel {
         lateinit var markets: Map<String, MarketView>
