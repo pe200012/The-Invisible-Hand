@@ -14,6 +14,7 @@ object SettingDefs {
     val MIN_PROFIT_PER_DAY = DoubleSetting("minProfitPerDay", 100.0, 0.0, 100_000.0, GENERAL)
     val MAX_CREDITS_USAGE_PERCENT = DoubleSetting("maxCreditsUsagePercent", 100.0, 0.0, 100.0, GENERAL)
     val COORDINATION_ENABLED = BooleanSetting("multiFleetCoordinationEnabled", true, GENERAL)
+    val PAY_TARIFFS = BooleanSetting("payTariffs", true, GENERAL)
     val RELOCATION_ENABLED = BooleanSetting("idle.relocationEnabled", true, GENERAL)
     val RELOCATE_AFTER_DAYS = DoubleSetting("idle.relocateAfterDays", 10.0, 1.0, 365.0, GENERAL)
 
@@ -92,7 +93,8 @@ object SettingDefs {
     val TASK_TIME_LIMIT = DoubleSetting("fleetBehavior.taskTimeLimit", 999_999.0, 1.0, 10_000_000.0, ADVANCED)
 
     val ALL: List<SettingDef<*>> = listOf(
-        MIN_PROFIT_PER_DAY, MAX_CREDITS_USAGE_PERCENT, COORDINATION_ENABLED, RELOCATION_ENABLED, RELOCATE_AFTER_DAYS,
+        MIN_PROFIT_PER_DAY, MAX_CREDITS_USAGE_PERCENT, COORDINATION_ENABLED, PAY_TARIFFS, RELOCATION_ENABLED,
+        RELOCATE_AFTER_DAYS,
         NOTIFY_BUY, NOTIFY_SELL, NOTIFY_OFFLOAD, NOTIFY_IDLE, NOTIFY_RELOCATION, NOTIFY_DISPATCH,
         NOTIFY_FIRST_PURCHASE, SUMMARY_DAYS, IDLE_NOTICE_COOLDOWN_DAYS,
         DISPATCH_MAX_ACTIVE, DISPATCH_PROTECTED_COMMODITIES,

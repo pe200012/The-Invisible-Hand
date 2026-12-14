@@ -13,6 +13,9 @@ maxCreditsUsagePercent  (default: 100)
 multiFleetCoordinationEnabled  (default: true)
   Multi-fleet Coordination: Trade fleets share the credit cap and market supply so they do not compete for the same route.
 
+payTariffs  (default: true)
+  Pay Tariffs: Trade fleets pay the market's tariff on purchases and sales, as you do at the open market. Off: they trade at prices before tariffs, which leaves far more profitable routes.
+
 idle.relocationEnabled  (default: true)
   Relocate When Idle: A fleet that finds no route for a while moves to the busiest nearby group of markets and tries again.
 

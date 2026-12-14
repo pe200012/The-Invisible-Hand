@@ -112,7 +112,7 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
             if (!CargoRules.isLooseCommodity(stack)) continue
             val id = stack.commodityId ?: continue
             val quantity = stack.size
-            val price = market.getDemandPrice(id, quantity.toDouble(), true)
+            val price = Markets.sellPrice(market, id, quantity, payTariffs())
             cargo.removeCommodity(id, quantity)
             revenue += price
             applySellImpact(marketId, id, quantity)
@@ -132,12 +132,12 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
         val suppliesThreshold = min(MAX_SUPPLIES_THRESHOLD, cargo.maxCapacity * settings.suppliesThreshold)
         if (cargo.supplies < suppliesThreshold) {
             val amount = suppliesThreshold * settings.suppliesTarget
-            val price = market.getSupplyPrice(Commodities.SUPPLIES, amount.toDouble(), true)
+            val price = Markets.buyPrice(market, Commodities.SUPPLIES, amount, payTariffs())
             if (amount > 0f && PlayerTreasury.withdraw(price)) cargo.addSupplies(amount)
         }
         if (cargo.fuel < cargo.maxFuel * settings.fuelThreshold) {
             val amount = (cargo.maxFuel * settings.fuelTarget - cargo.fuel).coerceAtLeast(0f)
-            val price = market.getSupplyPrice(Commodities.FUEL, amount.toDouble(), true)
+            val price = Markets.buyPrice(market, Commodities.FUEL, amount, payTariffs())
             if (amount > 0f && PlayerTreasury.withdraw(price)) cargo.addFuel(amount)
         }
     }
@@ -147,14 +147,15 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
     private fun buildSnapshot(): List<MarketView> {
         val commodities = tradeableCommodities().map { it.id }
         val unitsPerLy = Misc.getUnitsPerLightYear()
+        val withTariff = payTariffs()
         return Markets.tradeable(faction).map { market ->
             val quotes = HashMap<String, CommodityQuote>(commodities.size)
             for (id in commodities) {
                 if (market.isIllegal(id)) continue // the open market will not trade it
                 val data = market.getCommodityData(id)
                 quotes[id] = CommodityQuote(
-                    unitBuyPrice = market.getSupplyPrice(id, 1.0, true),
-                    unitSellPrice = market.getDemandPrice(id, 1.0, true),
+                    unitBuyPrice = Markets.buyPrice(market, id, 1f, withTariff),
+                    unitSellPrice = Markets.sellPrice(market, id, 1f, withTariff),
                     excess = data.excessQuantity,
                     deficit = data.deficitQuantity,
                     supplied = data.available > 0,
@@ -190,10 +191,10 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
     /** Player prices for whole quantities, read live. */
     private object LivePrices : PriceModel {
         override fun buyTotal(marketId: String, commodityId: String, quantity: Int): Float =
-            Markets.byId(marketId)?.getSupplyPrice(commodityId, quantity.toDouble(), true) ?: Float.MAX_VALUE
+            Markets.byId(marketId)?.let { Markets.buyPrice(it, commodityId, quantity.toFloat(), payTariffs()) } ?: Float.MAX_VALUE
 
         override fun sellTotal(marketId: String, commodityId: String, quantity: Int): Float =
-            Markets.byId(marketId)?.getDemandPrice(commodityId, quantity.toDouble(), true) ?: 0f
+            Markets.byId(marketId)?.let { Markets.sellPrice(it, commodityId, quantity.toFloat(), payTariffs()) } ?: 0f
     }
 
     /** Travel estimates from one fleet; market-to-market values are shared through [TravelCache]. */
@@ -219,6 +220,8 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
         private const val TRADE_DISRUPTION_CONDITION = "event_trade_disruption"
         internal const val UNREACHABLE = 1e6f
         private val byFaction = HashMap<String, StarsectorTradeMarkets>()
+
+        private fun payTariffs() = ModSettings.current.behavior.payTariffs
 
         fun forFaction(faction: FactionAPI): StarsectorTradeMarkets = byFaction.getOrPut(faction.id) { StarsectorTradeMarkets(faction.id) }
 

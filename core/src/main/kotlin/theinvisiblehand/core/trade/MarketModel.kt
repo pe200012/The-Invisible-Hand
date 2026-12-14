@@ -1,7 +1,7 @@
 package theinvisiblehand.core.trade
 
 /**
- * Per-unit player prices (tariffs included) and market flow for one commodity at one market.
+ * Per-unit prices a trade fleet pays and gets, and market flow, for one commodity at one market.
  * [supplied]: the market has the commodity at all, so it can be bought beyond its excess.
  * [demanded]: the market uses the commodity, so it can be sold there beyond its shortage.
  */

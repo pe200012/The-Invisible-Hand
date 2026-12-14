@@ -147,6 +147,8 @@
     "settings.maxCreditsUsagePercent.desc": "自动贸易最多可动用你多少比例的星币购货。开启多舰队协调时，已经压在货物上的星币也计入上限。",
     "settings.multiFleetCoordinationEnabled.name": "多舰队协调",
     "settings.multiFleetCoordinationEnabled.desc": "贸易舰队共享星币上限和市场供需，避免争抢同一条航线。",
+    "settings.payTariffs.name": "缴纳关税",
+    "settings.payTariffs.desc": "贸易舰队买卖时和你在公开市场交易一样缴纳市场关税。关闭后按税前价格交易，有利可图的航线会多得多。",
     "settings.idle.relocationEnabled.name": "闲置时转移",
     "settings.idle.relocationEnabled.desc": "长时间找不到航线的舰队会转移到附近市场最密集的区域重新寻找。",
     "settings.idle.relocateAfterDays.name": "转移前等待天数",

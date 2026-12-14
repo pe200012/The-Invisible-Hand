@@ -70,6 +70,8 @@ data class DispatchSettings(
 )
 
 data class BehaviorSettings(
+    /** Trade fleets pay the open market's tariff on purchases and sales, as the player does. */
+    val payTariffs: Boolean,
     val cacheRefreshDays: Float,
     val travelCacheMaxEntries: Int,
     val historyMaxSize: Int,
@@ -154,6 +156,7 @@ data class TIHSettings(
                     protectedCommodities = s[D.DISPATCH_PROTECTED_COMMODITIES].toSet(),
                 ),
                 behavior = BehaviorSettings(
+                    payTariffs = s[D.PAY_TARIFFS],
                     cacheRefreshDays = s[D.CACHE_REFRESH_DAYS].toFloat(),
                     travelCacheMaxEntries = s[D.TRAVEL_CACHE_MAX_ENTRIES],
                     historyMaxSize = historyMax,

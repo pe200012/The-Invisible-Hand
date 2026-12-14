@@ -147,6 +147,8 @@
     "settings.maxCreditsUsagePercent.desc": "Share of your credits auto-trading may spend on cargo. With multi-fleet coordination, credits already tied up in cargo count toward the cap.",
     "settings.multiFleetCoordinationEnabled.name": "Multi-fleet Coordination",
     "settings.multiFleetCoordinationEnabled.desc": "Trade fleets share the credit cap and market supply so they do not compete for the same route.",
+    "settings.payTariffs.name": "Pay Tariffs",
+    "settings.payTariffs.desc": "Trade fleets pay the market's tariff on purchases and sales, as you do at the open market. Off: they trade at prices before tariffs, which leaves far more profitable routes.",
     "settings.idle.relocationEnabled.name": "Relocate When Idle",
     "settings.idle.relocationEnabled.desc": "A fleet that finds no route for a while moves to the busiest nearby group of markets and tries again.",
     "settings.idle.relocateAfterDays.name": "Days Before Relocating",

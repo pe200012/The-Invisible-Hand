@@ -26,9 +26,9 @@ object DispatchPricing {
     /** What [quantity] of [key] sells for at [market]; zero when the market does not buy it. */
     fun saleValue(market: MarketAPI, key: CargoKey, quantity: Float): Float {
         if (quantity <= 0f) return 0f
-        val afterTariff = (1f - market.tariff.modifiedValue).coerceIn(0f, 1f)
+        val afterTariff = 1f - Markets.tariff(market)
         return when (key.kind) {
-            CargoKind.COMMODITY -> market.getDemandPrice(key.id, quantity.toDouble(), true)
+            CargoKind.COMMODITY -> Markets.sellPrice(market, key.id, quantity, withTariff = true)
             CargoKind.WEAPON -> (Global.getSettings().getWeaponSpec(key.id)?.baseValue ?: 0f) * quantity * afterTariff
             CargoKind.FIGHTER -> (Global.getSettings().getFighterWingSpec(key.id)?.baseValue ?: 0f) * quantity * afterTariff
             CargoKind.SPECIAL -> 0f

@@ -88,4 +88,19 @@ object Markets {
 
     fun nearest(fleet: CampaignFleetAPI, candidates: List<MarketAPI> = tradeable(fleet.faction)): MarketAPI? =
         candidates.minByOrNull { Misc.getDistanceLY(fleet, it.primaryEntity) }
+
+    /**
+     * The tariff at [market]'s open market. The game's price functions leave it out; its trade screen
+     * adds it to purchases and takes it from sales.
+     */
+    fun tariff(market: MarketAPI): Float =
+        (market.getSubmarket(Submarkets.SUBMARKET_OPEN)?.tariff ?: market.tariff.modifiedValue).coerceIn(0f, 1f)
+
+    /** The cost of buying [quantity] of [commodityId] at [market]'s open market, tariff included when [withTariff]. */
+    fun buyPrice(market: MarketAPI, commodityId: String, quantity: Float, withTariff: Boolean): Float =
+        market.getSupplyPrice(commodityId, quantity.toDouble(), true) * (1f + if (withTariff) tariff(market) else 0f)
+
+    /** The proceeds of selling [quantity] of [commodityId] at [market]'s open market, after tariff when [withTariff]. */
+    fun sellPrice(market: MarketAPI, commodityId: String, quantity: Float, withTariff: Boolean): Float =
+        market.getDemandPrice(commodityId, quantity.toDouble(), true) * (1f - if (withTariff) tariff(market) else 0f)
 }
