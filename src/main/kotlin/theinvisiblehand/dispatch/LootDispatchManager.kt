@@ -63,6 +63,14 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
 
     fun hasCargoAboard(record: DispatchRecord) = record.stage == DispatchStage.TRAVELING || record.stage == DispatchStage.DROPPING
 
+    /** The dispatch [fleet] is on its way to collect or has the cargo of. */
+    fun carriedBy(fleet: CampaignFleetAPI): DispatchRecord? =
+        records.values.firstOrNull { it.fleetId == fleet.id && (hasOrders(it) || hasCargoAboard(it)) }
+
+    /** The player gave the task group carrying [record] other orders, which it now follows. */
+    fun isReassigned(record: DispatchRecord): Boolean =
+        record.carrier == CarrierKind.TASK_GROUP && Fleets.byId(record.fleetId)?.let { !NexBridge.holdsHaulTask(it) } == true
+
     /** Where the cargo of [record] is now: its beacon, or the carrier that has it aboard. */
     fun cargoLocation(record: DispatchRecord): SectorEntityToken? = LootBeacons.byId(record.beaconId) ?: Fleets.byId(record.fleetId)
 
@@ -183,10 +191,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         record.fleetId = fleet.id
         record.stage = DispatchStage.TO_BEACON
         when (carrier) {
-            is Carrier.Courier -> {
-                carrier.spawn()
-                fleet.memoryWithoutUpdate.set(MEM_DISPATCH_ID, record.id)
-            }
+            is Carrier.Courier -> carrier.spawn()
             // If this fails, the next update finds the group without our task and leaves the cargo in the beacon.
             is Carrier.TaskGroup -> NexBridge.assignHaulTask(fleet, taskTimeLimit(), Text.get("dispatch.activity.toBeaconShort"))
         }
@@ -504,7 +509,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         private const val PERSIST_KEY = "tih_loot_dispatch_manager"
         const val ICON = "graphics/icons/loot-dispatch.png"
 
-        /** Memory key naming the dispatch, on couriers and beacons. */
+        /** Memory key naming the dispatch, on beacons. */
         const val MEM_DISPATCH_ID = "\$tih_loot_dispatch_id"
 
         private const val TICK_MIN_DAYS = 0.05f

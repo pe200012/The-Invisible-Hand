@@ -6,3 +6,6 @@ tih_commandSF_tradeOptActive,Nex_CommandSFOptions,$entity.tih_trading,"SetToolti
 tih_commandSF_start,DialogOptionSelected,$option == tih_autoTrade_start,TIH_AutoTrade start,,,
 tih_commandSF_startAt,DialogOptionSelected,$option == tih_autoTrade_startAt,TIH_AutoTrade startAt,,,
 tih_commandSF_stop,DialogOptionSelected,$option == tih_autoTrade_stop,TIH_AutoTrade stop,,,
+tih_commandSF_dispatchOpt,Nex_CommandSFOptions,"!$nex_remoteCommand
+TIH_LootDispatch carrying","SetTooltip tih_dispatch_orders ""取回这支特遣舰队承运的战利品派遣货物，或更改派遣命令。""",,7:tih_dispatch_orders:战利品派遣命令,
+tih_commandSF_dispatch,DialogOptionSelected,$option == tih_dispatch_orders,TIH_LootDispatch orders,,,

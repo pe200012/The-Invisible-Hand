@@ -26,10 +26,15 @@ import theinvisiblehand.text.Text
 
 /**
  * New orders for a running dispatch: take the cargo to storage instead of selling it, or call the carrier
- * off. Opened from the dispatch's intel entry, or by intercepting its courier, which also lets the player
- * take cargo back. [onLeave] runs once the dialog has closed.
+ * off. Opened from the dispatch's intel entry, by intercepting its courier, or from a task group's comm link;
+ * the last two also let the player take cargo back. [onLeave] runs once the dialog has closed. [back] is for
+ * a dialog opened from another menu: it replaces Leave and returns to that menu.
  */
-class DispatchOrdersDialog(private val recordId: String, private val onLeave: (() -> Unit)? = null) : InteractionDialogPlugin {
+class DispatchOrdersDialog(
+    private val recordId: String,
+    private val onLeave: (() -> Unit)? = null,
+    private val back: (() -> Unit)? = null,
+) : InteractionDialogPlugin {
 
     private enum class Option { TAKE_SOME, TAKE_ALL, STORE, CANCEL, LEAVE }
 
@@ -38,8 +43,8 @@ class DispatchOrdersDialog(private val recordId: String, private val onLeave: ((
     private val record: DispatchRecord? get() = manager.record(recordId)
     private val player get() = Global.getSector().playerFleet
 
-    /** The courier, when the player intercepted it. */
-    private var courier: CampaignFleetAPI? = null
+    /** The carrier, when the player is talking to it rather than giving orders from afar. */
+    private var carrier: CampaignFleetAPI? = null
 
     override fun init(dialog: InteractionDialogAPI) {
         this.dialog = dialog
@@ -48,8 +53,8 @@ class DispatchOrdersDialog(private val recordId: String, private val onLeave: ((
             dialog.textPanel.addPara(Text.get("dispatch.orders.ended"))
             return showOptions()
         }
-        courier = (dialog.interactionTarget as? CampaignFleetAPI)?.takeIf { it.id == r.fleetId }
-        courier?.let { dialog.visualPanel.showFleetInfo(null, player, null, it, null) }
+        carrier = (dialog.interactionTarget as? CampaignFleetAPI)?.takeIf { it.id == r.fleetId }
+        carrier?.let { dialog.visualPanel.showFleetInfo(null, player, null, it, null) }
         val panel = dialog.textPanel
         panel.addPara(DispatchText.status(r))
         panel.addPara(Text.get(if (r.beaconId != null) "dispatch.beacon.holds" else "dispatch.orders.aboard"))
@@ -63,7 +68,9 @@ class DispatchOrdersDialog(private val recordId: String, private val onLeave: ((
             Option.TAKE_ALL -> takeBack(record?.manifest?.associate { it.key to it.quantity }.orEmpty())
             Option.STORE -> storeInstead()
             Option.CANCEL -> cancel()
-            Option.LEAVE -> {
+            Option.LEAVE -> if (back != null) {
+                back.invoke()
+            } else {
                 dialog.dismiss()
                 onLeave?.invoke()
             }
@@ -75,7 +82,7 @@ class DispatchOrdersDialog(private val recordId: String, private val onLeave: ((
         options.clearOptions()
         val r = record
         if (r != null) {
-            if (courier != null && manager.hasCargoAboard(r)) {
+            if (carrier != null && manager.hasCargoAboard(r)) {
                 val dropping = r.stage == DispatchStage.DROPPING
                 val takeSomeTip = Text.get(if (dropping) "dispatch.orders.option.takeSomeTipDropping" else "dispatch.orders.option.takeSomeTip")
                 options.addOption(Text.get("dispatch.orders.option.takeSome"), Option.TAKE_SOME, takeSomeTip)
@@ -92,19 +99,21 @@ class DispatchOrdersDialog(private val recordId: String, private val onLeave: ((
                 )
             }
         }
-        options.addOption(Text.get("dispatch.option.leave"), Option.LEAVE)
+        options.addOption(Text.get(if (back != null) "dispatch.option.back" else "dispatch.option.leave"), Option.LEAVE)
         options.setShortcut(Option.LEAVE, Keyboard.KEY_ESCAPE, false, false, false, true)
     }
 
     // --- taking cargo back ---------------------------------------------------------------------
 
-    private fun takeAllTip(r: DispatchRecord): String =
-        Text.format("dispatch.orders.option.takeAllTip", DispatchText.room(CargoRules.load(r.manifest)), DispatchText.room(CargoRules.room(player.cargo)))
+    private fun takeAllTip(r: DispatchRecord): String = Text.format(
+        "dispatch.orders.option.takeAllTip",
+        releasedText(r), DispatchText.room(CargoRules.load(r.manifest)), DispatchText.room(CargoRules.room(player.cargo)),
+    )
 
-    /** Offers the manifest as far as it is still aboard the courier. */
+    /** Offers the manifest as far as it is still aboard the carrier. */
     private fun pickCargo() {
         val r = record ?: return showOptions()
-        val fleet = courier ?: return showOptions()
+        val fleet = carrier ?: return showOptions()
         val offer = Global.getFactory().createCargo(true)
         for (line in r.manifest) {
             val aboard = minOf(line.quantity, CargoRules.quantity(fleet.cargo, line.key))
@@ -185,8 +194,8 @@ class DispatchOrdersDialog(private val recordId: String, private val onLeave: ((
             fleet.isInHyperspace -> Text.format("dispatch.orders.cancelTip.hyperspace", destinationSystem(r))
             else -> Text.format("dispatch.orders.cancelTip.here", LootBeacons.placeName(fleet))
         }
-        val carrier = Text.get(if (r.carrier == CarrierKind.COURIER) "dispatch.orders.cancelTip.courier" else "dispatch.orders.cancelTip.group")
-        return if (cargo.isEmpty()) carrier else "$cargo\n\n$carrier"
+        val released = releasedText(r)
+        return if (cargo.isEmpty()) released else "$cargo\n\n$released"
     }
 
     private fun cancel() {
@@ -202,6 +211,15 @@ class DispatchOrdersDialog(private val recordId: String, private val onLeave: ((
         }
         showOptions()
     }
+
+    /** What the carrier does once it no longer carries for the dispatch. */
+    private fun releasedText(r: DispatchRecord): String = Text.get(
+        when {
+            r.carrier == CarrierKind.COURIER -> "dispatch.orders.released.courier"
+            manager.isReassigned(r) -> "dispatch.orders.released.reassigned"
+            else -> "dispatch.orders.released.group"
+        },
+    )
 
     /** The star system of the dispatch's destination, where a carrier cancelled in hyperspace drops the cargo. */
     private fun destinationSystem(r: DispatchRecord): String =

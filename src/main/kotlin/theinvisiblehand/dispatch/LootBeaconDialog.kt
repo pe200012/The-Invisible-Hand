@@ -103,7 +103,8 @@ class LootBeaconDialog : InteractionDialogPlugin {
 
 /**
  * Opens [LootBeaconDialog] for loot beacons and [DispatchOrdersDialog] for couriers. Task groups keep
- * Nexerelin's dialog. Transient: registered again on every game load.
+ * Nexerelin's dialog, whose command menu offers [DispatchOrdersDialog] (rules.csv). Transient: registered
+ * again on every game load.
  */
 class LootDispatchCampaignPlugin : BaseCampaignPlugin() {
     override fun getId(): String = "tih_loot_dispatch"
@@ -113,9 +114,7 @@ class LootDispatchCampaignPlugin : BaseCampaignPlugin() {
     override fun pickInteractionDialogPlugin(interactionTarget: SectorEntityToken?): PluginPick<InteractionDialogPlugin>? {
         if (LootBeacons.isBeacon(interactionTarget)) return PluginPick(LootBeaconDialog(), CampaignPlugin.PickPriority.MOD_SPECIFIC)
         val fleet = interactionTarget as? CampaignFleetAPI ?: return null
-        val recordId = fleet.memoryWithoutUpdate.getString(LootDispatchManager.MEM_DISPATCH_ID) ?: return null
-        val record = LootDispatchManager.get().record(recordId) ?: return null
-        if (record.carrier != CarrierKind.COURIER || record.fleetId != fleet.id) return null
-        return PluginPick(DispatchOrdersDialog(recordId), CampaignPlugin.PickPriority.MOD_SPECIFIC)
+        val record = LootDispatchManager.get().carriedBy(fleet)?.takeIf { it.carrier == CarrierKind.COURIER } ?: return null
+        return PluginPick(DispatchOrdersDialog(record.id), CampaignPlugin.PickPriority.MOD_SPECIFIC)
     }
 }
