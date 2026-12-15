@@ -3,6 +3,7 @@ package theinvisiblehand.autotrade
 import com.fs.starfarer.api.EveryFrameScript
 import com.fs.starfarer.api.Global
 import com.fs.starfarer.api.campaign.CampaignFleetAPI
+import com.fs.starfarer.api.campaign.econ.MarketAPI
 import com.fs.starfarer.api.util.IntervalUtil
 import com.fs.starfarer.api.util.Misc
 import theinvisiblehand.config.ModSettings
@@ -94,6 +95,15 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
         return true
     }
 
+    /** Where [fleet] waits while it finds no trade and once auto-trading stops; null when unset or no longer open to it. */
+    fun idleMarket(fleet: CampaignFleetAPI): MarketAPI? =
+        Markets.byId(fleet.memoryWithoutUpdate.getString(MEM_IDLE_MARKET))?.takeIf { it.primaryEntity != null && Markets.isTradeable(it, fleet.faction) }
+
+    fun setIdleMarket(fleet: CampaignFleetAPI, market: MarketAPI?) {
+        val memory = fleet.memoryWithoutUpdate
+        if (market == null) memory.unset(MEM_IDLE_MARKET) else memory.set(MEM_IDLE_MARKET, market.id)
+    }
+
     fun stop(fleetId: String, reason: StopReason) {
         agents.remove(fleetId) ?: return
         val fleet = Fleets.byId(fleetId)
@@ -103,7 +113,7 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
             // A group away carrying a loot dispatch keeps that task; the dispatch releases it afterwards.
             if (reason.playerOrdered && NexBridge.holdsAutoTradeTask(fleet)) {
                 fleet.clearAssignments()
-                NexBridge.releaseToOrbit(fleet, Markets.nearest(fleet)?.primaryEntity)
+                NexBridge.releaseToOrbit(fleet, (idleMarket(fleet) ?: Markets.nearest(fleet))?.primaryEntity)
             }
         }
         intels.remove(fleetId)?.markStopped(reason.textKey)
@@ -179,8 +189,11 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
         private const val serialVersionUID = 1L
         private const val PERSIST_KEY = "tih_auto_trade_manager"
 
-        /** Fleet memory flag; rules.csv shows "Stop auto-trading" while it is set. The v1 key is kept. */
+        /** Fleet memory flag; rules.csv picks the auto-trade option's tooltip by it. The v1 key is kept. */
         const val MEM_TRADING = "\$tih_trading"
+
+        /** Fleet memory: the id of the market set as the task group's idle location. Outlives auto-trading. */
+        const val MEM_IDLE_MARKET = "\$tih_idle_market"
 
         /** Updates at least this slow are logged; route planning is the expensive part. */
         private const val SLOW_TICK_MILLIS = 20L

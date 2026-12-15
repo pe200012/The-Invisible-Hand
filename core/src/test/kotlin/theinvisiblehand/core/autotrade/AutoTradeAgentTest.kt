@@ -271,6 +271,25 @@ class AutoTradeAgentTest {
     }
 
     @Test
+    fun `fleet idling with an idle market waits there instead of relocating`() {
+        val world = FakeWorld().apply {
+            market("outpost", system = "far", x = 100f)
+            market("f", x = 0f)
+            market("g", x = 1f)
+            market("h", x = 2f)
+        }
+        val sim = Simulation(world)
+        val fleet = FakeFleet("f1", world, x = 100f).apply { idleMarket = "f" }
+        val agent = sim.add(fleet)
+
+        sim.run(24)
+
+        assertEquals(AgentPhase.IDLE, agent.phase)
+        assertTrue(sim.eventsOf<AgentEvent.Relocating>().isEmpty())
+        assertEquals("f", fleet.heldAt)
+    }
+
+    @Test
     fun `idle notices respect the cooldown`() {
         val world = FakeWorld().apply {
             market("a", x = 0f)

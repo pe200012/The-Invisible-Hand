@@ -181,7 +181,7 @@ class AutoTradeAgent(
             enter(AgentPhase.OFFLOADING, target = null)
             return
         }
-        if (phase == AgentPhase.IDLE && shouldRelocate(ctx)) {
+        if (phase == AgentPhase.IDLE && shouldRelocate(fleet, ctx)) {
             startRelocation(fleet, ctx)
             return
         }
@@ -341,7 +341,12 @@ class AutoTradeAgent(
         if (phase != AgentPhase.IDLE) idleSince = now
         phase = AgentPhase.IDLE
         idleReason = reason
-        fleet.hold(ctx.markets.nearestAccessible(fleet), Activity.Idle(reason))
+        val home = idleMarket(fleet, ctx)
+        if (home != null && !fleet.isAt(home)) {
+            fleet.travelTo(home, Activity.Idle(reason))
+        } else {
+            fleet.hold(home ?: ctx.markets.nearestAccessible(fleet), Activity.Idle(reason))
+        }
         if (ctx.clock.daysSinceOrInfinity(lastIdleNotice) >= ctx.settings.idle.noticeCooldownDays) {
             lastIdleNotice = now
             ctx.events.emit(
@@ -351,9 +356,13 @@ class AutoTradeAgent(
         }
     }
 
-    private fun shouldRelocate(ctx: AgentContext): Boolean {
+    private fun idleMarket(fleet: TradeFleet, ctx: AgentContext): String? = fleet.idleMarketId()?.takeIf { ctx.markets.isAccessible(it) }
+
+    /** A fleet with an idle market waits there rather than looking for trade elsewhere. */
+    private fun shouldRelocate(fleet: TradeFleet, ctx: AgentContext): Boolean {
         val idle = ctx.settings.idle
         return idle.relocationEnabled &&
+            idleMarket(fleet, ctx) == null &&
             idleReason == IdleReason.NO_ROUTE &&
             ctx.clock.daysSinceOrInfinity(idleSince) >= idle.relocateAfterDays
     }

@@ -5,6 +5,7 @@ import com.fs.starfarer.api.campaign.FleetAssignment
 import com.fs.starfarer.api.campaign.SectorEntityToken
 import com.fs.starfarer.api.util.Misc
 import theinvisiblehand.autotrade.ActivityText
+import theinvisiblehand.autotrade.AutoTradeManager
 import theinvisiblehand.config.ModSettings
 import theinvisiblehand.core.autotrade.Activity
 import theinvisiblehand.core.autotrade.TradeFleet
@@ -47,6 +48,8 @@ class StarsectorTradeFleet(val fleet: CampaignFleetAPI) : TradeFleet {
     }
 
     override fun systemId(): String? = fleet.starSystem?.id
+
+    override fun idleMarketId(): String? = fleet.memoryWithoutUpdate.getString(AutoTradeManager.MEM_IDLE_MARKET)
 
     override fun hyperspacePositionLy(): Pair<Float, Float> {
         val loc = fleet.locationInHyperspace

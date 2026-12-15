@@ -187,6 +187,8 @@ class FakeFleet(
     /** A stuck fleet never reaches its destination. */
     var stuck: Boolean = false
 
+    var idleMarket: String? = null
+
     val location: String? get() = world.markets.values.firstOrNull { it.x == x && it.y == y }?.id
 
     override fun logistics(): FleetLogistics {
@@ -227,6 +229,8 @@ class FakeFleet(
         heldAt = marketId
         lastActivity = activity
     }
+
+    override fun idleMarketId(): String? = idleMarket
 
     /** Moves the fleet to its destination. */
     fun arrive() {

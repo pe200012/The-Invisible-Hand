@@ -2,26 +2,32 @@
 
 package theinvisiblehand.rulecmd
 
-import com.fs.starfarer.api.Global
 import com.fs.starfarer.api.campaign.BaseCampaignEntityPickerListener
 import com.fs.starfarer.api.campaign.CampaignFleetAPI
 import com.fs.starfarer.api.campaign.InteractionDialogAPI
 import com.fs.starfarer.api.campaign.SectorEntityToken
 import com.fs.starfarer.api.campaign.StarSystemAPI
+import com.fs.starfarer.api.campaign.econ.MarketAPI
 import com.fs.starfarer.api.campaign.rules.MemoryAPI
 import com.fs.starfarer.api.impl.campaign.rulecmd.BaseCommandPlugin
+import com.fs.starfarer.api.impl.campaign.rulecmd.FireAll
 import com.fs.starfarer.api.ui.TooltipMakerAPI
 import com.fs.starfarer.api.util.Misc
+import org.lwjgl.input.Keyboard
 import theinvisiblehand.autotrade.AutoTradeManager
 import theinvisiblehand.autotrade.AutoTradeManager.StartResult
+import theinvisiblehand.config.ModSettings
 import theinvisiblehand.game.Markets
 import theinvisiblehand.text.Text
 
 /**
- * `TIH_AutoTrade start|startAt|stop`, used by the special task group command menu in rules.csv.
+ * `TIH_AutoTrade menu|start|startAt|stop|setIdle|clearIdle`, used by the special task group command menu
+ * in rules.csv. `menu` shows the auto-trade submenu; the other commands are its options.
  * Found through `ruleCommandPackages` in data/config/settings.json.
  */
 class TIH_AutoTrade : BaseCommandPlugin() {
+
+    private enum class Pick { START, IDLE }
 
     override fun execute(
         ruleId: String?,
@@ -30,22 +36,75 @@ class TIH_AutoTrade : BaseCommandPlugin() {
         memoryMap: Map<String, MemoryAPI>,
     ): Boolean {
         val fleet = dialog.interactionTarget as? CampaignFleetAPI ?: return false
+        val manager = AutoTradeManager.get()
         return when (params.firstOrNull()?.getString(memoryMap)) {
+            "menu" -> {
+                showMenu(dialog, fleet, describe = true)
+                true
+            }
             "start" -> {
-                report(dialog, AutoTradeManager.get().start(fleet, stagingMarketId = null), stagingName = null)
+                report(dialog, manager.start(fleet, stagingMarketId = null), stagingName = null)
+                showCommands(dialog, memoryMap)
                 true
             }
             "startAt" -> {
-                pickStagingMarket(dialog, fleet)
+                pickMarket(dialog, fleet, Pick.START, memoryMap)
                 true
             }
             "stop" -> {
-                AutoTradeManager.get().stop(fleet.id, AutoTradeManager.StopReason.PLAYER)
-                dialog.textPanel.addPara(Text.get("command.stopped"))
+                manager.stop(fleet.id, AutoTradeManager.StopReason.PLAYER)
+                val idle = manager.idleMarket(fleet)
+                if (idle != null) Text.para(dialog.textPanel, "command.stoppedAt", idle.name) else dialog.textPanel.addPara(Text.get("command.stopped"))
+                showCommands(dialog, memoryMap)
+                true
+            }
+            "setIdle" -> {
+                pickMarket(dialog, fleet, Pick.IDLE, memoryMap)
+                true
+            }
+            "clearIdle" -> {
+                manager.setIdleMarket(fleet, null)
+                dialog.textPanel.addPara(Text.get("command.idleCleared"))
+                showMenu(dialog, fleet, describe = true)
                 true
             }
             else -> false
         }
+    }
+
+    /** Start or stop, and the idle location. [describe] first says where the task group waits while idle. */
+    private fun showMenu(dialog: InteractionDialogAPI, fleet: CampaignFleetAPI, describe: Boolean) {
+        val manager = AutoTradeManager.get()
+        val idle = manager.idleMarket(fleet)
+        if (describe) describeIdle(dialog, idle)
+        val options = dialog.optionPanel
+        options.clearOptions()
+        if (manager.isTrading(fleet.id)) {
+            options.addOption(Text.get("command.option.stop"), OPTION_STOP, Text.get("command.option.stopTip"))
+        } else {
+            options.addOption(Text.get("command.option.start"), OPTION_START, Text.get("command.option.startTip"))
+            options.addOption(Text.get("command.option.startAt"), OPTION_START_AT, Text.get("command.option.startAtTip"))
+        }
+        val setKey = if (idle == null) "command.option.setIdle" else "command.option.changeIdle"
+        options.addOption(Text.get(setKey), OPTION_SET_IDLE, Text.get("command.option.setIdleTip"))
+        if (idle != null) options.addOption(Text.get("command.option.clearIdle"), OPTION_CLEAR_IDLE, Text.get("command.option.clearIdleTip"))
+        options.addOption(Text.get("command.option.back"), NEX_COMMAND_MENU)
+        options.setShortcut(NEX_COMMAND_MENU, Keyboard.KEY_ESCAPE, false, false, false, true)
+    }
+
+    private fun describeIdle(dialog: InteractionDialogAPI, idle: MarketAPI?) {
+        val text = dialog.textPanel
+        val settings = ModSettings.current.idle
+        when {
+            idle != null -> Text.para(text, "command.idleAt", idle.name)
+            settings.relocationEnabled -> Text.para(text, "command.idleNoneRelocates", Math.round(settings.relocateAfterDays))
+            else -> text.addPara(Text.get("command.idleNone"))
+        }
+    }
+
+    /** Nexerelin's task group command menu, which the submenu came from. */
+    private fun showCommands(dialog: InteractionDialogAPI, memoryMap: Map<String, MemoryAPI>) {
+        FireAll.fire(null, dialog, memoryMap, NEX_COMMAND_OPTIONS)
     }
 
     private fun report(dialog: InteractionDialogAPI, result: StartResult, stagingName: String?) {
@@ -59,26 +118,34 @@ class TIH_AutoTrade : BaseCommandPlugin() {
         }
     }
 
-    private fun pickStagingMarket(dialog: InteractionDialogAPI, fleet: CampaignFleetAPI) {
+    private fun pickMarket(dialog: InteractionDialogAPI, fleet: CampaignFleetAPI, pick: Pick, memoryMap: Map<String, MemoryAPI>) {
         val entities = Markets.tradeable(fleet.faction).mapNotNull { it.primaryEntity }
         if (entities.isEmpty()) {
             dialog.textPanel.addPara(Text.get("command.noMarkets"), Misc.getNegativeHighlightColor())
             return
         }
         val systems: Set<StarSystemAPI> = entities.mapNotNull { it.starSystem }.toSet()
+        val idle = pick == Pick.IDLE
         dialog.showCampaignEntityPicker(
-            Text.get("command.pickTitle"),
-            Text.get("command.pickSelected"),
+            Text.get(if (idle) "command.pickIdleTitle" else "command.pickTitle"),
+            Text.get(if (idle) "command.pickIdleSelected" else "command.pickSelected"),
             Text.get("command.pickConfirm"),
             fleet.faction,
             entities,
             object : BaseCampaignEntityPickerListener() {
                 override fun pickedEntity(entity: SectorEntityToken) {
-                    val market = entity.market ?: return
-                    report(dialog, AutoTradeManager.get().start(fleet, market.id), market.name)
+                    val market = entity.market ?: return showMenu(dialog, fleet, describe = false)
+                    if (idle) {
+                        AutoTradeManager.get().setIdleMarket(fleet, market)
+                        Text.para(dialog.textPanel, "command.idleSet", market.name)
+                        showMenu(dialog, fleet, describe = false)
+                    } else {
+                        report(dialog, AutoTradeManager.get().start(fleet, market.id), market.name)
+                        showCommands(dialog, memoryMap)
+                    }
                 }
 
-                override fun cancelledEntityPicking() = Unit
+                override fun cancelledEntityPicking() = showMenu(dialog, fleet, describe = false)
 
                 override fun getSelectedTextOverrideFor(entity: SectorEntityToken): String =
                     "${entity.market?.name ?: entity.name} - ${entity.containingLocation.nameWithTypeShort}"
@@ -98,5 +165,18 @@ class TIH_AutoTrade : BaseCommandPlugin() {
                 override fun getStarSystemsToShow(): Set<StarSystemAPI> = systems
             },
         )
+    }
+
+    private companion object {
+        /** Option ids; rules.csv routes each to one of the commands above. */
+        const val OPTION_START = "tih_autoTrade_start"
+        const val OPTION_START_AT = "tih_autoTrade_startAt"
+        const val OPTION_STOP = "tih_autoTrade_stop"
+        const val OPTION_SET_IDLE = "tih_autoTrade_setIdle"
+        const val OPTION_CLEAR_IDLE = "tih_autoTrade_clearIdle"
+
+        /** Nexerelin's "Give orders" option and the trigger that fills its menu. */
+        const val NEX_COMMAND_MENU = "nex_commandSF_main"
+        const val NEX_COMMAND_OPTIONS = "Nex_CommandSFOptions"
     }
 }

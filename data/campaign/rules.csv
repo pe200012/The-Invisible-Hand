@@ -1,11 +1,12 @@
 id,trigger,conditions,script,text,options,notes
-tih_commandSF_tradeOpt,Nex_CommandSFOptions,!$entity.tih_trading,"SetTooltip tih_autoTrade_start ""The task group trades commodities between markets on its own. Credits go directly to you.""
-SetTooltip tih_autoTrade_startAt ""Pick a market. The task group flies there first, then starts auto-trading. Useful for groups far from the core worlds.""",,"7:tih_autoTrade_start:Auto-trade
-7:tih_autoTrade_startAt:Auto-trade, starting from a market...",
-tih_commandSF_tradeOptActive,Nex_CommandSFOptions,$entity.tih_trading,"SetTooltip tih_autoTrade_stop ""Stop auto-trading. The task group waits at the nearest market for new orders.""",,7:tih_autoTrade_stop:Stop auto-trading,
+tih_commandSF_tradeOpt,Nex_CommandSFOptions,!$entity.tih_trading,"SetTooltip tih_autoTrade_menu ""Start auto-trading, now or from a market you pick, and set where the task group waits while it finds no trade.""",,7:tih_autoTrade_menu:Auto-trade,
+tih_commandSF_tradeOptActive,Nex_CommandSFOptions,$entity.tih_trading,"SetTooltip tih_autoTrade_menu ""Stop auto-trading, or set where the task group waits while it finds no trade.""",,7:tih_autoTrade_menu:Auto-trade,
+tih_commandSF_menu,DialogOptionSelected,$option == tih_autoTrade_menu,TIH_AutoTrade menu,,,
 tih_commandSF_start,DialogOptionSelected,$option == tih_autoTrade_start,TIH_AutoTrade start,,,
 tih_commandSF_startAt,DialogOptionSelected,$option == tih_autoTrade_startAt,TIH_AutoTrade startAt,,,
 tih_commandSF_stop,DialogOptionSelected,$option == tih_autoTrade_stop,TIH_AutoTrade stop,,,
+tih_commandSF_setIdle,DialogOptionSelected,$option == tih_autoTrade_setIdle,TIH_AutoTrade setIdle,,,
+tih_commandSF_clearIdle,DialogOptionSelected,$option == tih_autoTrade_clearIdle,TIH_AutoTrade clearIdle,,,
 tih_sfCommLink_dispatch,OpenCommLink,"$faction.id == ""player""
 $entity.nex_sfIntel != null score:1000
 !$entity.nex_specialforces_npc

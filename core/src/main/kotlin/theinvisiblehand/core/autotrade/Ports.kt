@@ -47,6 +47,9 @@ interface TradeFleet {
 
     /** Parks the fleet, near [marketId] when given. */
     fun hold(marketId: String?, activity: Activity)
+
+    /** Where the player wants the fleet to wait while it finds no trade; null leaves that to the agent. */
+    fun idleMarketId(): String?
 }
 
 /** Live market access for one fleet's faction. */
