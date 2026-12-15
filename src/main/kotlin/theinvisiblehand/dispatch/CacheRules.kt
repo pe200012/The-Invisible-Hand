@@ -77,12 +77,19 @@ object CacheRules {
 
     fun quantities(cost: CacheCost): IntArray = intArrayOf(cost.machinery, cost.metals, cost.supplies)
 
+    /** [cost] as a list of amounts and commodities. */
+    fun describe(cost: CacheCost): String = MATERIALS.zip(quantities(cost).toList())
+        .filter { it.second > 0 }
+        .joinToString(Text.get("dispatch.site.listSeparator")) { (id, quantity) ->
+            Text.format("dispatch.site.amount", quantity, DispatchPricing.displayName(CargoKey(CargoKind.COMMODITY, id)))
+        }
+
     /** Why [cargo] cannot pay [cost] once [reserved], the cargo being dispatched, has left it. */
     fun unaffordable(cost: CacheCost, cargo: CargoAPI, reserved: Map<CargoKey, Float> = emptyMap()): String? {
         val short = MATERIALS.zip(quantities(cost).toList()).mapNotNull { (id, needed) ->
             val held = cargo.getCommodityQuantity(id) - (reserved[CargoKey(CargoKind.COMMODITY, id)] ?: 0f)
             val lacking = needed - held
-            if (lacking > 0f) Text.format("dispatch.site.lacking", Math.round(lacking), DispatchPricing.displayName(CargoKey(CargoKind.COMMODITY, id))) else null
+            if (lacking > 0f) Text.format("dispatch.site.amount", Math.round(lacking), DispatchPricing.displayName(CargoKey(CargoKind.COMMODITY, id))) else null
         }
         return if (short.isEmpty()) null else Text.format("dispatch.site.unaffordable", short.joinToString(Text.get("dispatch.site.listSeparator")))
     }

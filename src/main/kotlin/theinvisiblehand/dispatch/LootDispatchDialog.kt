@@ -1,19 +1,17 @@
 package theinvisiblehand.dispatch
 
 import com.fs.starfarer.api.Global
-import com.fs.starfarer.api.campaign.BaseCampaignEntityPickerListener
 import com.fs.starfarer.api.campaign.CargoAPI
 import com.fs.starfarer.api.campaign.CargoPickerListener
 import com.fs.starfarer.api.campaign.CargoStackAPI
 import com.fs.starfarer.api.campaign.InteractionDialogAPI
 import com.fs.starfarer.api.campaign.InteractionDialogPlugin
 import com.fs.starfarer.api.campaign.SectorEntityToken
-import com.fs.starfarer.api.campaign.StarSystemAPI
 import com.fs.starfarer.api.campaign.econ.MarketAPI
 import com.fs.starfarer.api.campaign.rules.MemoryAPI
 import com.fs.starfarer.api.combat.EngagementResultAPI
 import com.fs.starfarer.api.impl.campaign.fleets.RouteLocationCalculator
-import com.fs.starfarer.api.impl.campaign.ids.Commodities
+import com.fs.starfarer.api.ui.Alignment
 import com.fs.starfarer.api.ui.TooltipMakerAPI
 import com.fs.starfarer.api.util.Misc
 import org.lwjgl.input.Keyboard
@@ -39,16 +37,18 @@ import theinvisiblehand.text.Text
  * ability, the cargo comes from the player's holds and goes into a cache built at the planet or asteroid
  * [CacheRules] find, at the cost of [CacheCost]. Opened for a cache or drop nobody is coming for
  * ([orphanId]), at the site or from the intel entry, the cargo is the site's and costs nothing more.
- * [onLeave] runs once the dialog has closed.
+ * Each option of the menu shows the current choice; hovering over Confirm shows the whole order and what
+ * still keeps it from going out. [onLeave] runs once the dialog has closed.
  */
 class LootDispatchDialog(private val orphanId: String? = null, private val onLeave: (() -> Unit)? = null) : InteractionDialogPlugin {
 
-    private enum class Option { CARRIER, CARGO, TARGET, BEST_ROUTE, STORAGE, DISPATCH, LEAVE, BACK }
+    private enum class Option { CARRIER, CARGO, DESTINATION, DISPATCH, LEAVE, BACK }
 
     private class PickCarrier(val index: Int)
 
     private lateinit var dialog: InteractionDialogAPI
     private lateinit var pickup: SectorEntityToken
+    private lateinit var destinations: DestinationMenu
     private val state = DispatchMenuState()
     private var carriers: List<Carrier> = emptyList()
     private var carrier: Carrier? = null
@@ -60,6 +60,7 @@ class LootDispatchDialog(private val orphanId: String? = null, private val onLea
 
     override fun init(dialog: InteractionDialogAPI) {
         this.dialog = dialog
+        destinations = DestinationMenu(dialog, Destinations())
         DispatchOfficer.show(dialog)
         val record = orphan
         pickup = record?.let { CargoSites.byId(it.siteId) } ?: player
@@ -77,6 +78,7 @@ class LootDispatchDialog(private val orphanId: String? = null, private val onLea
     }
 
     override fun optionSelected(optionText: String?, optionData: Any?) {
+        if (destinations.handle(optionData)) return
         when (optionData) {
             is PickCarrier -> {
                 carrier = carriers.getOrNull(optionData.index)
@@ -86,9 +88,7 @@ class LootDispatchDialog(private val orphanId: String? = null, private val onLea
             Option.CARRIER -> showCarrierOptions()
             Option.BACK -> showOptions()
             Option.CARGO -> pickCargo()
-            Option.TARGET -> pickMarket(DispatchMode.SELL)
-            Option.BEST_ROUTE -> chooseBestRoute()
-            Option.STORAGE -> pickMarket(DispatchMode.STORE)
+            Option.DESTINATION -> destinations.show()
             Option.DISPATCH -> dispatch()
             Option.LEAVE -> leave()
         }
@@ -97,22 +97,59 @@ class LootDispatchDialog(private val orphanId: String? = null, private val onLea
     private fun showOptions() {
         val options = dialog.optionPanel
         options.clearOptions()
-        val chosen = carrier
-        if (chosen != null) {
-            options.addOption(Text.format("dispatch.option.carrier", chosen.name), Option.CARRIER, Text.get("dispatch.option.carrierTip"))
-        }
-        if (orphan == null) options.addOption(Text.get("dispatch.option.cargo"), Option.CARGO)
-        options.addOption(Text.get("dispatch.option.target"), Option.TARGET)
-        options.addOption(Text.get("dispatch.option.bestRoute"), Option.BEST_ROUTE)
-        options.addOption(Text.get("dispatch.option.store"), Option.STORAGE, Text.get("dispatch.option.storeTip"))
-        if (state.mode == DispatchMode.STORE) {
-            options.addOption(Text.get("dispatch.option.dispatchStore"), Option.DISPATCH, Text.get("dispatch.option.dispatchStoreTip"))
+        val c = carrier
+        if (c != null) {
+            val tip = carrierTerms(c) + "\n\n" + Text.get("dispatch.option.carrierTip")
+            options.addOption(Text.format("dispatch.option.carrier", c.name, Text.days(c.daysTo(pickup))), Option.CARRIER, tip)
         } else {
-            options.addOption(Text.get("dispatch.option.dispatch"), Option.DISPATCH, Text.get("dispatch.option.dispatchTip"))
+            options.addOption(Text.get("dispatch.option.carrierNone"), Option.CARRIER, Text.get("dispatch.dialog.noCarrier"))
+            options.setEnabled(Option.CARRIER, false)
         }
-        if (chosen == null) options.setEnabled(Option.DISPATCH, false)
+
+        val selection = state.selection?.takeUnless { it.isEmpty() }
+        val cargoLabel = if (selection == null) Text.get("dispatch.option.cargoNone") else Text.format("dispatch.option.cargo", units(selection), selection.quantities.size)
+        if (orphan == null) {
+            options.addOption(cargoLabel, Option.CARGO)
+        } else {
+            options.addOption(cargoLabel, Option.CARGO, Text.get("dispatch.option.cargoFixed"))
+            options.setEnabled(Option.CARGO, false)
+        }
+        if (selection != null) listCargo(Option.CARGO, items(selection, state.mode))
+
+        val market = Markets.byId(state.targetMarketId)
+        val destination = when {
+            market == null -> Text.get("dispatch.option.destination.none")
+            state.mode == DispatchMode.STORE -> Text.format("dispatch.option.destination.store", market.name)
+            else -> Text.format("dispatch.option.destination.sell", market.name)
+        }
+        options.addOption(destination, Option.DESTINATION)
+        if (c == null) options.setEnabled(Option.DESTINATION, false)
+
+        val problems = problems()
+        options.addOption(Text.get("dispatch.option.confirm"), Option.DISPATCH)
+        options.addOptionTooltipAppender(Option.DISPATCH) { info, _ -> receipt(info, problems) }
+        if (problems.isNotEmpty()) options.setEnabled(Option.DISPATCH, false)
+        options.setShortcut(Option.DISPATCH, Keyboard.KEY_RETURN, false, false, false, false)
+
         options.addOption(Text.get("dispatch.option.leave"), Option.LEAVE, Text.get("dispatch.option.leaveTip"))
         options.setShortcut(Option.LEAVE, Keyboard.KEY_ESCAPE, false, false, false, true)
+    }
+
+    /** The goods the cargo option stands for, largest stacks first. */
+    private fun listCargo(option: Option, items: Map<CargoKey, Float>) {
+        if (items.isEmpty()) return
+        dialog.optionPanel.addOptionTooltipAppender(option) { info, hadOtherText ->
+            val lines = items.entries.sortedByDescending { it.value }
+            lines.take(CARGO_LINES).forEachIndexed { i, (key, quantity) ->
+                val pad = when {
+                    i > 0 -> LINE
+                    hadOtherText -> PARAGRAPH
+                    else -> 0f
+                }
+                Text.para(info, pad, "dispatch.intel.cargoLine", DispatchPricing.displayName(key), Math.round(quantity))
+            }
+            if (lines.size > CARGO_LINES) Text.para(info, LINE, "dispatch.intel.cargoMore", lines.size - CARGO_LINES)
+        }
     }
 
     // --- carrier -------------------------------------------------------------------------------
@@ -146,17 +183,14 @@ class LootDispatchDialog(private val orphanId: String? = null, private val onLea
         val c = carrier ?: return
         val panel = dialog.textPanel
         Text.para(panel, "dispatch.dialog.carrier", c.name, Text.days(c.daysTo(pickup)))
-        Text.para(panel, "dispatch.carrier.room", DispatchText.room(c.room()))
-        when (c) {
-            is Carrier.Courier -> Text.para(panel, "dispatch.carrier.courierTerms", percent(c.feeRate))
-            is Carrier.TaskGroup -> panel.addPara(Text.get(if (c.trading) "dispatch.carrier.tradingGroupTerms" else "dispatch.carrier.groupTerms"))
-        }
-        val left = orphan?.let { manager.daysUntilLooted(it) }
-        if (left != null && c.daysTo(pickup) >= left) {
-            panel.addPara(Text.format("dispatch.dialog.tooLate", c.name), Misc.getNegativeHighlightColor())
-        }
-        val selection = state.selection ?: return
-        if (!fits(selection)) warnDoesNotFit(selection)
+        tooLate(c)?.let { panel.addPara(it, Misc.getNegativeHighlightColor()) }
+        doesNotFit()?.let { panel.addPara(it, Misc.getNegativeHighlightColor()) }
+    }
+
+    /** The warning for a carrier that would reach a cache or drop only after salvagers have emptied it. */
+    private fun tooLate(c: Carrier): String? {
+        val left = orphan?.let { manager.daysUntilLooted(it) } ?: return null
+        return if (c.daysTo(pickup) >= left) Text.format("dispatch.dialog.tooLate", c.name) else null
     }
 
     // --- cargo ---------------------------------------------------------------------------------
@@ -194,9 +228,8 @@ class LootDispatchDialog(private val orphanId: String? = null, private val onLea
                         return
                     }
                     Text.para(dialog.textPanel, "dispatch.dialog.cargoSelected", units(selection), selection.quantities.size)
-                    if (!fits(selection)) warnDoesNotFit(selection)
+                    doesNotFit()?.let { dialog.textPanel.addPara(it, Misc.getNegativeHighlightColor()) }
                     showCacheCost(items(selection, state.mode))
-                    showTargetSummary(null)
                     showOptions()
                 }
 
@@ -249,85 +282,56 @@ class LootDispatchDialog(private val orphanId: String? = null, private val onLea
         return c.room().holds(CargoRules.load(items(selection, state.mode)))
     }
 
-    private fun warnDoesNotFit(selection: CargoSelection) {
-        val c = carrier ?: return
+    /** Why the selected cargo does not fit in the carrier, or null when it does or nothing is chosen yet. */
+    private fun doesNotFit(): String? {
+        val c = carrier ?: return null
+        val selection = state.selection?.takeUnless { it.isEmpty() } ?: return null
+        if (fits(selection)) return null
         val load = CargoRules.load(items(selection, state.mode))
-        dialog.textPanel.addPara(
-            Text.format("dispatch.dialog.doesNotFit", DispatchText.room(load), c.name, DispatchText.room(c.room())),
-            Misc.getNegativeHighlightColor(),
-        )
+        return Text.format("dispatch.dialog.doesNotFit", DispatchText.room(load), c.name, DispatchText.room(c.room()))
     }
 
     // --- destination ---------------------------------------------------------------------------
 
-    private fun pickMarket(mode: DispatchMode) {
-        val markets = if (mode == DispatchMode.STORE) DispatchPricing.storageMarkets() else Markets.tradeable(Global.getSector().playerFaction)
-        if (markets.isEmpty()) {
-            warn(if (mode == DispatchMode.STORE) "dispatch.dialog.noStorage" else "dispatch.dialog.noMarkets")
-            return
-        }
-        val estimates = if (mode == DispatchMode.SELL) estimates().associateBy { it.marketId } else emptyMap()
-        val entities = markets.mapNotNull { it.primaryEntity }
-        val systems: Set<StarSystemAPI> = entities.mapNotNull { it.starSystem }.toSet()
-        val store = mode == DispatchMode.STORE
-        dialog.showCampaignEntityPicker(
-            Text.get(if (store) "dispatch.picker.storeTitle" else "dispatch.picker.targetTitle"),
-            Text.get(if (store) "dispatch.picker.storeSelected" else "dispatch.picker.targetSelected"),
-            Text.get("dispatch.picker.targetConfirm"),
-            Global.getSector().playerFaction,
-            entities,
-            object : BaseCampaignEntityPickerListener() {
-                override fun pickedEntity(entity: SectorEntityToken) {
-                    val market = entity.market ?: return showOptions()
-                    enterMode(mode)
-                    state.selectTarget(market.id, market.name, mode)
-                    Text.para(dialog.textPanel, if (store) "dispatch.dialog.storeSelected" else "dispatch.dialog.targetSelected", market.name)
-                    showTargetSummary(estimates[market.id])
-                    showOptions()
+    /** Markets for the destination submenu, priced for the chosen carrier and cargo. */
+    private inner class Destinations : DestinationMenu.Source {
+        override val costKey = "dispatch.dialog.tripCost"
+
+        override fun quotes(mode: DispatchMode): List<DestinationQuote> {
+            val c = carrier ?: return emptyList()
+            val markets = when {
+                mode == DispatchMode.STORE -> DispatchPricing.storageMarkets()
+                // Before the cargo is chosen, any market will do; nothing says yet what a sale leaves.
+                state.bestRouteCheck() == BestRouteCheck.MissingCargo -> Markets.tradeable(Global.getSector().playerFaction)
+                else -> return estimates().mapNotNull { e ->
+                    Markets.byId(e.marketId)?.takeIf { it.primaryEntity != null }?.let { DestinationQuote(it, e.days, e.travelCost, e.estimatedProfit) }
                 }
-
-                override fun cancelledEntityPicking() = showOptions()
-
-                override fun getSelectedTextOverrideFor(entity: SectorEntityToken): String =
-                    "${entity.market?.name ?: entity.name} - ${entity.containingLocation.nameWithTypeShort}"
-
-                override fun createInfoText(info: TooltipMakerAPI, entity: SectorEntityToken) {
-                    info.addPara(entity.market?.name ?: entity.name, 0f)
-                    info.addPara(entity.containingLocation.nameWithTypeShort, Misc.getGrayColor(), 3f)
-                    val c = carrier ?: return
-                    Text.para(info, 3f, "dispatch.picker.travelDays", Text.days(tripDays(c, entity)))
-                    Text.para(info, 6f, "dispatch.dialog.tripCost", Text.credits(tripCost(c, entity, mode)))
-                    val estimate = estimates[entity.market?.id] ?: return
-                    Text.para(info, 3f, "dispatch.dialog.estimatedProfit", listOf(Text.credits(estimate.estimatedProfit) to profitColor(estimate)))
-                }
-
-                override fun canConfirmSelection(entity: SectorEntityToken): Boolean = true
-
-                override fun getFuelColorAlphaMult(): Float = 0f
-
-                override fun getFuelRangeMult(): Float = 0f
-
-                override fun getStarSystemsToShow(): Set<StarSystemAPI> = systems
-            },
-        )
-    }
-
-    private fun chooseBestRoute() {
-        enterMode(DispatchMode.SELL)
-        if (state.bestRouteCheck() == BestRouteCheck.MissingCargo) {
-            warn("dispatch.dialog.selectCargoFirst")
-            return
+            }
+            return markets.filter { it.primaryEntity != null }.map {
+                DestinationQuote(it, tripDays(c, it.primaryEntity), tripCost(c, it.primaryEntity, mode), null)
+            }
         }
-        val best = estimates().firstOrNull()
-        if (best == null) {
-            warn("dispatch.dialog.noBuyer")
-            return
+
+        override fun saleUnknown(): String? =
+            if (state.bestRouteCheck() == BestRouteCheck.MissingCargo) Text.get("dispatch.dialog.selectCargoFirst") else null
+
+        override fun notes(mode: DispatchMode): List<String> =
+            listOf(Text.get(if (mode == DispatchMode.STORE) "dispatch.destination.storeNote" else "dispatch.destination.sellNote"))
+
+        override fun chosen(mode: DispatchMode, market: MarketAPI) {
+            enterMode(mode)
+            state.selectTarget(market.id, market.name, mode)
+            val panel = dialog.textPanel
+            val net = saleEstimate(market)?.estimatedProfit
+            when {
+                mode == DispatchMode.STORE -> Text.para(panel, "dispatch.dialog.destination.store", market.name)
+                net == null -> Text.para(panel, "dispatch.dialog.destination.sell", market.name)
+                else -> Text.para(panel, "dispatch.dialog.destination.sellNet", listOf(market.name to Misc.getHighlightColor(), Text.credits(net) to netColor(net)))
+            }
+            showOptions()
         }
-        val name = Markets.byId(best.marketId)?.name ?: best.marketId
-        state.selectTarget(best.marketId, name, DispatchMode.SELL)
-        Text.para(dialog.textPanel, "dispatch.dialog.bestRoute", name)
-        showTargetSummary(best)
-        showOptions()
+
+        override fun back() = showOptions()
     }
 
     /** Sale estimates for the selected cargo with the chosen carrier; empty before both are chosen. */
@@ -339,6 +343,10 @@ class LootDispatchDialog(private val orphanId: String? = null, private val onLea
         return DispatchPricing.rankMarkets(c, pickup, sellable)
     }
 
+    /** What selling the chosen cargo at [market] brings in, or null when nothing can be estimated or the market buys none of it. */
+    private fun saleEstimate(market: MarketAPI): MarketChoice? =
+        if (state.canEstimateTarget()) estimates().firstOrNull { it.marketId == market.id } else null
+
     private fun tripDays(c: Carrier, target: SectorEntityToken): Float =
         c.daysTo(pickup) + RouteLocationCalculator.getTravelDays(pickup, target)
 
@@ -347,19 +355,76 @@ class LootDispatchDialog(private val orphanId: String? = null, private val onLea
         return c.tripCost(pickup, target, mode, units)
     }
 
-    /** The trip cost of the chosen destination and, for a sale, what the player keeps. */
-    private fun showTargetSummary(known: MarketChoice?) {
-        val market = Markets.byId(state.targetMarketId) ?: return
-        val c = carrier ?: return
-        Text.para(dialog.textPanel, "dispatch.dialog.tripCost", Text.credits(tripCost(c, market.primaryEntity, state.mode)))
-        if (!state.canEstimateTarget()) return
-        val choice = known?.takeIf { it.marketId == market.id } ?: estimates().firstOrNull { it.marketId == market.id }
-        if (choice == null) {
-            warn("dispatch.dialog.targetBuysNothing", refresh = false)
-            return
+    // --- the order -------------------------------------------------------------------------------
+
+    /** Everything that keeps the order from going out now; empty when Confirm may be pressed. */
+    private fun problems(): List<String> {
+        val c = carrier ?: return listOf(Text.get("dispatch.dialog.noCarrier"))
+        val out = ArrayList<String>()
+        if (orphan == null) {
+            (CacheRules.site(player) as? CacheRules.Site.Unavailable)?.let { out += it.reason }
+            CacheRules.watched(player)?.let { out += it }
         }
-        if (choice.fee > 0f) Text.para(dialog.textPanel, "dispatch.dialog.estimatedFee", Text.credits(choice.fee))
-        Text.para(dialog.textPanel, "dispatch.dialog.estimatedProfit", listOf(Text.credits(choice.estimatedProfit) to profitColor(choice)))
+        val selection = state.selection?.takeUnless { it.isEmpty() }
+        val market = Markets.byId(state.targetMarketId)
+        if (selection == null) out += Text.get("dispatch.dialog.selectCargoFirst")
+        if (market == null) out += Text.get("dispatch.dialog.selectTargetFirst")
+        doesNotFit()?.let { out += it }
+        if (orphan == null) {
+            val items = selection?.let { items(it, state.mode) }.orEmpty()
+            CacheRules.unaffordable(CacheCost.of(items.values.sum(), dispatchSettings), player.cargo, items)?.let { out += it }
+        }
+        if (selection != null && market != null) {
+            val cost = tripCost(c, market.primaryEntity, state.mode)
+            if (PlayerTreasury.credits() < cost) out += Text.format("dispatch.dialog.cannotAffordTrip", Text.credits(cost))
+        }
+        return out
+    }
+
+    /** The order as it stands: where the cargo waits and goes, what it costs and brings in, and [problems]. */
+    private fun receipt(info: TooltipMakerAPI, problems: List<String>) {
+        val faction = Global.getSector().playerFaction
+        info.addSectionHeading(Text.get("dispatch.receipt.title"), faction.baseUIColor, faction.darkUIColor, Alignment.MID, 0f)
+        val r = orphan
+        if (r != null) {
+            manager.daysUntilLooted(r)?.let { Text.para(info, PARAGRAPH, "dispatch.site.lootedIn", Text.days(it)) }
+        } else {
+            val site = CacheRules.site(player)
+            if (site is CacheRules.Site.At) {
+                if (site.anchor != null) Text.para(info, PARAGRAPH, "dispatch.dialog.site", CargoSites.where(site.anchor))
+                else info.addPara(Text.get("dispatch.dialog.siteInSpace"), PARAGRAPH)
+                val lifetime = dispatchSettings.cacheLifetimeDays
+                if (lifetime > 0f) Text.para(info, LINE, "dispatch.ability.lifetime", Math.round(lifetime))
+            }
+        }
+
+        val warnings = ArrayList<String>()
+        val c = carrier
+        val market = Markets.byId(state.targetMarketId)
+        val selection = state.selection?.takeUnless { it.isEmpty() }
+        if (c != null) tooLate(c)?.let { warnings += it }
+        if (c != null && market != null) {
+            val key = if (state.mode == DispatchMode.STORE) "dispatch.receipt.store" else "dispatch.receipt.sell"
+            Text.para(info, PARAGRAPH, key, market.name, Text.days(tripDays(c, market.primaryEntity)))
+            if (selection != null) {
+                Text.para(info, LINE, "dispatch.dialog.tripCost", Text.credits(tripCost(c, market.primaryEntity, state.mode)))
+                val choice = saleEstimate(market)
+                if (choice != null) {
+                    if (choice.fee > 0f) Text.para(info, LINE, "dispatch.dialog.estimatedFee", Text.credits(choice.fee))
+                    Text.para(info, LINE, "dispatch.dialog.estimatedProfit", listOf(Text.credits(choice.estimatedProfit) to netColor(choice.estimatedProfit)))
+                } else if (state.mode == DispatchMode.SELL) {
+                    warnings += Text.get("dispatch.dialog.targetBuysNothing")
+                }
+            }
+        }
+        if (r == null && selection != null) {
+            val cost = CacheCost.of(items(selection, state.mode).values.sum(), dispatchSettings)
+            Text.para(info, PARAGRAPH, "dispatch.receipt.materials", CacheRules.describe(cost))
+        }
+
+        (warnings + problems).forEachIndexed { i, line ->
+            info.addPara(line, Misc.getNegativeHighlightColor(), if (i == 0) PARAGRAPH else LINE)
+        }
     }
 
     // --- dispatch ------------------------------------------------------------------------------
@@ -370,7 +435,7 @@ class LootDispatchDialog(private val orphanId: String? = null, private val onLea
             DispatchCheck.MissingTarget -> warn("dispatch.dialog.selectTargetFirst")
             DispatchCheck.MissingCargo -> warn("dispatch.dialog.selectCargoFirst")
             DispatchCheck.DoesNotFit -> {
-                state.selection?.let { warnDoesNotFit(it) }
+                doesNotFit()?.let { dialog.textPanel.addPara(it, Misc.getNegativeHighlightColor()) }
                 showOptions()
             }
             is DispatchCheck.Ready -> send(c, check)
@@ -460,8 +525,7 @@ class LootDispatchDialog(private val orphanId: String? = null, private val onLea
 
     private fun percent(rate: Float): String = "${Math.round(rate * 100f)}%"
 
-    private fun profitColor(choice: MarketChoice) =
-        if (choice.estimatedProfit >= 0f) Misc.getPositiveHighlightColor() else Misc.getNegativeHighlightColor()
+    private fun netColor(net: Float) = if (net >= 0f) Misc.getPositiveHighlightColor() else Misc.getNegativeHighlightColor()
 
     override fun optionMousedOver(optionText: String?, optionData: Any?) = Unit
 
@@ -475,5 +539,8 @@ class LootDispatchDialog(private val orphanId: String? = null, private val onLea
 
     private companion object {
         const val TEXT_PANEL_WIDTH = 230f
+        const val CARGO_LINES = 12
+        const val LINE = 3f
+        const val PARAGRAPH = 10f
     }
 }

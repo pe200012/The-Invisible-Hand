@@ -21,8 +21,9 @@ import theinvisiblehand.game.Markets
 import theinvisiblehand.text.Text
 
 /**
- * `TIH_AutoTrade menu|start|startAt|stop|setIdle|clearIdle`, used by the special task group command menu
- * in rules.csv. `menu` shows the auto-trade submenu; the other commands are its options.
+ * `TIH_AutoTrade menu|start|startAt|stop|idle|setIdle|clearIdle|back`, used by the special task group
+ * command menu in rules.csv. `menu` shows the auto-trade submenu, `idle` the idle location's submenu and
+ * `back` returns from it; the other commands are their options.
  * Found through `ruleCommandPackages` in data/config/settings.json.
  */
 class TIH_AutoTrade : BaseCommandPlugin() {
@@ -58,6 +59,14 @@ class TIH_AutoTrade : BaseCommandPlugin() {
                 showCommands(dialog, memoryMap)
                 true
             }
+            "idle" -> {
+                showIdleMenu(dialog)
+                true
+            }
+            "back" -> {
+                showMenu(dialog, fleet, describe = false)
+                true
+            }
             "setIdle" -> {
                 pickMarket(dialog, fleet, Pick.IDLE, memoryMap)
                 true
@@ -85,11 +94,23 @@ class TIH_AutoTrade : BaseCommandPlugin() {
             options.addOption(Text.get("command.option.start"), OPTION_START, Text.get("command.option.startTip"))
             options.addOption(Text.get("command.option.startAt"), OPTION_START_AT, Text.get("command.option.startAtTip"))
         }
-        val setKey = if (idle == null) "command.option.setIdle" else "command.option.changeIdle"
-        options.addOption(Text.get(setKey), OPTION_SET_IDLE, Text.get("command.option.setIdleTip"))
-        if (idle != null) options.addOption(Text.get("command.option.clearIdle"), OPTION_CLEAR_IDLE, Text.get("command.option.clearIdleTip"))
+        if (idle == null) {
+            options.addOption(Text.get("command.option.setIdle"), OPTION_SET_IDLE, Text.get("command.option.setIdleTip"))
+        } else {
+            options.addOption(Text.format("command.option.idle", idle.name), OPTION_IDLE, Text.get("command.option.idleTip"))
+        }
         options.addOption(Text.get("command.option.back"), NEX_COMMAND_MENU)
         options.setShortcut(NEX_COMMAND_MENU, Keyboard.KEY_ESCAPE, false, false, false, true)
+    }
+
+    /** Another idle location, or none. */
+    private fun showIdleMenu(dialog: InteractionDialogAPI) {
+        val options = dialog.optionPanel
+        options.clearOptions()
+        options.addOption(Text.get("command.option.changeIdle"), OPTION_SET_IDLE, Text.get("command.option.setIdleTip"))
+        options.addOption(Text.get("command.option.clearIdle"), OPTION_CLEAR_IDLE, Text.get("command.option.clearIdleTip"))
+        options.addOption(Text.get("command.option.back"), OPTION_BACK)
+        options.setShortcut(OPTION_BACK, Keyboard.KEY_ESCAPE, false, false, false, true)
     }
 
     private fun describeIdle(dialog: InteractionDialogAPI, idle: MarketAPI?) {
@@ -172,8 +193,10 @@ class TIH_AutoTrade : BaseCommandPlugin() {
         const val OPTION_START = "tih_autoTrade_start"
         const val OPTION_START_AT = "tih_autoTrade_startAt"
         const val OPTION_STOP = "tih_autoTrade_stop"
+        const val OPTION_IDLE = "tih_autoTrade_idle"
         const val OPTION_SET_IDLE = "tih_autoTrade_setIdle"
         const val OPTION_CLEAR_IDLE = "tih_autoTrade_clearIdle"
+        const val OPTION_BACK = "tih_autoTrade_back"
 
         /** Nexerelin's "Give orders" option and the trigger that fills its menu. */
         const val NEX_COMMAND_MENU = "nex_commandSF_main"

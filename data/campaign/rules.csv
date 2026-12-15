@@ -7,6 +7,8 @@ tih_commandSF_startAt,DialogOptionSelected,$option == tih_autoTrade_startAt,TIH_
 tih_commandSF_stop,DialogOptionSelected,$option == tih_autoTrade_stop,TIH_AutoTrade stop,,,
 tih_commandSF_setIdle,DialogOptionSelected,$option == tih_autoTrade_setIdle,TIH_AutoTrade setIdle,,,
 tih_commandSF_clearIdle,DialogOptionSelected,$option == tih_autoTrade_clearIdle,TIH_AutoTrade clearIdle,,,
+tih_commandSF_idle,DialogOptionSelected,$option == tih_autoTrade_idle,TIH_AutoTrade idle,,,
+tih_commandSF_back,DialogOptionSelected,$option == tih_autoTrade_back,TIH_AutoTrade back,,,
 tih_sfCommLink_dispatch,OpenCommLink,"$faction.id == ""player""
 $entity.nex_sfIntel != null score:1000
 !$entity.nex_specialforces_npc

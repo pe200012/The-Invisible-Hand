@@ -19,12 +19,32 @@ internal object DispatchText {
         Misc.getWithDGS(room.cargo), Misc.getWithDGS(room.fuel), Misc.getWithDGS(room.personnel),
     )
 
-    /** Lists [manifest], largest stacks first. */
+    /**
+     * Lists [manifest], largest stacks first, down two columns when every name fits in one, else down one;
+     * [MANIFEST_ROWS] rows at most.
+     */
     fun manifest(panel: TextPanelAPI, manifest: List<ManifestLine>) {
-        for (line in manifest.sortedByDescending { it.quantity }) {
-            Text.para(panel, "dispatch.intel.cargoLine", DispatchPricing.displayName(line.key), Math.round(line.quantity))
-        }
+        if (manifest.isEmpty()) return
+        val lines = manifest.sortedByDescending { it.quantity }
+        val names = lines.map { DispatchPricing.displayName(it.key) }
+        val amounts = lines.map { Misc.getWithDGS(Math.round(it.quantity).toFloat()) }
+        val info = panel.beginTooltip()
+        val width = panel.dialog.textWidth.takeIf { it > 0f }?.let { minOf(it - 20f, MANIFEST_WIDTH) } ?: MANIFEST_WIDTH
+        val valueWidth = amounts.maxOf { info.computeStringWidth(it) } + 4f
+        val twoColumns = names.all { info.computeStringWidth(it) <= width / 2f - valueWidth - VALUE_PAD - 4f }
+        val columns = if (twoColumns) 2 else 1
+        val shown = minOf(lines.size, MANIFEST_ROWS * columns)
+        val rows = (shown + columns - 1) / columns
+        info.beginGridFlipped(width / columns, columns, valueWidth, VALUE_PAD)
+        for (i in 0 until shown) info.addToGrid(i / rows, i % rows, names[i], amounts[i])
+        info.addGrid(0f)
+        if (lines.size > shown) Text.para(info, 3f, "dispatch.intel.cargoMore", lines.size - shown)
+        panel.addTooltip()
     }
+
+    private const val MANIFEST_WIDTH = 440f
+    private const val MANIFEST_ROWS = 8
+    private const val VALUE_PAD = 10f
 
     /** Where the cargo of [r] is and where it goes. */
     fun status(r: DispatchRecord): String {

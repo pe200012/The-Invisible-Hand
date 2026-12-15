@@ -1,0 +1,186 @@
+package theinvisiblehand.dispatch
+
+import com.fs.starfarer.api.Global
+import com.fs.starfarer.api.campaign.BaseCampaignEntityPickerListener
+import com.fs.starfarer.api.campaign.InteractionDialogAPI
+import com.fs.starfarer.api.campaign.SectorEntityToken
+import com.fs.starfarer.api.campaign.StarSystemAPI
+import com.fs.starfarer.api.campaign.econ.MarketAPI
+import com.fs.starfarer.api.ui.TooltipMakerAPI
+import com.fs.starfarer.api.util.Misc
+import org.lwjgl.input.Keyboard
+import theinvisiblehand.core.dispatch.DispatchMode
+import theinvisiblehand.text.Text
+
+/** A market the cargo can go to: [days] until it arrives, what choosing it costs now, and for a sale what the player keeps. */
+internal class DestinationQuote(val market: MarketAPI, val days: Float, val cost: Float, val net: Float?)
+
+/**
+ * Where the cargo goes, in both dispatch dialogs: the most profitable market and the nearest storage, named
+ * with their figures, or either picked on the map. The dialog hands the options it does not know to [handle].
+ */
+internal class DestinationMenu(private val dialog: InteractionDialogAPI, private val source: Source) {
+
+    interface Source {
+        /** The markets the cargo can go to in [mode]. */
+        fun quotes(mode: DispatchMode): List<DestinationQuote>
+
+        /** Why no quote carries a sale's net yet; null when no market buys the cargo. */
+        fun saleUnknown(): String? = null
+
+        /** Why [quote] cannot be chosen now, or null. */
+        fun blocked(quote: DestinationQuote): String? = null
+
+        /** The text for [DestinationQuote.cost], formatted with the amount. */
+        val costKey: String
+
+        /** What choosing [mode] means for this dispatch, for the options' tooltips. */
+        fun notes(mode: DispatchMode): List<String>
+
+        fun chosen(mode: DispatchMode, market: MarketAPI)
+
+        fun back()
+    }
+
+    private enum class Option { BEST_SALE, PICK_MARKET, NEAREST_STORAGE, PICK_STORAGE, BACK }
+
+    private var sale: List<DestinationQuote> = emptyList()
+    private var storage: List<DestinationQuote> = emptyList()
+    private var best: DestinationQuote? = null
+    private var nearest: DestinationQuote? = null
+
+    fun show() {
+        sale = source.quotes(DispatchMode.SELL)
+        storage = source.quotes(DispatchMode.STORE)
+        best = sale.filter { it.net != null }.maxByOrNull { it.net!! }
+        nearest = storage.minByOrNull { it.days }
+        val options = dialog.optionPanel
+        options.clearOptions()
+
+        val bestSale = best
+        if (bestSale != null) {
+            options.addOption(Text.format("dispatch.destination.bestSale", bestSale.market.name, Text.credits(bestSale.net!!)), Option.BEST_SALE)
+            describe(Option.BEST_SALE, bestSale, DispatchMode.SELL)
+        } else {
+            unavailable(Option.BEST_SALE, "dispatch.destination.bestSaleNone", source.saleUnknown() ?: Text.get("dispatch.dialog.noBuyer"))
+        }
+        if (sale.isEmpty()) {
+            unavailable(Option.PICK_MARKET, "dispatch.destination.pickMarket", Text.get("dispatch.dialog.noBuyer"))
+        } else {
+            add(Text.get("dispatch.destination.pickMarket"), Option.PICK_MARKET, notes(DispatchMode.SELL))
+        }
+
+        val nearestStorage = nearest
+        if (nearestStorage != null) {
+            options.addOption(
+                Text.format("dispatch.destination.nearestStorage", nearestStorage.market.name, Text.days(nearestStorage.days)),
+                Option.NEAREST_STORAGE,
+            )
+            describe(Option.NEAREST_STORAGE, nearestStorage, DispatchMode.STORE)
+        } else {
+            unavailable(Option.NEAREST_STORAGE, "dispatch.destination.nearestStorageNone", Text.get("dispatch.dialog.noStorage"))
+        }
+        if (storage.isEmpty()) {
+            unavailable(Option.PICK_STORAGE, "dispatch.destination.pickStorage", Text.get("dispatch.dialog.noStorage"))
+        } else {
+            add(Text.get("dispatch.destination.pickStorage"), Option.PICK_STORAGE, notes(DispatchMode.STORE))
+        }
+
+        options.addOption(Text.get("dispatch.option.back"), Option.BACK)
+        options.setShortcut(Option.BACK, Keyboard.KEY_ESCAPE, false, false, false, true)
+    }
+
+    /** Runs [data] if it is one of this menu's options. */
+    fun handle(data: Any?): Boolean {
+        if (data !is Option) return false
+        when (data) {
+            Option.BEST_SALE -> best?.let { source.chosen(DispatchMode.SELL, it.market) } ?: show()
+            Option.PICK_MARKET -> pick(DispatchMode.SELL, sale)
+            Option.NEAREST_STORAGE -> nearest?.let { source.chosen(DispatchMode.STORE, it.market) } ?: show()
+            Option.PICK_STORAGE -> pick(DispatchMode.STORE, storage)
+            Option.BACK -> source.back()
+        }
+        return true
+    }
+
+    private fun add(text: String, option: Option, tooltip: String?) {
+        if (tooltip == null) dialog.optionPanel.addOption(text, option) else dialog.optionPanel.addOption(text, option, tooltip)
+    }
+
+    private fun unavailable(option: Option, key: String, reason: String) {
+        dialog.optionPanel.addOption(Text.get(key), option, reason)
+        dialog.optionPanel.setEnabled(option, false)
+    }
+
+    private fun notes(mode: DispatchMode): String? = source.notes(mode).joinToString("\n\n").ifEmpty { null }
+
+    private fun describe(option: Option, quote: DestinationQuote, mode: DispatchMode) {
+        val options = dialog.optionPanel
+        val blocked = source.blocked(quote)
+        options.addOptionTooltipAppender(option) { info, hadOtherText ->
+            figures(info, quote, if (hadOtherText) PARAGRAPH else 0f)
+            source.notes(mode).forEach { info.addPara(it, PARAGRAPH) }
+            if (blocked != null) info.addPara(blocked, Misc.getNegativeHighlightColor(), PARAGRAPH)
+        }
+        if (blocked != null) options.setEnabled(option, false)
+    }
+
+    private fun figures(info: TooltipMakerAPI, quote: DestinationQuote, pad: Float) {
+        Text.para(info, pad, "dispatch.picker.travelDays", Text.days(quote.days))
+        if (quote.cost > 0f) {
+            val color = if (source.blocked(quote) == null) Misc.getHighlightColor() else Misc.getNegativeHighlightColor()
+            Text.para(info, LINE, source.costKey, listOf(Text.credits(quote.cost) to color))
+        }
+        quote.net?.let {
+            val color = if (it >= 0f) Misc.getPositiveHighlightColor() else Misc.getNegativeHighlightColor()
+            Text.para(info, LINE, "dispatch.dialog.estimatedProfit", listOf(Text.credits(it) to color))
+        }
+    }
+
+    private fun pick(mode: DispatchMode, quotes: List<DestinationQuote>) {
+        if (quotes.isEmpty()) return show()
+        val byEntity: Map<SectorEntityToken, DestinationQuote> = quotes.associateBy { it.market.primaryEntity }
+        val systems: Set<StarSystemAPI> = byEntity.keys.mapNotNull { it.starSystem }.toSet()
+        val store = mode == DispatchMode.STORE
+        dialog.showCampaignEntityPicker(
+            Text.get(if (store) "dispatch.picker.storeTitle" else "dispatch.picker.targetTitle"),
+            Text.get(if (store) "dispatch.picker.storeSelected" else "dispatch.picker.targetSelected"),
+            Text.get("dispatch.picker.targetConfirm"),
+            Global.getSector().playerFaction,
+            byEntity.keys.toList(),
+            object : BaseCampaignEntityPickerListener() {
+                override fun pickedEntity(entity: SectorEntityToken) {
+                    val quote = byEntity[entity] ?: return show()
+                    source.chosen(mode, quote.market)
+                }
+
+                override fun cancelledEntityPicking() = show()
+
+                override fun getSelectedTextOverrideFor(entity: SectorEntityToken): String =
+                    "${entity.market?.name ?: entity.name} - ${entity.containingLocation.nameWithTypeShort}"
+
+                override fun createInfoText(info: TooltipMakerAPI, entity: SectorEntityToken) {
+                    val quote = byEntity[entity] ?: return
+                    info.addPara(quote.market.name, 0f)
+                    info.addPara(entity.containingLocation.nameWithTypeShort, Misc.getGrayColor(), LINE)
+                    figures(info, quote, LINE)
+                    source.blocked(quote)?.let { info.addPara(it, Misc.getNegativeHighlightColor(), LINE) }
+                }
+
+                override fun canConfirmSelection(entity: SectorEntityToken): Boolean =
+                    byEntity[entity]?.let { source.blocked(it) == null } ?: false
+
+                override fun getFuelColorAlphaMult(): Float = 0f
+
+                override fun getFuelRangeMult(): Float = 0f
+
+                override fun getStarSystemsToShow(): Set<StarSystemAPI> = systems
+            },
+        )
+    }
+
+    private companion object {
+        const val LINE = 3f
+        const val PARAGRAPH = 10f
+    }
+}
