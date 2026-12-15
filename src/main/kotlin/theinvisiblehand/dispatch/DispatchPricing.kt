@@ -8,6 +8,7 @@ import com.fs.starfarer.api.campaign.econ.MarketAPI
 import com.fs.starfarer.api.impl.campaign.fleets.RouteLocationCalculator
 import com.fs.starfarer.api.impl.campaign.submarkets.BaseSubmarketPlugin
 import com.fs.starfarer.api.util.Misc
+import theinvisiblehand.config.ModSettings
 import theinvisiblehand.core.dispatch.CargoKey
 import theinvisiblehand.core.dispatch.CargoKind
 import theinvisiblehand.core.dispatch.CargoSelection
@@ -50,6 +51,21 @@ object DispatchPricing {
             .associateWith { selection.quantityFor(it, CargoRules.quantity(cargo, it)) }
             .filterValues { it > 0f }
 
+    /** The lines of [manifest] a market may buy; protected commodities and special items go to storage instead. */
+    fun sellable(manifest: List<ManifestLine>): Map<CargoKey, Float> {
+        val rules = saleRules()
+        return manifest.filter { rules.allows(it.key, DispatchMode.SELL) }.associate { it.key to it.quantity }
+    }
+
+    /** What [fleet] burns in fuel and supplies flying from [from] to [to], in credits. */
+    fun burnCost(fleet: CampaignFleetAPI, from: SectorEntityToken, to: SectorEntityToken): Float {
+        val costs = StarsectorTradeMarkets.forFaction(Global.getSector().playerFaction).unitCosts()
+        return DispatchEstimates.tripCost(
+            RouteLocationCalculator.getTravelDays(from, to), Misc.getDistanceLY(from, to),
+            fleet.logistics.totalSuppliesPerDay, fleet.logistics.fuelCostPerLightYear, costs.supplies, costs.fuel,
+        )
+    }
+
     /** Markets whose storage the player may use: own colonies and markets where storage was rented. */
     fun storageMarkets(): List<MarketAPI> =
         Global.getSector().economy.marketsCopy.filter { it.primaryEntity != null && Misc.playerHasStorageAccess(it) }
@@ -74,40 +90,37 @@ object DispatchPricing {
     /** The market that pays most for [items] once [fleet] has flown there; for a carrier whose market fell through. */
     fun bestBuyer(fleet: CampaignFleetAPI, items: Map<CargoKey, Float>): MarketAPI? {
         val markets = Markets.tradeable(Global.getSector().playerFaction).associateBy { it.id }
-        val costs = StarsectorTradeMarkets.forFaction(Global.getSector().playerFaction).unitCosts()
         val best = DispatchEstimates.rank(
             marketIds = markets.keys,
             revenueAt = { id -> revenue(markets.getValue(id), items) },
             daysTo = { id -> RouteLocationCalculator.getTravelDays(fleet, markets.getValue(id).primaryEntity) },
-            tripCostTo = { id ->
-                val entity = markets.getValue(id).primaryEntity
-                DispatchEstimates.tripCost(
-                    RouteLocationCalculator.getTravelDays(fleet, entity), Misc.getDistanceLY(fleet, entity),
-                    fleet.logistics.totalSuppliesPerDay, fleet.logistics.fuelCostPerLightYear, costs.supplies, costs.fuel,
-                )
-            },
+            tripCostTo = { id -> burnCost(fleet, fleet, markets.getValue(id).primaryEntity) },
             feeRate = 0f,
         ).firstOrNull { it.estimatedRevenue > 0f }
         return Markets.byId(best?.marketId)
     }
 
-    private fun revenue(market: MarketAPI, items: Map<CargoKey, Float>): Float =
+    fun revenue(market: MarketAPI, items: Map<CargoKey, Float>): Float =
         items.entries.sumOf { (key, qty) -> saleValue(market, key, qty).toDouble() }.toFloat()
+
+    private fun saleRules() = DispatchRules(ModSettings.current.dispatch.protectedCommodities)
 
     /** Result of selling a manifest; lines that found no buyer keep their remaining quantity. */
     class Sale(val revenue: Float, val fee: Float, val units: Int, val goodsNames: List<String>)
 
     /**
-     * Sells every manifest line [market] buys: removes the goods from [fleet], pays the player what is
-     * left after the carrier's [feeRate] cut and, for commodities, applies the market impact a player's
-     * own sale would (vanilla `addTradeModPlus`). [Sale.revenue] is what the player received.
+     * Sells every [sellable] manifest line [market] buys: removes the goods from [fleet], pays the player
+     * what is left after the carrier's [feeRate] cut and, for commodities, applies the market impact a
+     * player's own sale would (vanilla `addTradeModPlus`). [Sale.revenue] is what the player received.
      */
     fun sell(fleet: CampaignFleetAPI, market: MarketAPI, manifest: List<ManifestLine>, feeRate: Float): Sale {
+        val rules = saleRules()
         var gross = 0f
         var units = 0
         val names = ArrayList<String>()
         for (line in manifest) {
             val key = line.key
+            if (!rules.allows(key, DispatchMode.SELL)) continue
             val held = minOf(line.quantity, CargoRules.quantity(fleet.cargo, key))
             val value = saleValue(market, key, held)
             if (held <= 0f || value <= 0f) continue

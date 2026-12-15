@@ -323,7 +323,9 @@ class LootDispatchDialog(private val orphanId: String? = null, private val onLea
     private fun estimates(): List<MarketChoice> {
         val check = state.bestRouteCheck() as? BestRouteCheck.Ready ?: return emptyList()
         val c = carrier ?: return emptyList()
-        return DispatchPricing.rankMarkets(c, pickup, items(check.selection, DispatchMode.SELL))
+        // A beacon's cargo keeps protected goods, which a sale leaves for storage.
+        val sellable = items(check.selection, DispatchMode.SELL).filterKeys { rules.allows(it, DispatchMode.SELL) }
+        return DispatchPricing.rankMarkets(c, pickup, sellable)
     }
 
     private fun tripDays(c: Carrier, target: SectorEntityToken): Float =

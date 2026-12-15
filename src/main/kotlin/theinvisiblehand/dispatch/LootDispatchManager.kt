@@ -116,29 +116,30 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         return units
     }
 
-    /** A sale whose carrier is on its way or has the cargo aboard could go to [StorageOffer.market] instead. */
-    fun storageOffer(recordId: String): StorageOffer? {
-        val record = records[recordId]?.takeIf { it.mode == DispatchMode.SELL && hasOrders(it) } ?: return null
-        if (record.carrier == CarrierKind.TASK_GROUP && carrier(record) == null) return null
-        val from = cargoLocation(record) ?: return null
-        val market = DispatchPricing.nearestStorage(from) ?: return null
-        val freight = if (record.carrier == CarrierKind.COURIER) {
-            val ly = Misc.getDistanceLY(from, market.primaryEntity)
-            DispatchEstimates.storeFee(record.manifestUnits().toFloat(), ly, ModSettings.current.dispatch.courierStoreFeePerUnitLy)
-        } else {
-            0f
-        }
-        return StorageOffer(market, freight)
+    /** The cargo of [record] can still be sent elsewhere: not by a task group following other orders. */
+    fun canRedirect(record: DispatchRecord): Boolean = hasOrders(record) && !isReassigned(record)
+
+    /**
+     * What a courier charges to take the cargo of [record] to [market] in [mode] instead: how much more
+     * that trip costs, from where the cargo is now, than the rest of the current one. Nothing is refunded
+     * for a cheaper trip, and task groups carry for free.
+     */
+    fun redirectCost(record: DispatchRecord, mode: DispatchMode, market: MarketAPI): Float {
+        if (record.carrier != CarrierKind.COURIER) return 0f
+        val fleet = Fleets.byId(record.fleetId) ?: return 0f
+        val from = cargoLocation(record) ?: return 0f
+        val current = Markets.byId(record.targetMarketId)?.primaryEntity?.let { remainingCost(record, fleet, from, it, record.mode) } ?: 0f
+        return maxOf(0f, remainingCost(record, fleet, from, market.primaryEntity, mode) - current)
     }
 
-    /** Sends the cargo to the storage of [storageOffer] instead of selling it, and charges its freight. */
-    fun storeInstead(recordId: String): StorageOffer? {
-        val record = records[recordId] ?: return null
-        val offer = storageOffer(recordId) ?: return null
-        if (!PlayerTreasury.withdraw(offer.freight)) return null
-        record.mode = DispatchMode.STORE
-        record.targetMarketId = offer.market.id
-        return offer
+    /** Sends the dispatch's cargo to [market] in [mode] and charges [redirectCost]. Returns the charge, or null. */
+    fun redirect(recordId: String, mode: DispatchMode, market: MarketAPI): Float? {
+        val record = records[recordId]?.takeIf { canRedirect(it) } ?: return null
+        val cost = redirectCost(record, mode, market)
+        if (!PlayerTreasury.withdraw(cost)) return null
+        record.mode = mode
+        record.targetMarketId = market.id
+        return cost
     }
 
     /**
@@ -328,7 +329,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
      */
     private fun reroute(record: DispatchRecord, fleet: CampaignFleetAPI, afterSale: Boolean) {
         val mode = if (afterSale) DispatchMode.STORE else record.mode
-        val buyer = if (mode == DispatchMode.SELL) DispatchPricing.bestBuyer(fleet, record.manifest.associate { it.key to it.quantity }) else null
+        val buyer = if (mode == DispatchMode.SELL) DispatchPricing.bestBuyer(fleet, DispatchPricing.sellable(record.manifest)) else null
         val storage = DispatchPricing.nearestStorage(fleet)
         when (val next = Reroute.choose(mode, buyer?.id, storage?.id)) {
             is Reroute.Sell -> {
@@ -439,6 +440,16 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         }
     }
 
+    /** A courier's fuel, supplies and, to a storage, freight for taking the cargo of [record] from [from] to [to]. */
+    private fun remainingCost(record: DispatchRecord, fleet: CampaignFleetAPI, from: SectorEntityToken, to: SectorEntityToken, mode: DispatchMode): Float {
+        val freight = if (mode == DispatchMode.STORE) {
+            DispatchEstimates.storeFee(record.manifestUnits().toFloat(), Misc.getDistanceLY(from, to), ModSettings.current.dispatch.courierStoreFeePerUnitLy)
+        } else {
+            0f
+        }
+        return DispatchPricing.burnCost(fleet, from, to) + freight
+    }
+
     /** Lets go of a carrier that no longer works for [record]: a task group keeps the player's newer orders. */
     private fun abandon(record: DispatchRecord, fleet: CampaignFleetAPI) {
         when (record.carrier) {
@@ -500,9 +511,6 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         if (lastBookedAt == 0L) lastBookedAt = NEVER // absent from saves made before the field existed
         return this
     }
-
-    /** A storage the cargo can go to instead of a sale, and the freight a courier charges for it. */
-    class StorageOffer(val market: MarketAPI, val freight: Float)
 
     companion object {
         private const val serialVersionUID = 1L

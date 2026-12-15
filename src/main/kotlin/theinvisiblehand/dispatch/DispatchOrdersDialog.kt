@@ -1,14 +1,19 @@
 package theinvisiblehand.dispatch
 
 import com.fs.starfarer.api.Global
+import com.fs.starfarer.api.campaign.BaseCampaignEntityPickerListener
 import com.fs.starfarer.api.campaign.CampaignFleetAPI
 import com.fs.starfarer.api.campaign.CargoAPI
 import com.fs.starfarer.api.campaign.CargoPickerListener
 import com.fs.starfarer.api.campaign.CargoStackAPI
 import com.fs.starfarer.api.campaign.InteractionDialogAPI
 import com.fs.starfarer.api.campaign.InteractionDialogPlugin
+import com.fs.starfarer.api.campaign.SectorEntityToken
+import com.fs.starfarer.api.campaign.StarSystemAPI
+import com.fs.starfarer.api.campaign.econ.MarketAPI
 import com.fs.starfarer.api.campaign.rules.MemoryAPI
 import com.fs.starfarer.api.combat.EngagementResultAPI
+import com.fs.starfarer.api.impl.campaign.fleets.RouteLocationCalculator
 import com.fs.starfarer.api.impl.campaign.rulecmd.AddRemoveCommodity
 import com.fs.starfarer.api.ui.TooltipMakerAPI
 import com.fs.starfarer.api.util.Misc
@@ -16,6 +21,7 @@ import org.lwjgl.input.Keyboard
 import theinvisiblehand.core.dispatch.CargoKey
 import theinvisiblehand.core.dispatch.CargoRoom
 import theinvisiblehand.core.dispatch.CarrierKind
+import theinvisiblehand.core.dispatch.DispatchMode
 import theinvisiblehand.core.dispatch.DispatchRecord
 import theinvisiblehand.core.dispatch.DispatchStage
 import theinvisiblehand.game.CargoRules
@@ -25,10 +31,10 @@ import theinvisiblehand.game.PlayerTreasury
 import theinvisiblehand.text.Text
 
 /**
- * New orders for a running dispatch: take the cargo to storage instead of selling it, or call the carrier
- * off. Opened from the dispatch's intel entry, by intercepting its courier, or from a task group's comm link;
- * the last two also let the player take cargo back. [onLeave] runs once the dialog has closed. [back] is for
- * a dialog opened from another menu: it replaces Leave and returns to that menu.
+ * New orders for a running dispatch: another market or storage, a sale instead of storage or the reverse,
+ * or calling the carrier off. Opened from the dispatch's intel entry, by intercepting its courier, or from
+ * a task group's comm link; the last two also let the player take cargo back. [onLeave] runs once the
+ * dialog has closed. [back] is for a dialog opened from another menu: it replaces Leave and returns to it.
  */
 class DispatchOrdersDialog(
     private val recordId: String,
@@ -36,7 +42,7 @@ class DispatchOrdersDialog(
     private val back: (() -> Unit)? = null,
 ) : InteractionDialogPlugin {
 
-    private enum class Option { TAKE_SOME, TAKE_ALL, STORE, CANCEL, LEAVE }
+    private enum class Option { TAKE_SOME, TAKE_ALL, SELL, STORE, CANCEL, LEAVE }
 
     private lateinit var dialog: InteractionDialogAPI
     private val manager get() = LootDispatchManager.get()
@@ -57,6 +63,11 @@ class DispatchOrdersDialog(
         carrier?.let { dialog.visualPanel.showFleetInfo(null, player, null, it, null) }
         val panel = dialog.textPanel
         panel.addPara(DispatchText.status(r))
+        // On the way to the beacon, the status does not say where the cargo goes next.
+        if (r.stage == DispatchStage.TO_BEACON) {
+            val key = if (r.mode == DispatchMode.STORE) "dispatch.orders.destination.store" else "dispatch.orders.destination.sell"
+            Text.para(panel, key, Markets.byId(r.targetMarketId)?.name ?: "?")
+        }
         panel.addPara(Text.get(if (r.beaconId != null) "dispatch.beacon.holds" else "dispatch.orders.aboard"))
         DispatchText.manifest(panel, r.manifest)
         showOptions()
@@ -66,7 +77,8 @@ class DispatchOrdersDialog(
         when (optionData) {
             Option.TAKE_SOME -> pickCargo()
             Option.TAKE_ALL -> takeBack(record?.manifest?.associate { it.key to it.quantity }.orEmpty())
-            Option.STORE -> storeInstead()
+            Option.SELL -> pickDestination(DispatchMode.SELL)
+            Option.STORE -> pickDestination(DispatchMode.STORE)
             Option.CANCEL -> cancel()
             Option.LEAVE -> if (back != null) {
                 back.invoke()
@@ -88,9 +100,12 @@ class DispatchOrdersDialog(
                 options.addOption(Text.get("dispatch.orders.option.takeSome"), Option.TAKE_SOME, takeSomeTip)
                 options.addOption(Text.get("dispatch.orders.option.takeAll"), Option.TAKE_ALL, takeAllTip(r))
             }
-            manager.storageOffer(recordId)?.let { offer ->
-                options.addOption(Text.format("dispatch.orders.option.store", offer.market.name), Option.STORE, storeTip(r, offer))
-                if (PlayerTreasury.credits() < offer.freight) options.setEnabled(Option.STORE, false)
+            if (manager.canRedirect(r)) {
+                val selling = r.mode == DispatchMode.SELL
+                val sellKey = if (selling) "dispatch.orders.option.sellElsewhere" else "dispatch.orders.option.sellInstead"
+                val storeKey = if (selling) "dispatch.orders.option.storeInstead" else "dispatch.orders.option.storeElsewhere"
+                options.addOption(Text.get(sellKey), Option.SELL, redirectTip(r, DispatchMode.SELL))
+                options.addOption(Text.get(storeKey), Option.STORE, redirectTip(r, DispatchMode.STORE))
             }
             if (manager.hasOrders(r)) {
                 options.addOption(Text.get("dispatch.orders.option.cancel"), Option.CANCEL, cancelTip(r))
@@ -161,24 +176,90 @@ class DispatchOrdersDialog(
         showOptions()
     }
 
-    // --- storage instead of a sale ---------------------------------------------------------------
+    // --- another destination ---------------------------------------------------------------------
 
-    private fun storeTip(r: DispatchRecord, offer: LootDispatchManager.StorageOffer): String {
-        if (r.carrier == CarrierKind.TASK_GROUP) return Text.get("dispatch.orders.option.storeTipGroup")
-        // Freight goes by light-years between star systems, so a storage in the same system costs none.
-        if (offer.freight <= 0f) return Text.get("dispatch.orders.option.storeTipNoFreight")
-        val tip = Text.format("dispatch.orders.option.storeTipFreight", Text.credits(offer.freight))
-        if (PlayerTreasury.credits() >= offer.freight) return tip
-        return tip + "\n\n" + Text.format("dispatch.orders.cannotAffordFreight", Text.credits(PlayerTreasury.credits()))
+    private fun redirectTip(r: DispatchRecord, mode: DispatchMode): String? {
+        val parts = ArrayList<String>()
+        if (mode == DispatchMode.SELL) parts += Text.get("dispatch.orders.sellTip")
+        if (r.carrier == CarrierKind.COURIER) parts += Text.get("dispatch.orders.redirectTip.courier")
+        return parts.joinToString("\n\n").ifEmpty { null }
     }
 
-    private fun storeInstead() {
-        val offer = manager.storeInstead(recordId)
-        if (offer == null) {
-            dialog.textPanel.addPara(Text.get("dispatch.orders.storeFailed"), Misc.getNegativeHighlightColor())
+    /** Markets that buy some of the cargo, or the player's storages; the current destination is left out. */
+    private fun pickDestination(mode: DispatchMode) {
+        val r = record ?: return showOptions()
+        val store = mode == DispatchMode.STORE
+        val sellable = DispatchPricing.sellable(r.manifest)
+        val markets = (if (store) DispatchPricing.storageMarkets() else Markets.tradeable(Global.getSector().playerFaction))
+            .filter { it.primaryEntity != null && !(it.id == r.targetMarketId && mode == r.mode) }
+            .filter { store || DispatchPricing.revenue(it, sellable) > 0f }
+        if (markets.isEmpty()) {
+            dialog.textPanel.addPara(Text.get(if (store) "dispatch.dialog.noStorage" else "dispatch.dialog.noBuyer"), Misc.getNegativeHighlightColor())
+            return showOptions()
+        }
+        val entities = markets.map { it.primaryEntity }
+        val systems: Set<StarSystemAPI> = entities.mapNotNull { it.starSystem }.toSet()
+        dialog.showCampaignEntityPicker(
+            Text.get(if (store) "dispatch.picker.storeTitle" else "dispatch.picker.targetTitle"),
+            Text.get(if (store) "dispatch.picker.storeSelected" else "dispatch.picker.targetSelected"),
+            Text.get("dispatch.picker.targetConfirm"),
+            Global.getSector().playerFaction,
+            entities,
+            object : BaseCampaignEntityPickerListener() {
+                override fun pickedEntity(entity: SectorEntityToken) {
+                    val market = entity.market ?: return showOptions()
+                    redirect(mode, market)
+                }
+
+                override fun cancelledEntityPicking() = showOptions()
+
+                override fun getSelectedTextOverrideFor(entity: SectorEntityToken): String =
+                    "${entity.market?.name ?: entity.name} - ${entity.containingLocation.nameWithTypeShort}"
+
+                override fun createInfoText(info: TooltipMakerAPI, entity: SectorEntityToken) {
+                    val market = entity.market ?: return
+                    info.addPara(market.name, 0f)
+                    info.addPara(entity.containingLocation.nameWithTypeShort, Misc.getGrayColor(), 3f)
+                    Text.para(info, 3f, "dispatch.picker.travelDays", Text.days(daysTo(r, entity)))
+                    val cost = manager.redirectCost(r, mode, market)
+                    if (r.carrier == CarrierKind.COURIER) {
+                        val color = if (PlayerTreasury.credits() >= cost) Misc.getHighlightColor() else Misc.getNegativeHighlightColor()
+                        Text.para(info, 6f, "dispatch.orders.picker.extraCost", listOf(Text.credits(cost) to color))
+                    }
+                    if (store) return
+                    val net = DispatchPricing.revenue(market, sellable) * (1f - r.feeRate) - cost
+                    val color = if (net >= 0f) Misc.getPositiveHighlightColor() else Misc.getNegativeHighlightColor()
+                    Text.para(info, 3f, "dispatch.dialog.estimatedProfit", listOf(Text.credits(net) to color))
+                }
+
+                override fun canConfirmSelection(entity: SectorEntityToken): Boolean {
+                    val market = entity.market ?: return false
+                    return PlayerTreasury.credits() >= manager.redirectCost(r, mode, market)
+                }
+
+                override fun getFuelColorAlphaMult(): Float = 0f
+
+                override fun getFuelRangeMult(): Float = 0f
+
+                override fun getStarSystemsToShow(): Set<StarSystemAPI> = systems
+            },
+        )
+    }
+
+    /** Days until the carrier reaches [target], by way of the beacon while it has not collected the cargo. */
+    private fun daysTo(r: DispatchRecord, target: SectorEntityToken): Float {
+        val fleet = Fleets.byId(r.fleetId) ?: return 0f
+        val beacon = LootBeacons.byId(r.beaconId) ?: return RouteLocationCalculator.getTravelDays(fleet, target)
+        return RouteLocationCalculator.getTravelDays(fleet, beacon) + RouteLocationCalculator.getTravelDays(beacon, target)
+    }
+
+    private fun redirect(mode: DispatchMode, market: MarketAPI) {
+        val cost = manager.redirect(recordId, mode, market)
+        if (cost == null) {
+            dialog.textPanel.addPara(Text.get("dispatch.orders.redirectFailed"), Misc.getNegativeHighlightColor())
         } else {
-            Text.para(dialog.textPanel, "dispatch.orders.stored", offer.market.name)
-            if (offer.freight > 0f) AddRemoveCommodity.addCreditsLossText(Math.round(offer.freight), dialog.textPanel)
+            Text.para(dialog.textPanel, if (mode == DispatchMode.STORE) "dispatch.orders.redirected.store" else "dispatch.orders.redirected.sell", market.name)
+            if (cost > 0f) AddRemoveCommodity.addCreditsLossText(Math.round(cost), dialog.textPanel)
         }
         showOptions()
     }
