@@ -103,7 +103,7 @@ class LootBeaconDialog : InteractionDialogPlugin {
 
 /**
  * Opens [LootBeaconDialog] for loot beacons and [DispatchOrdersDialog] for couriers. Task groups keep
- * Nexerelin's dialog, whose command menu offers [DispatchOrdersDialog] (rules.csv). Transient: registered
+ * Nexerelin's dialog, whose comm link offers [DispatchOrdersDialog] (rules.csv). Transient: registered
  * again on every game load.
  */
 class LootDispatchCampaignPlugin : BaseCampaignPlugin() {

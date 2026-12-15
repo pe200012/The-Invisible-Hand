@@ -42,12 +42,16 @@ class DispatchOrdersDialog(
     private val back: (() -> Unit)? = null,
 ) : InteractionDialogPlugin {
 
-    private enum class Option { TAKE_SOME, TAKE_ALL, SELL, STORE, CANCEL, LEAVE }
+    private enum class Option { TAKE_SOME, TAKE_ALL, SELL, STORE, CANCEL, LEAVE, BEST, PICK, BACK }
 
     private lateinit var dialog: InteractionDialogAPI
     private val manager get() = LootDispatchManager.get()
     private val record: DispatchRecord? get() = manager.record(recordId)
     private val player get() = Global.getSector().playerFleet
+
+    /** The kind of destination the submenu offers, and its recommended pick. */
+    private var pendingMode = DispatchMode.SELL
+    private var recommended: MarketAPI? = null
 
     /** The carrier, when the player is talking to it rather than giving orders from afar. */
     private var carrier: CampaignFleetAPI? = null
@@ -77,8 +81,11 @@ class DispatchOrdersDialog(
         when (optionData) {
             Option.TAKE_SOME -> pickCargo()
             Option.TAKE_ALL -> takeBack(record?.manifest?.associate { it.key to it.quantity }.orEmpty())
-            Option.SELL -> pickDestination(DispatchMode.SELL)
-            Option.STORE -> pickDestination(DispatchMode.STORE)
+            Option.SELL -> showDestinationOptions(DispatchMode.SELL)
+            Option.STORE -> showDestinationOptions(DispatchMode.STORE)
+            Option.BEST -> recommended?.let { redirect(pendingMode, it) } ?: showOptions()
+            Option.PICK -> pickDestination(pendingMode)
+            Option.BACK -> showOptions()
             Option.CANCEL -> cancel()
             Option.LEAVE -> if (back != null) {
                 back.invoke()
@@ -186,17 +193,62 @@ class DispatchOrdersDialog(
     }
 
     /** Markets that buy some of the cargo, or the player's storages; the current destination is left out. */
-    private fun pickDestination(mode: DispatchMode) {
-        val r = record ?: return showOptions()
+    private fun destinations(r: DispatchRecord, mode: DispatchMode): List<MarketAPI> {
         val store = mode == DispatchMode.STORE
         val sellable = DispatchPricing.sellable(r.manifest)
-        val markets = (if (store) DispatchPricing.storageMarkets() else Markets.tradeable(Global.getSector().playerFaction))
+        return (if (store) DispatchPricing.storageMarkets() else Markets.tradeable(Global.getSector().playerFaction))
             .filter { it.primaryEntity != null && !(it.id == r.targetMarketId && mode == r.mode) }
             .filter { store || DispatchPricing.revenue(it, sellable) > 0f }
-        if (markets.isEmpty()) {
+    }
+
+    /** What the player keeps from selling the cargo at [market], after the carrier's cut and [cost]. */
+    private fun estimatedNet(r: DispatchRecord, market: MarketAPI, cost: Float): Float =
+        DispatchPricing.revenue(market, DispatchPricing.sellable(r.manifest)) * (1f - r.feeRate) - cost
+
+    /** A sale goes to the market that leaves the player most; storage to the one the cargo reaches first. */
+    private fun recommend(r: DispatchRecord, mode: DispatchMode, candidates: List<MarketAPI>): MarketAPI? {
+        if (mode == DispatchMode.SELL) return candidates.maxByOrNull { estimatedNet(r, it, manager.redirectCost(r, mode, it)) }
+        val from = manager.cargoLocation(r) ?: return candidates.firstOrNull()
+        return candidates.minByOrNull { RouteLocationCalculator.getTravelDays(from, it.primaryEntity) }
+    }
+
+    /** The recommended destination, or one picked on the map. */
+    private fun showDestinationOptions(mode: DispatchMode) {
+        val r = record ?: return showOptions()
+        val store = mode == DispatchMode.STORE
+        val candidates = destinations(r, mode)
+        val best = recommend(r, mode, candidates)
+        if (best == null) {
             dialog.textPanel.addPara(Text.get(if (store) "dispatch.dialog.noStorage" else "dispatch.dialog.noBuyer"), Misc.getNegativeHighlightColor())
             return showOptions()
         }
+        pendingMode = mode
+        recommended = best
+        val cost = manager.redirectCost(r, mode, best)
+        val options = dialog.optionPanel
+        options.clearOptions()
+        val bestKey = if (store) "dispatch.orders.option.nearestStorage" else "dispatch.orders.option.bestMarket"
+        options.addOption(Text.format(bestKey, best.name), Option.BEST, destinationTip(r, mode, best, cost))
+        if (PlayerTreasury.credits() < cost) options.setEnabled(Option.BEST, false)
+        options.addOption(Text.get(if (store) "dispatch.orders.option.pickStorage" else "dispatch.orders.option.pickMarket"), Option.PICK)
+        options.addOption(Text.get("dispatch.option.back"), Option.BACK)
+        options.setShortcut(Option.BACK, Keyboard.KEY_ESCAPE, false, false, false, true)
+    }
+
+    private fun destinationTip(r: DispatchRecord, mode: DispatchMode, market: MarketAPI, cost: Float): String {
+        val lines = ArrayList<String>()
+        lines += Text.format("dispatch.picker.travelDays", Text.days(daysTo(r, market.primaryEntity)))
+        if (r.carrier == CarrierKind.COURIER) lines += Text.format("dispatch.orders.picker.extraCost", Text.credits(cost))
+        if (mode == DispatchMode.SELL) lines += Text.format("dispatch.dialog.estimatedProfit", Text.credits(estimatedNet(r, market, cost)))
+        if (PlayerTreasury.credits() < cost) lines += Text.format("dispatch.orders.cannotAfford", Text.credits(PlayerTreasury.credits()))
+        return lines.joinToString("\n")
+    }
+
+    private fun pickDestination(mode: DispatchMode) {
+        val r = record ?: return showOptions()
+        val store = mode == DispatchMode.STORE
+        val markets = destinations(r, mode)
+        if (markets.isEmpty()) return showOptions()
         val entities = markets.map { it.primaryEntity }
         val systems: Set<StarSystemAPI> = entities.mapNotNull { it.starSystem }.toSet()
         dialog.showCampaignEntityPicker(
@@ -211,7 +263,7 @@ class DispatchOrdersDialog(
                     redirect(mode, market)
                 }
 
-                override fun cancelledEntityPicking() = showOptions()
+                override fun cancelledEntityPicking() = showDestinationOptions(mode)
 
                 override fun getSelectedTextOverrideFor(entity: SectorEntityToken): String =
                     "${entity.market?.name ?: entity.name} - ${entity.containingLocation.nameWithTypeShort}"
@@ -227,7 +279,7 @@ class DispatchOrdersDialog(
                         Text.para(info, 6f, "dispatch.orders.picker.extraCost", listOf(Text.credits(cost) to color))
                     }
                     if (store) return
-                    val net = DispatchPricing.revenue(market, sellable) * (1f - r.feeRate) - cost
+                    val net = estimatedNet(r, market, cost)
                     val color = if (net >= 0f) Misc.getPositiveHighlightColor() else Misc.getNegativeHighlightColor()
                     Text.para(info, 3f, "dispatch.dialog.estimatedProfit", listOf(Text.credits(net) to color))
                 }
