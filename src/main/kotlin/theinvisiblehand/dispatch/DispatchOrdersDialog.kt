@@ -64,7 +64,13 @@ class DispatchOrdersDialog(
             return showOptions()
         }
         carrier = (dialog.interactionTarget as? CampaignFleetAPI)?.takeIf { it.id == r.fleetId }
-        carrier?.let { dialog.visualPanel.showFleetInfo(null, player, null, it, null) }
+        val met = carrier
+        when {
+            met == null -> DispatchOfficer.show(dialog)
+            r.carrier == CarrierKind.COURIER -> dialog.visualPanel.showFleetInfo(null, player, null, met, null)
+            // A task group's comm link already shows its commander.
+            else -> Unit
+        }
         val panel = dialog.textPanel
         panel.addPara(DispatchText.status(r))
         // On the way to the beacon, the status does not say where the cargo goes next.

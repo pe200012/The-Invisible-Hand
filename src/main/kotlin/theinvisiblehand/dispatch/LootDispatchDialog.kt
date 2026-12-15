@@ -57,6 +57,7 @@ class LootDispatchDialog(private val orphanId: String? = null, private val onLea
 
     override fun init(dialog: InteractionDialogAPI) {
         this.dialog = dialog
+        DispatchOfficer.show(dialog)
         val record = orphan
         pickup = record?.let { LootBeacons.byId(it.beaconId) } ?: player
         if (record != null) {
