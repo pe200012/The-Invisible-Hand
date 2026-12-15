@@ -50,7 +50,7 @@ idle.noticeCooldownDays  (default: 5)
   Idle Notification Interval (days): Minimum days between two idle messages for the same fleet.
 
 dispatch.maxActive  (default: 2)
-  Maximum Active Dispatches: Maximum number of active loot dispatches at once, including beacons awaiting pickup.
+  Maximum Active Dispatches: Maximum number of active loot dispatches at once, including cargo awaiting pickup.
 
 dispatch.protectedCommodities  (default: ["alpha_core", "beta_core", "gamma_core"])
   Protected Commodities: Comma-separated commodity IDs excluded from market sales. Protected items and special cargo can still be delivered to storage.
@@ -58,8 +58,26 @@ dispatch.protectedCommodities  (default: ["alpha_core", "beta_core", "gamma_core
 dispatch.cooldownDays  (default: 7)
   Cooldown (days): Days after confirming a dispatch before Loot Dispatch can be used again. Set to 0 to disable.
 
-dispatch.packingSupplies  (default: 5)
-  Beacon Deployment Supplies: Supplies consumed each time a cargo beacon is deployed.
+dispatch.requireCacheSite  (default: true)
+  Caches Need a Planet or Asteroid: A cargo cache can only be built next to an uncolonized planet without a decivilized population, or an asteroid. Off: the cargo is left in space where your fleet is.
+
+dispatch.requireUnseen  (default: true)
+  Build Caches Unseen: No fleet other than your own may have your fleet on its sensors while you build a cache.
+
+dispatch.cacheMachinery  (default: 20)
+  Cache Heavy Machinery: Heavy machinery every cache uses up.
+
+dispatch.cacheSupplies  (default: 20)
+  Cache Supplies: Supplies every cache uses up.
+
+dispatch.cacheMachineryPer100  (default: 10)
+  Heavy Machinery per 100 Units: Heavy machinery added for every hundred units of cargo begun.
+
+dispatch.cacheMetalsPer100  (default: 20)
+  Metals per 100 Units: Metals added for every hundred units of cargo begun.
+
+dispatch.cacheLifetimeDays  (default: 120)
+  Cache Lifetime (days): Days until salvagers empty a cache, or cargo a carrier left behind, that no carrier collected. 0 keeps it for good.
 
 dispatch.courierFeePercent  (default: 15)
   Courier Commission (percent): Share of sale proceeds charged by a chartered courier. Your own task groups charge no commission.

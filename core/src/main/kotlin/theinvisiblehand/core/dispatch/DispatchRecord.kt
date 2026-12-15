@@ -1,7 +1,9 @@
 package theinvisiblehand.core.dispatch
 
+import theinvisiblehand.core.settings.DispatchSettings
 import theinvisiblehand.core.time.NEVER
 import java.io.Serializable
+import kotlin.math.ceil
 
 /** What the carrier does at its destination. */
 enum class DispatchMode {
@@ -12,9 +14,9 @@ enum class DispatchMode {
     STORE,
 }
 
-/** Who collects the cargo from the beacon. */
+/** Who collects the cargo from the site. */
 enum class CarrierKind {
-    /** Freighters hired at the market nearest the beacon; they leave once they deliver. */
+    /** Freighters hired at the market nearest the site; they leave once they deliver. */
     COURIER,
 
     /** One of the player's Nexerelin special task groups; afterwards it resumes auto-trading or its previous order. */
@@ -23,7 +25,7 @@ enum class CarrierKind {
 
 /**
  * Stages marked "v2.0.0" only occur in saves from that version, whose freighters met the player in person.
- * New dispatches go [TO_BEACON] → [TRAVELING] and end on delivery; cargo left without a carrier waits [ORPHANED].
+ * New dispatches go [TO_SITE] → [TRAVELING] and end on delivery; cargo left without a carrier waits [ORPHANED].
  */
 enum class DispatchStage {
     /** v2.0.0: requested; the freighters had not appeared yet. Nothing was handed over. */
@@ -44,13 +46,13 @@ enum class DispatchStage {
     /** v2.0.0: the courier had delivered and was leaving. */
     STANDING_DOWN,
 
-    /** The carrier flies to the beacon that holds the manifest. */
-    TO_BEACON,
+    /** The carrier flies to the cache or drop that holds the manifest. */
+    TO_SITE,
 
-    /** The beacon holds the manifest and no carrier is coming; the player takes it back or calls another. */
+    /** A cache or drop holds the manifest and no carrier is coming; the player takes it back or calls another. */
     ORPHANED,
 
-    /** Cancelled while the carrier was in hyperspace: it leaves the manifest in a beacon once it is in a star system. */
+    /** Cancelled while the carrier was in hyperspace: it drops the manifest once it is in a star system. */
     DROPPING,
 }
 
@@ -73,8 +75,14 @@ class DispatchRecord(
     var soldMixedGoods: Boolean = false
     var carrier: CarrierKind = CarrierKind.COURIER
 
-    /** The beacon entity holding the manifest; null while a carrier has it aboard. */
-    var beaconId: String? = null
+    /** The cache or drop holding the manifest; null while a carrier has it aboard. */
+    var siteId: String? = null
+
+    /** When the manifest went into [siteId]; salvagers find it a set number of days later. */
+    var siteSince: Long = NEVER
+
+    /** The player was told salvagers will soon find [siteId]. */
+    var expiryWarned: Boolean = false
 
     /** Share of the sale proceeds the carrier keeps, fixed when the trip was booked. */
     var feeRate: Float = 0f
@@ -93,7 +101,7 @@ class DispatchRecord(
     /** Name of the market whose storage took the cargo, kept for the ended dispatch. */
     var storedAtName: String? = null
 
-    /** Units the player took back from the beacon or the carrier. */
+    /** Units the player took back from a cache, a drop or the carrier. */
     var returnedUnits: Int = 0
 
     fun manifestUnits(): Int = manifest.sumOf { it.quantity.toDouble() }.toInt()
@@ -168,7 +176,7 @@ sealed interface Reroute {
 
     data class Store(val marketId: String) : Reroute
 
-    /** Nowhere to go: the cargo is left in a beacon where the carrier is. */
+    /** Nowhere to go: the cargo is left in a site where the carrier is. */
     data object Drop : Reroute
 
     companion object {
@@ -180,6 +188,21 @@ sealed interface Reroute {
             mode == DispatchMode.SELL && bestBuyerId != null -> Sell(bestBuyerId)
             nearestStorageId != null -> Store(nearestStorageId)
             else -> Drop
+        }
+    }
+}
+
+/** What building a cache uses up. */
+data class CacheCost(val machinery: Int, val metals: Int, val supplies: Int) {
+    companion object {
+        /** The base cost, plus the per-hundred cost for every hundred units of cargo begun. */
+        fun of(units: Float, settings: DispatchSettings): CacheCost {
+            val hundreds = ceil(units / 100f).toInt().coerceAtLeast(0)
+            return CacheCost(
+                machinery = settings.cacheMachinery + hundreds * settings.cacheMachineryPer100,
+                metals = hundreds * settings.cacheMetalsPer100,
+                supplies = settings.cacheSupplies,
+            )
         }
     }
 }

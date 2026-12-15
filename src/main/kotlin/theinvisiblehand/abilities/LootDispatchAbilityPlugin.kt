@@ -12,14 +12,17 @@ import com.fs.starfarer.api.loading.CampaignPingSpec
 import com.fs.starfarer.api.ui.TooltipMakerAPI
 import com.fs.starfarer.api.util.Misc
 import theinvisiblehand.config.ModSettings
+import theinvisiblehand.dispatch.CacheRules
+import theinvisiblehand.dispatch.CargoSites
 import theinvisiblehand.dispatch.LootDispatchDialog
 import theinvisiblehand.dispatch.LootDispatchManager
 import theinvisiblehand.text.Text
 
 /**
  * Charges like Interdiction Pulse, slowing the fleet, then sends a pulse out and opens the loot dispatch
- * dialog once the pulse has spread (abilities.csv: activationDays, durationDays). Abilities are saved
- * with the player fleet: never rename or move this class, and keep new fields transient.
+ * dialog once the pulse has spread (abilities.csv: activationDays, durationDays). It only starts, and only
+ * keeps charging, where [CacheRules] allow a cache. Abilities are saved with the player fleet: never rename
+ * or move this class, and keep new fields transient.
  */
 class LootDispatchAbilityPlugin : BaseDurationAbility() {
 
@@ -44,12 +47,15 @@ class LootDispatchAbilityPlugin : BaseDurationAbility() {
         return (LootDispatchManager.get().daysSinceLastBooking() / days).coerceIn(0f, 1f)
     }
 
-    /** In hyperspace the button explains why instead of charging. */
+    /** Where no cache can be built, the button says why instead of charging. */
     override fun activate() {
         val fleet = entity as? CampaignFleetAPI
-        if (fleet != null && !turnedOn && isUsable() && fleet.isInHyperspace) {
-            Global.getSector().campaignUI.showMessageDialog(Text.get("dispatch.ability.hyperspace"))
-            return
+        if (fleet != null && !turnedOn && isUsable()) {
+            val problems = CacheRules.problems(fleet)
+            if (problems.isNotEmpty()) {
+                Global.getSector().campaignUI.showMessageDialog(problems.joinToString("\n\n"))
+                return
+            }
         }
         super.activate()
     }
@@ -64,6 +70,10 @@ class LootDispatchAbilityPlugin : BaseDurationAbility() {
         val fleet = entity as? CampaignFleetAPI ?: return
         if (level > 0f && level < 1f && amount > 0f) {
             fleet.goSlowOneFrame()
+            chargeBlocked(fleet)?.let { reason ->
+                fleet.addFloatingText(reason, Misc.getNegativeHighlightColor(), 1f)
+                interrupt()
+            }
             return
         }
         if (level < 1f || pulsed || !turnedOn) return
@@ -95,6 +105,10 @@ class LootDispatchAbilityPlugin : BaseDurationAbility() {
 
     override fun fleetOpenedMarket(market: MarketAPI?) = interrupt()
 
+    /** Why the charge cannot go on: the fleet left the site, or someone sees it. */
+    private fun chargeBlocked(fleet: CampaignFleetAPI): String? =
+        (CacheRules.site(fleet) as? CacheRules.Site.Unavailable)?.reason ?: CacheRules.watched(fleet)
+
     /** Ends a charge without opening the dialog. */
     private fun interrupt() {
         pulsed = false
@@ -106,17 +120,31 @@ class LootDispatchAbilityPlugin : BaseDurationAbility() {
         chargeRings = null
     }
 
+    /** Every rule of the ability, then what stops it here and now. */
     override fun createTooltip(tooltip: TooltipMakerAPI, expanded: Boolean) {
         super.createTooltip(tooltip, expanded)
         val settings = ModSettings.current.dispatch
+        val bad = Misc.getNegativeHighlightColor()
         tooltip.addPara(Text.get("dispatch.ability.description"), 10f)
-        Text.para(tooltip, 3f, "dispatch.ability.active", LootDispatchManager.get().activeCount(), settings.maxActive)
+        Text.para(tooltip, 10f, "dispatch.ability.charge", Text.days(spec.activationDays))
+        Text.para(
+            tooltip, 3f, "dispatch.ability.cost",
+            settings.cacheMachinery, settings.cacheSupplies, settings.cacheMachineryPer100, settings.cacheMetalsPer100,
+        )
+        if (settings.requireCacheSite) tooltip.addPara(Text.get("dispatch.ability.siteRule"), 3f)
+        if (settings.requireUnseen) tooltip.addPara(Text.get("dispatch.ability.unseenRule"), 3f)
+        if (settings.cacheLifetimeDays > 0f) Text.para(tooltip, 3f, "dispatch.ability.lifetime", Math.round(settings.cacheLifetimeDays))
+        Text.para(tooltip, 10f, "dispatch.ability.active", LootDispatchManager.get().activeCount(), settings.maxActive)
         if (getCooldownFraction() < 1f) {
             val left = settings.cooldownDays - LootDispatchManager.get().daysSinceLastBooking()
             Text.para(tooltip, 3f, "dispatch.ability.cooldown", Text.days(left.coerceAtLeast(0f)))
         }
-        val fleet = entity as? CampaignFleetAPI
-        if (fleet?.isInHyperspace == true) tooltip.addPara(Text.get("dispatch.ability.notInHyperspace"), Misc.getNegativeHighlightColor(), 3f)
+        val fleet = entity as? CampaignFleetAPI ?: return
+        val site = CacheRules.site(fleet)
+        if (site is CacheRules.Site.At && site.anchor != null) {
+            Text.para(tooltip, 10f, "dispatch.ability.siteHere", CargoSites.where(site.anchor), highlight = Misc.getPositiveHighlightColor())
+        }
+        CacheRules.problems(fleet).forEachIndexed { i, problem -> tooltip.addPara(problem, bad, if (i == 0) 10f else 3f) }
     }
 
     /** Opens [plugin] on the next frame, out of the ability's update, unless another dialog took the screen first. */

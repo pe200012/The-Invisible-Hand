@@ -17,29 +17,29 @@ import theinvisiblehand.core.dispatch.DispatchStage
 import theinvisiblehand.game.Fleets
 import theinvisiblehand.text.Text
 
-/** Clicking a loot beacon: see its cargo and who is coming for it, take the cargo back, or call a carrier. */
-class LootBeaconDialog : InteractionDialogPlugin {
+/** Clicking a cache or a drop: see its cargo, who is coming for it and when salvagers will find it; take the cargo back, or call a carrier. */
+class CargoSiteDialog : InteractionDialogPlugin {
 
     private enum class Option { RETRIEVE, CALL, LEAVE }
 
     private lateinit var dialog: InteractionDialogAPI
-    private lateinit var beacon: SectorEntityToken
+    private lateinit var site: SectorEntityToken
     private var recordId: String? = null
 
-    /** The beacon belongs to no dispatch, e.g. one that ended while the beacon stayed behind. */
+    /** The cache or drop belongs to no dispatch, e.g. one that ended while it stayed behind. */
     private var stray = false
 
     private val record: DispatchRecord? get() = LootDispatchManager.get().record(recordId)
 
     override fun init(dialog: InteractionDialogAPI) {
         this.dialog = dialog
-        beacon = dialog.interactionTarget
-        beacon.customInteractionDialogImageVisual?.let { dialog.visualPanel.showImageVisual(it) }
-        recordId = LootBeacons.recordIdOf(beacon)
+        site = dialog.interactionTarget
+        site.customInteractionDialogImageVisual?.let { dialog.visualPanel.showImageVisual(it) }
+        recordId = CargoSites.recordIdOf(site)
         val r = record
         if (r == null) {
             stray = true
-            dialog.textPanel.addPara(Text.get("dispatch.beacon.empty"))
+            dialog.textPanel.addPara(Text.get("dispatch.site.empty"))
             showOptions(null)
             return
         }
@@ -52,7 +52,7 @@ class LootBeaconDialog : InteractionDialogPlugin {
             Option.RETRIEVE -> {
                 val id = recordId ?: return
                 val units = LootDispatchManager.get().retrieve(id)
-                Text.para(dialog.textPanel, "dispatch.beacon.retrieved", units)
+                Text.para(dialog.textPanel, "dispatch.site.retrieved", units)
                 showOptions(null)
             }
             Option.CALL -> {
@@ -61,7 +61,7 @@ class LootBeaconDialog : InteractionDialogPlugin {
                 next.init(dialog)
             }
             Option.LEAVE -> {
-                if (stray) LootBeacons.remove(beacon)
+                if (stray) CargoSites.remove(site)
                 dialog.dismiss()
             }
         }
@@ -69,22 +69,23 @@ class LootBeaconDialog : InteractionDialogPlugin {
 
     private fun describe(r: DispatchRecord) {
         val panel = dialog.textPanel
-        panel.addPara(Text.get("dispatch.beacon.holds"))
+        panel.addPara(Text.get("dispatch.site.holds"))
         DispatchText.manifest(panel, r.manifest)
         val carrier = Fleets.byId(r.fleetId)
-        if (r.stage == DispatchStage.TO_BEACON && carrier != null) {
-            Text.para(panel, "dispatch.beacon.carrierComing", carrier.name, Text.days(RouteLocationCalculator.getTravelDays(carrier, beacon)))
+        if (r.stage == DispatchStage.TO_SITE && carrier != null) {
+            Text.para(panel, "dispatch.site.carrierComing", carrier.name, Text.days(RouteLocationCalculator.getTravelDays(carrier, site)))
         } else {
-            panel.addPara(Text.get("dispatch.beacon.noCarrier"))
+            panel.addPara(Text.get("dispatch.site.noCarrier"))
         }
+        LootDispatchManager.get().daysUntilLooted(r)?.let { Text.para(panel, "dispatch.site.lootedIn", Text.days(it)) }
     }
 
     private fun showOptions(r: DispatchRecord?) {
         val options = dialog.optionPanel
         options.clearOptions()
         if (r != null) {
-            options.addOption(Text.get("dispatch.beacon.option.retrieve"), Option.RETRIEVE, Text.get("dispatch.beacon.option.retrieveTip"))
-            if (r.stage == DispatchStage.ORPHANED) options.addOption(Text.get("dispatch.beacon.option.call"), Option.CALL)
+            options.addOption(Text.get("dispatch.site.option.retrieve"), Option.RETRIEVE, Text.get("dispatch.site.option.retrieveTip"))
+            if (r.stage == DispatchStage.ORPHANED) options.addOption(Text.get("dispatch.site.option.call"), Option.CALL)
         }
         options.addOption(Text.get("dispatch.option.leave"), Option.LEAVE)
         options.setShortcut(Option.LEAVE, Keyboard.KEY_ESCAPE, false, false, false, true)
@@ -102,7 +103,7 @@ class LootBeaconDialog : InteractionDialogPlugin {
 }
 
 /**
- * Opens [LootBeaconDialog] for loot beacons and [DispatchOrdersDialog] for couriers. Task groups keep
+ * Opens [CargoSiteDialog] for loot sites and [DispatchOrdersDialog] for couriers. Task groups keep
  * Nexerelin's dialog, whose comm link offers [DispatchOrdersDialog] (rules.csv). Transient: registered
  * again on every game load.
  */
@@ -112,7 +113,7 @@ class LootDispatchCampaignPlugin : BaseCampaignPlugin() {
     override fun isTransient(): Boolean = true
 
     override fun pickInteractionDialogPlugin(interactionTarget: SectorEntityToken?): PluginPick<InteractionDialogPlugin>? {
-        if (LootBeacons.isBeacon(interactionTarget)) return PluginPick(LootBeaconDialog(), CampaignPlugin.PickPriority.MOD_SPECIFIC)
+        if (CargoSites.isSite(interactionTarget)) return PluginPick(CargoSiteDialog(), CampaignPlugin.PickPriority.MOD_SPECIFIC)
         val fleet = interactionTarget as? CampaignFleetAPI ?: return null
         val record = LootDispatchManager.get().carriedBy(fleet)?.takeIf { it.carrier == CarrierKind.COURIER } ?: return null
         return PluginPick(DispatchOrdersDialog(record.id), CampaignPlugin.PickPriority.MOD_SPECIFIC)

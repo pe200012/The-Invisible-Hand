@@ -73,12 +73,12 @@ class DispatchOrdersDialog(
         }
         val panel = dialog.textPanel
         panel.addPara(DispatchText.status(r))
-        // On the way to the beacon, the status does not say where the cargo goes next.
-        if (r.stage == DispatchStage.TO_BEACON) {
+        // On the way to the site, the status does not say where the cargo goes next.
+        if (r.stage == DispatchStage.TO_SITE) {
             val key = if (r.mode == DispatchMode.STORE) "dispatch.orders.destination.store" else "dispatch.orders.destination.sell"
             Text.para(panel, key, Markets.byId(r.targetMarketId)?.name ?: "?")
         }
-        panel.addPara(Text.get(if (r.beaconId != null) "dispatch.beacon.holds" else "dispatch.orders.aboard"))
+        panel.addPara(Text.get(if (r.siteId != null) "dispatch.site.holds" else "dispatch.orders.aboard"))
         DispatchText.manifest(panel, r.manifest)
         showOptions()
     }
@@ -185,7 +185,7 @@ class DispatchOrdersDialog(
 
     private fun takeBack(items: Map<CargoKey, Float>) {
         val units = manager.takeBack(recordId, items)
-        if (units > 0) Text.para(dialog.textPanel, "dispatch.beacon.retrieved", units)
+        if (units > 0) Text.para(dialog.textPanel, "dispatch.site.retrieved", units)
         showOptions()
     }
 
@@ -304,11 +304,11 @@ class DispatchOrdersDialog(
         )
     }
 
-    /** Days until the carrier reaches [target], by way of the beacon while it has not collected the cargo. */
+    /** Days until the carrier reaches [target], by way of the site while it has not collected the cargo. */
     private fun daysTo(r: DispatchRecord, target: SectorEntityToken): Float {
         val fleet = Fleets.byId(r.fleetId) ?: return 0f
-        val beacon = LootBeacons.byId(r.beaconId) ?: return RouteLocationCalculator.getTravelDays(fleet, target)
-        return RouteLocationCalculator.getTravelDays(fleet, beacon) + RouteLocationCalculator.getTravelDays(beacon, target)
+        val site = CargoSites.byId(r.siteId) ?: return RouteLocationCalculator.getTravelDays(fleet, target)
+        return RouteLocationCalculator.getTravelDays(fleet, site) + RouteLocationCalculator.getTravelDays(site, target)
     }
 
     private fun redirect(mode: DispatchMode, market: MarketAPI) {
@@ -326,12 +326,12 @@ class DispatchOrdersDialog(
 
     private fun cancelTip(r: DispatchRecord): String {
         val fleet = Fleets.byId(r.fleetId)
-        val beacon = LootBeacons.byId(r.beaconId)
+        val site = CargoSites.byId(r.siteId)
         val cargo = when {
-            r.stage == DispatchStage.TO_BEACON && beacon != null -> Text.format("dispatch.orders.cancelTip.toBeacon", LootBeacons.placeName(beacon))
+            r.stage == DispatchStage.TO_SITE && site != null -> Text.format("dispatch.orders.cancelTip.toSite", CargoSites.where(site))
             fleet == null -> ""
             fleet.isInHyperspace -> Text.format("dispatch.orders.cancelTip.hyperspace", destinationSystem(r))
-            else -> Text.format("dispatch.orders.cancelTip.here", LootBeacons.placeName(fleet))
+            else -> Text.format("dispatch.orders.cancelTip.here", CargoSites.where(fleet))
         }
         val released = releasedText(r)
         return if (cargo.isEmpty()) released else "$cargo\n\n$released"
@@ -343,10 +343,10 @@ class DispatchOrdersDialog(
             return showOptions()
         }
         val r = record
-        val beacon = LootBeacons.byId(r?.beaconId)
+        val site = CargoSites.byId(r?.siteId)
         when {
             r?.stage == DispatchStage.DROPPING -> Text.para(dialog.textPanel, "dispatch.orders.cancelledLater", destinationSystem(r))
-            beacon != null -> Text.para(dialog.textPanel, "dispatch.orders.cancelled", LootBeacons.placeName(beacon))
+            site != null -> Text.para(dialog.textPanel, "dispatch.orders.cancelled", CargoSites.where(site))
         }
         showOptions()
     }
@@ -362,7 +362,7 @@ class DispatchOrdersDialog(
 
     /** The star system of the dispatch's destination, where a carrier cancelled in hyperspace drops the cargo. */
     private fun destinationSystem(r: DispatchRecord): String =
-        Markets.byId(r.targetMarketId)?.primaryEntity?.let { LootBeacons.placeName(it) } ?: "?"
+        Markets.byId(r.targetMarketId)?.primaryEntity?.let { CargoSites.systemName(it) } ?: "?"
 
     override fun optionMousedOver(optionText: String?, optionData: Any?) = Unit
 

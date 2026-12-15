@@ -33,7 +33,7 @@ import theinvisiblehand.text.Text
 import java.io.Serializable
 
 /**
- * Drives loot dispatches: the player packs cargo into a beacon, a carrier collects it and sells or
+ * Drives loot dispatches: the player packs cargo into a site, a carrier collects it and sells or
  * stores it. One instance lives in the sector's persistent data and runs as a sector script.
  * Saved: never rename or move this class.
  */
@@ -53,14 +53,14 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
 
     fun daysSinceLastBooking(): Float = CampaignClock.daysSinceOrInfinity(lastBookedAt)
 
-    /** True while [fleetId] is a task group on its way to a beacon or with cargo aboard. */
+    /** True while [fleetId] is a task group on its way to a site or with cargo aboard. */
     fun isCarrying(fleetId: String): Boolean = records.values.any {
         it.carrier == CarrierKind.TASK_GROUP && it.fleetId == fleetId &&
-            (it.stage == DispatchStage.TO_BEACON || it.stage == DispatchStage.TRAVELING || it.stage == DispatchStage.DROPPING)
+            (it.stage == DispatchStage.TO_SITE || it.stage == DispatchStage.TRAVELING || it.stage == DispatchStage.DROPPING)
     }
 
     /** The player can still change where the cargo goes, or call the carrier off. */
-    fun hasOrders(record: DispatchRecord) = record.stage == DispatchStage.TO_BEACON || record.stage == DispatchStage.TRAVELING
+    fun hasOrders(record: DispatchRecord) = record.stage == DispatchStage.TO_SITE || record.stage == DispatchStage.TRAVELING
 
     fun hasCargoAboard(record: DispatchRecord) = record.stage == DispatchStage.TRAVELING || record.stage == DispatchStage.DROPPING
 
@@ -72,15 +72,22 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
     fun isReassigned(record: DispatchRecord): Boolean =
         record.carrier == CarrierKind.TASK_GROUP && Fleets.byId(record.fleetId)?.let { !NexBridge.holdsHaulTask(it) } == true
 
-    /** Where the cargo of [record] is now: its beacon, or the carrier that has it aboard. */
-    fun cargoLocation(record: DispatchRecord): SectorEntityToken? = LootBeacons.byId(record.beaconId) ?: Fleets.byId(record.fleetId)
+    /** Where the cargo of [record] is now: its site, or the carrier that has it aboard. */
+    fun cargoLocation(record: DispatchRecord): SectorEntityToken? = CargoSites.byId(record.siteId) ?: Fleets.byId(record.fleetId)
 
     /**
-     * Moves [items] out of the player's cargo into a beacon dropped where the player is, and sends
-     * [carrier] for it. [tripCost] was already charged and is only reported. Returns null when none of
-     * the items are in the player's cargo any more.
+     * Moves [items] out of the player's cargo into a cache in orbit of [anchor], or a drop where the player
+     * is when there is no anchor, and sends [carrier] for it. [tripCost] was already charged and is only
+     * reported. Returns null when none of the items are in the player's cargo any more.
      */
-    fun book(items: Map<CargoKey, Float>, carrier: Carrier, targetMarketId: String, mode: DispatchMode, tripCost: Float): DispatchRecord? {
+    fun book(
+        items: Map<CargoKey, Float>,
+        anchor: SectorEntityToken?,
+        carrier: Carrier,
+        targetMarketId: String,
+        mode: DispatchMode,
+        tripCost: Float,
+    ): DispatchRecord? {
         val player = Global.getSector().playerFleet
         val manifest = CargoRules.take(player.cargo, items)
         if (manifest.isEmpty()) return null
@@ -88,7 +95,12 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         record.manifest = manifest
         record.bookedManifest = manifest.mapTo(ArrayList()) { ManifestLine(it.kind, it.id, it.data, it.quantity) }
         val at = player.location
-        record.beaconId = LootBeacons.drop(player.containingLocation, at.x + BEACON_OFFSET, at.y + BEACON_OFFSET, record.id).id
+        val site = if (anchor != null) {
+            CargoSites.buildCache(anchor, at, record.id)
+        } else {
+            CargoSites.drop(player.containingLocation, at.x + SITE_OFFSET, at.y + SITE_OFFSET, record.id)
+        }
+        placeAt(record, site)
         records[record.id] = record
         lastBookedAt = CampaignClock.now()
         send(record, carrier, targetMarketId, mode, tripCost)
@@ -96,24 +108,24 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         return record
     }
 
-    /** Sends [carrier] to the beacon of an orphaned dispatch; [tripCost] was already charged. */
+    /** Sends [carrier] to the site of an orphaned dispatch; [tripCost] was already charged. */
     fun reassign(recordId: String, carrier: Carrier, targetMarketId: String, mode: DispatchMode, tripCost: Float): Boolean {
         val record = records[recordId]?.takeIf { it.stage == DispatchStage.ORPHANED } ?: return false
-        if (LootBeacons.byId(record.beaconId) == null) return false
+        if (CargoSites.byId(record.siteId) == null) return false
         send(record, carrier, targetMarketId, mode, tripCost)
         return true
     }
 
-    /** Hands the beacon's cargo to the player and ends the dispatch; a carrier on its way turns back. */
+    /** Hands the site's cargo to the player and ends the dispatch; a carrier on its way turns back. */
     fun retrieve(recordId: String): Int {
         val record = records[recordId] ?: return 0
-        val beacon = LootBeacons.byId(record.beaconId) ?: return 0
+        val site = CargoSites.byId(record.siteId) ?: return 0
         val units = record.manifestUnits()
         CargoRules.put(record.manifest, Global.getSector().playerFleet.cargo)
         record.manifest.clear()
         record.returnedUnits += units
-        LootBeacons.remove(beacon)
-        record.beaconId = null
+        CargoSites.remove(site)
+        record.siteId = null
         Fleets.byId(record.fleetId)?.let { release(record, it) }
         end(record, "dispatch.intel.end.retrieved")
         return units
@@ -147,15 +159,15 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
     }
 
     /**
-     * Calls the carrier off. On its way to the beacon, it turns back and the cargo stays in the beacon.
-     * With the cargo aboard, it leaves the cargo in a beacon where it is, or, in hyperspace, once it is
+     * Calls the carrier off. On its way to the site, it turns back and the cargo stays in the site.
+     * With the cargo aboard, it leaves the cargo in a site where it is, or, in hyperspace, once it is
      * in a star system. Either way the dispatch then waits for the player like an orphaned one.
      */
     fun cancel(recordId: String): Boolean {
         val record = records[recordId]?.takeIf { hasOrders(it) } ?: return false
-        if (record.stage == DispatchStage.TO_BEACON) {
-            val beacon = LootBeacons.byId(record.beaconId) ?: return false
-            orphan(record, beacon, announce = false)
+        if (record.stage == DispatchStage.TO_SITE) {
+            val site = CargoSites.byId(record.siteId) ?: return false
+            orphan(record, site, announce = false)
             return true
         }
         val fleet = Fleets.byId(record.fleetId) ?: return false
@@ -196,11 +208,11 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         record.mode = mode
         val fleet = carrier.fleet
         record.fleetId = fleet.id
-        record.stage = DispatchStage.TO_BEACON
+        record.stage = DispatchStage.TO_SITE
         when (carrier) {
             is Carrier.Courier -> carrier.spawn()
-            // If this fails, the next update finds the group without our task and leaves the cargo in the beacon.
-            is Carrier.TaskGroup -> NexBridge.assignHaulTask(fleet, taskTimeLimit(), Text.get("dispatch.activity.toBeaconShort"))
+            // If this fails, the next update finds the group without our task and leaves the cargo in the site.
+            is Carrier.TaskGroup -> NexBridge.assignHaulTask(fleet, taskTimeLimit(), Text.get("dispatch.activity.toSiteShort"))
         }
         Fleets.applySafetyFlags(fleet)
         fleet.clearAssignments()
@@ -218,6 +230,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
 
         for (record in records.values.toList()) {
             try {
+                if (expire(record)) continue
                 step(record)
             } catch (e: RuntimeException) {
                 log.error("Loot dispatch ${record.id} failed in ${record.stage}", e)
@@ -239,24 +252,24 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
             }
             // v2.0.0 freighters bringing unsold cargo back to the player.
             DispatchStage.RETURNING -> carrier(record)?.let { reroute(record, it, afterSale = true) } ?: lose(record)
-            DispatchStage.TO_BEACON -> toBeacon(record)
+            DispatchStage.TO_SITE -> toSite(record)
             DispatchStage.TRAVELING -> travel(record)
-            DispatchStage.ORPHANED -> if (LootBeacons.byId(record.beaconId) == null) lose(record)
+            DispatchStage.ORPHANED -> if (CargoSites.byId(record.siteId) == null) lose(record)
             DispatchStage.DROPPING -> dropping(record)
         }
     }
 
     // --- stages --------------------------------------------------------------------------------
 
-    private fun toBeacon(record: DispatchRecord) {
-        val beacon = LootBeacons.byId(record.beaconId) ?: return lose(record)
-        val fleet = carrier(record) ?: return orphan(record, beacon)
+    private fun toSite(record: DispatchRecord) {
+        val site = CargoSites.byId(record.siteId) ?: return lose(record)
+        val fleet = carrier(record) ?: return orphan(record, site)
         Fleets.applySafetyFlags(fleet)
-        go(record, fleet, beacon, Text.format("dispatch.activity.toBeacon", placeName(beacon)))
-        if (!arrived(fleet, beacon)) return
+        go(record, fleet, site, Text.format("dispatch.activity.toSite", CargoSites.where(site)))
+        if (!arrived(fleet, site)) return
         CargoRules.put(record.manifest, fleet.cargo)
-        LootBeacons.remove(beacon)
-        record.beaconId = null
+        CargoSites.remove(site)
+        record.siteId = null
         record.stage = DispatchStage.TRAVELING
     }
 
@@ -272,7 +285,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
     }
 
     /**
-     * The carrier is to leave the cargo in a beacon but is in hyperspace: it keeps heading for the star system
+     * The carrier is to leave the cargo in a site but is in hyperspace: it keeps heading for the star system
      * it was flying to, or the nearest market's when that target is gone, and drops the cargo there.
      */
     private fun dropping(record: DispatchRecord) {
@@ -334,7 +347,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
 
     /**
      * The destination no longer takes the cargo ([afterSale]: the market bought only part of it). A sale
-     * tries another buyer first, then the nearest storage; without either, the cargo goes into a beacon.
+     * tries another buyer first, then the nearest storage; without either, the cargo goes into a site.
      */
     private fun reroute(record: DispatchRecord, fleet: CampaignFleetAPI, afterSale: Boolean) {
         val mode = if (afterSale) DispatchMode.STORE else record.mode
@@ -366,31 +379,71 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         end(record, "dispatch.intel.end.delivered")
     }
 
-    /** No carrier is coming any more; the cargo waits in [beacon] for the player. [announce]: tell the player where. */
-    private fun orphan(record: DispatchRecord, beacon: SectorEntityToken, announce: Boolean = true) {
+    /** No carrier is coming any more; the cargo waits in [site] for the player. [announce]: tell the player where. */
+    private fun orphan(record: DispatchRecord, site: SectorEntityToken, announce: Boolean = true) {
         Fleets.byId(record.fleetId)?.let { abandon(record, it) }
         record.fleetId = null
         record.stage = DispatchStage.ORPHANED
         if (!announce) return
         notify("dispatch.notify.orphanedTitle") {
-            Text.line(this, "dispatch.notify.orphaned", listOf(placeName(beacon) to hl()))
+            Text.line(this, "dispatch.notify.orphaned", listOf(CargoSites.where(site) to hl()))
         }
     }
 
-    /** Leaves the cargo in a beacon where [fleet] is or, in hyperspace, once the fleet is in a star system. */
+    /** Leaves the cargo in a site where [fleet] is or, in hyperspace, once the fleet is in a star system. */
     private fun dropOrDefer(record: DispatchRecord, fleet: CampaignFleetAPI, announce: Boolean = true) {
         if (!fleet.isInHyperspace) return dropFrom(record, fleet, announce)
         record.stage = DispatchStage.DROPPING
         dropping(record)
     }
 
-    /** Takes the cargo off [fleet] and leaves it in a beacon where the fleet is. */
+    /** Takes the cargo off [fleet] and leaves it in a site where the fleet is. */
     private fun dropFrom(record: DispatchRecord, fleet: CampaignFleetAPI, announce: Boolean = true) {
         CargoRules.takeManifest(record.manifest, fleet.cargo)
         if (record.manifest.isEmpty()) return lose(record)
-        val beacon = LootBeacons.drop(fleet.containingLocation, fleet.location.x, fleet.location.y, record.id)
-        record.beaconId = beacon.id
-        orphan(record, beacon, announce)
+        val site = CargoSites.drop(fleet.containingLocation, fleet.location.x, fleet.location.y, record.id)
+        placeAt(record, site)
+        orphan(record, site, announce)
+    }
+
+    /** The manifest now waits in [site]; salvagers find it once the cache lifetime has passed. */
+    private fun placeAt(record: DispatchRecord, site: SectorEntityToken) {
+        record.siteId = site.id
+        record.siteSince = CampaignClock.now()
+        record.expiryWarned = false
+    }
+
+    /** Days until salvagers find the cache or drop of [record]; null while no cache or drop holds its cargo, or caches last for good. */
+    fun daysUntilLooted(record: DispatchRecord): Float? {
+        val lifetime = ModSettings.current.dispatch.cacheLifetimeDays
+        if (lifetime <= 0f || record.siteId == null) return null
+        return (lifetime - CampaignClock.daysSince(record.siteSince)).coerceAtLeast(0f)
+    }
+
+    /** Warns once before salvagers find the cargo's cache or drop, and ends the dispatch when they have. Returns true when it ended. */
+    private fun expire(record: DispatchRecord): Boolean {
+        // Caches from development builds carry no time.
+        if (record.siteId != null && (record.siteSince == 0L || record.siteSince == NEVER)) record.siteSince = CampaignClock.now()
+        val left = daysUntilLooted(record) ?: return false
+        val site = CargoSites.byId(record.siteId) ?: return false
+        if (left > 0f) {
+            val warnAt = minOf(EXPIRY_WARNING_DAYS, ModSettings.current.dispatch.cacheLifetimeDays / 4f)
+            if (!record.expiryWarned && left <= warnAt) {
+                record.expiryWarned = true
+                notify("dispatch.notify.expiringTitle") {
+                    Text.line(this, "dispatch.notify.expiring", listOf(CargoSites.where(site) to hl(), Text.days(left) to hl()))
+                }
+            }
+            return false
+        }
+        notify("dispatch.notify.lootedTitle") {
+            Text.line(this, "dispatch.notify.looted", listOf(CargoSites.where(site) to hl()))
+        }
+        CargoSites.remove(site)
+        record.siteId = null
+        Fleets.byId(record.fleetId)?.let { release(record, it) }
+        end(record, "dispatch.intel.end.looted")
+        return true
     }
 
     private fun lose(record: DispatchRecord) {
@@ -401,13 +454,13 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         end(record, if (groupGone) "dispatch.intel.end.groupGone" else "dispatch.intel.end.lost")
     }
 
-    /** After an error: keeps the cargo where it is, in its beacon or a new one, so the player can collect it. */
+    /** After an error: keeps the cargo where it is, in its site or a new one, so the player can collect it. */
     private fun recover(record: DispatchRecord) {
         try {
-            val beacon = LootBeacons.byId(record.beaconId)
+            val site = CargoSites.byId(record.siteId)
             val fleet = Fleets.byId(record.fleetId)
             when {
-                beacon != null -> orphan(record, beacon)
+                site != null -> orphan(record, site)
                 // Even in hyperspace: the stage that failed may be the one waiting to leave it.
                 fleet != null && hasCargoAboard(record) -> dropFrom(record, fleet)
                 else -> lose(record)
@@ -499,8 +552,6 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
 
     private fun taskTimeLimit() = ModSettings.current.behavior.taskTimeLimitDays
 
-    private fun placeName(entity: SectorEntityToken): String = LootBeacons.placeName(entity)
-
     private fun nameOf(marketId: String): String = Markets.byId(marketId)?.name ?: marketId
 
     private fun notify(titleKey: String, lines: MessageIntel.() -> Unit) {
@@ -526,13 +577,14 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         private const val PERSIST_KEY = "tih_loot_dispatch_manager"
         const val ICON = "graphics/icons/loot-dispatch.png"
 
-        /** Memory key naming the dispatch, on beacons. */
+        /** Memory key naming the dispatch, on sites. */
         const val MEM_DISPATCH_ID = "\$tih_loot_dispatch_id"
 
         private const val TICK_MIN_DAYS = 0.05f
         private const val TICK_MAX_DAYS = 0.1f
         private const val ARRIVAL_DISTANCE = 300f
-        private const val BEACON_OFFSET = 60f
+        private const val SITE_OFFSET = 60f
+        private const val EXPIRY_WARNING_DAYS = 30f
         private const val ORDER_DAYS = 999f
         private val log = Global.getLogger(LootDispatchManager::class.java)
 

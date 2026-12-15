@@ -169,7 +169,7 @@ class SaveCompatibilityTest {
         assertEquals(DispatchStage.TRAVELING, record.stage)
         assertEquals(CarrierKind.COURIER, record.carrier)
         assertEquals(0f, record.feeRate) // v2.0.0 couriers took no cut
-        assertEquals(null, record.beaconId)
+        assertEquals(null, record.siteId)
         assertEquals(120, record.manifestUnits())
     }
 

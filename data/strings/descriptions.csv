@@ -1,2 +1,3 @@
 id,type,text1,text2,text3,text4,text5,notes
-tih_loot_beacon,CUSTOM,"A stabilized cluster of sealed cargo pods fitted with an encrypted recovery transponder, awaiting pickup by an authorized carrier.",,,,,
+tih_cargo_cache,CUSTOM,"Prefabricated cargo containers anchored in orbit, sealed and keyed to your carriers' recognition codes. Sooner or later, salvagers will find them.",,,,,
+tih_cargo_drop,CUSTOM,"Sealed cargo containers a carrier cast off, drifting with a coded recovery transponder. Sooner or later, salvagers will find them.",,,,,

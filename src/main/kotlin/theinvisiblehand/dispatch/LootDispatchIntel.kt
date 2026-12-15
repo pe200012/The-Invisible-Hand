@@ -84,6 +84,7 @@ class LootDispatchIntel(val recordId: String) : BaseIntelPlugin() {
 
         info.addPara(DispatchText.status(r), opad)
         eta(r)?.let { Text.para(info, pad, "dispatch.intel.eta", Text.days(it)) }
+        LootDispatchManager.get().daysUntilLooted(r)?.let { Text.para(info, pad, "dispatch.site.lootedIn", Text.days(it)) }
         val carrier = Fleets.byId(r.fleetId)
         if (carrier != null) Text.para(info, pad, "dispatch.intel.carrier", carrier.name)
         if (r.carrier == CarrierKind.COURIER && r.feeRate > 0f) {
@@ -95,9 +96,9 @@ class LootDispatchIntel(val recordId: String) : BaseIntelPlugin() {
             Text.para(info, pad, "dispatch.intel.cargoLine", DispatchPricing.displayName(line.key), Math.round(line.quantity))
         }
         if (r.manifest.size > MANIFEST_LINES) Text.para(info, pad, "dispatch.intel.cargoMore", r.manifest.size - MANIFEST_LINES)
-        if (r.stage == DispatchStage.ORPHANED && LootBeacons.byId(r.beaconId) != null) {
+        if (r.stage == DispatchStage.ORPHANED && CargoSites.byId(r.siteId) != null) {
             info.addPara(Text.get("dispatch.intel.orphanedHelp"), Misc.getHighlightColor(), opad)
-            addGenericButton(info, width, Text.get("dispatch.beacon.option.call"), BUTTON_CALL)
+            addGenericButton(info, width, Text.get("dispatch.site.option.call"), BUTTON_CALL)
         }
         if (LootDispatchManager.get().hasOrders(r)) addGenericButton(info, width, Text.get("dispatch.intel.button.orders"), BUTTON_ORDERS)
     }
@@ -118,10 +119,10 @@ class LootDispatchIntel(val recordId: String) : BaseIntelPlugin() {
         val fleet = Fleets.byId(r.fleetId) ?: return null
         val target = Markets.byId(r.targetMarketId)?.primaryEntity ?: return null
         val color = Global.getSector().playerFaction.baseUIColor
-        val beacon = LootBeacons.byId(r.beaconId)
+        val site = CargoSites.byId(r.siteId)
         return when {
-            r.stage == DispatchStage.TO_BEACON && beacon != null ->
-                mutableListOf(IntelInfoPlugin.ArrowData(10f, fleet, beacon, color), IntelInfoPlugin.ArrowData(10f, beacon, target, color))
+            r.stage == DispatchStage.TO_SITE && site != null ->
+                mutableListOf(IntelInfoPlugin.ArrowData(10f, fleet, site, color), IntelInfoPlugin.ArrowData(10f, site, target, color))
             r.stage == DispatchStage.TRAVELING -> mutableListOf(IntelInfoPlugin.ArrowData(10f, fleet, target, color))
             else -> null
         }
@@ -133,10 +134,10 @@ class LootDispatchIntel(val recordId: String) : BaseIntelPlugin() {
     private fun eta(r: DispatchRecord): Float? {
         val fleet = Fleets.byId(r.fleetId) ?: return null
         val target = Markets.byId(r.targetMarketId)?.primaryEntity ?: return null
-        val beacon = LootBeacons.byId(r.beaconId)
+        val site = CargoSites.byId(r.siteId)
         return when (r.stage) {
-            DispatchStage.TO_BEACON ->
-                beacon?.let { RouteLocationCalculator.getTravelDays(fleet, it) + RouteLocationCalculator.getTravelDays(it, target) }
+            DispatchStage.TO_SITE ->
+                site?.let { RouteLocationCalculator.getTravelDays(fleet, it) + RouteLocationCalculator.getTravelDays(it, target) }
             DispatchStage.TRAVELING -> RouteLocationCalculator.getTravelDays(fleet, target)
             else -> null
         }
@@ -159,7 +160,7 @@ class LootDispatchIntel(val recordId: String) : BaseIntelPlugin() {
         when {
             left <= 0 -> Unit
             endKey == END_GROUP_GONE -> lines += "dispatch.intel.result.withGroup" to arrayOf(left)
-            endKey == END_LOST -> lines += "dispatch.intel.result.lost" to arrayOf(left)
+            endKey == END_LOST || endKey == END_LOOTED -> lines += "dispatch.intel.result.lost" to arrayOf(left)
         }
         if (detailed && r.prepaid > 0f) lines += "dispatch.intel.result.prepaid" to arrayOf(Text.credits(r.prepaid))
         return lines
@@ -171,6 +172,7 @@ class LootDispatchIntel(val recordId: String) : BaseIntelPlugin() {
         when (key) {
             END_LOST -> info.addPara(Text.get("dispatch.intel.ended.lost"), opad)
             END_GROUP_GONE -> info.addPara(Text.get("dispatch.intel.ended.groupGone"), opad)
+            END_LOOTED -> info.addPara(Text.get("dispatch.intel.ended.looted"), opad)
         }
         val r = result ?: return
         heading(info, "dispatch.intel.section.result")
@@ -201,6 +203,7 @@ class LootDispatchIntel(val recordId: String) : BaseIntelPlugin() {
         private const val BUTTON_CALL = "tih_dispatch_call"
         private const val END_LOST = "dispatch.intel.end.lost"
         private const val END_GROUP_GONE = "dispatch.intel.end.groupGone"
+        private const val END_LOOTED = "dispatch.intel.end.looted"
 
         fun add(recordId: String) {
             Global.getSector().intelManager.addIntel(LootDispatchIntel(recordId), true)

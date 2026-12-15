@@ -30,9 +30,9 @@ internal object DispatchText {
     fun status(r: DispatchRecord): String {
         val target = Markets.byId(r.targetMarketId)?.name ?: "?"
         val carrier = Fleets.byId(r.fleetId)?.name ?: "?"
-        val place = LootBeacons.byId(r.beaconId)?.let { LootBeacons.placeName(it) } ?: "?"
+        val place = CargoSites.byId(r.siteId)?.let { CargoSites.where(it) } ?: "?"
         return when (r.stage) {
-            DispatchStage.TO_BEACON -> Text.format("dispatch.intel.status.toBeacon", carrier, place)
+            DispatchStage.TO_SITE -> Text.format("dispatch.intel.status.toSite", carrier, place)
             DispatchStage.TRAVELING ->
                 Text.format(if (r.mode == DispatchMode.STORE) "dispatch.intel.status.storing" else "dispatch.intel.status.selling", target)
             DispatchStage.ORPHANED -> Text.format("dispatch.intel.status.orphaned", place)

@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import theinvisiblehand.core.settings.TIHSettings
 
 class DispatchTest {
     private val metals = CargoKey(CargoKind.COMMODITY, "metals")
@@ -115,11 +116,20 @@ class DispatchTest {
     }
 
     @Test
-    fun `a failed sale goes to another buyer, then to storage, then into a beacon`() {
+    fun `a failed sale goes to another buyer, then to storage, then into a site`() {
         assertEquals(Reroute.Sell("b"), Reroute.choose(DispatchMode.SELL, "b", "s"))
         assertEquals(Reroute.Store("s"), Reroute.choose(DispatchMode.SELL, null, "s"))
         assertEquals(Reroute.Store("s"), Reroute.choose(DispatchMode.STORE, "b", "s"))
         assertEquals(Reroute.Drop, Reroute.choose(DispatchMode.SELL, null, null))
         assertEquals(Reroute.Drop, Reroute.choose(DispatchMode.STORE, "b", null))
+    }
+
+    @Test
+    fun `a cache costs its base plus the per-hundred cost for every hundred units begun`() {
+        val settings = TIHSettings.DEFAULTS.dispatch.copy(cacheMachinery = 20, cacheSupplies = 15, cacheMachineryPer100 = 10, cacheMetalsPer100 = 20)
+
+        assertEquals(CacheCost(machinery = 20, metals = 0, supplies = 15), CacheCost.of(0f, settings))
+        assertEquals(CacheCost(machinery = 30, metals = 20, supplies = 15), CacheCost.of(100f, settings))
+        assertEquals(CacheCost(machinery = 40, metals = 40, supplies = 15), CacheCost.of(101f, settings))
     }
 }

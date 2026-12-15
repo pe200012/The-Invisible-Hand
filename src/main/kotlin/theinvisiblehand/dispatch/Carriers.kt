@@ -22,7 +22,7 @@ import theinvisiblehand.game.NexBridge
 import theinvisiblehand.game.StarsectorTradeMarkets
 import theinvisiblehand.text.Text
 
-/** Who can collect a dispatch from its beacon and deliver it. */
+/** Who can collect a dispatch from its site and deliver it. */
 sealed class Carrier {
     abstract val kind: CarrierKind
     abstract val fleet: CampaignFleetAPI

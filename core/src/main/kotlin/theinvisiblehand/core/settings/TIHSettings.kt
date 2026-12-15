@@ -69,8 +69,18 @@ data class DispatchSettings(
     val protectedCommodities: Set<String>,
     /** Days after booking a dispatch before the ability can be used again; 0 turns the cooldown off. */
     val cooldownDays: Float,
-    /** Supplies used up packing the cargo into a beacon. */
-    val packingSupplies: Float,
+    /** A cache goes on an uncolonized planet or an asteroid; otherwise the cargo is dropped where the fleet is. */
+    val requireCacheSite: Boolean,
+    /** No fleet but the player's own may see the player build a cache. */
+    val requireUnseen: Boolean,
+    /** Heavy machinery and supplies every cache uses up; see [theinvisiblehand.core.dispatch.CacheCost]. */
+    val cacheMachinery: Int,
+    val cacheSupplies: Int,
+    /** Heavy machinery and metals added for every hundred units of cargo begun. */
+    val cacheMachineryPer100: Int,
+    val cacheMetalsPer100: Int,
+    /** Days until salvagers empty a cache or a drop no carrier collected; 0 keeps it for good. */
+    val cacheLifetimeDays: Float,
     /** Share of the sale proceeds a hired courier keeps, 0 to 1. */
     val courierFeeRate: Float,
     /** Credits a hired courier charges per unit of cargo and light-year to the storage. */
@@ -167,7 +177,13 @@ data class TIHSettings(
                     maxActive = s[D.DISPATCH_MAX_ACTIVE],
                     protectedCommodities = s[D.DISPATCH_PROTECTED_COMMODITIES].toSet(),
                     cooldownDays = s[D.DISPATCH_COOLDOWN_DAYS].toFloat(),
-                    packingSupplies = s[D.DISPATCH_PACKING_SUPPLIES].toFloat(),
+                    requireCacheSite = s[D.DISPATCH_REQUIRE_CACHE_SITE],
+                    requireUnseen = s[D.DISPATCH_REQUIRE_UNSEEN],
+                    cacheMachinery = s[D.DISPATCH_CACHE_MACHINERY],
+                    cacheSupplies = s[D.DISPATCH_CACHE_SUPPLIES],
+                    cacheMachineryPer100 = s[D.DISPATCH_CACHE_MACHINERY_PER_100],
+                    cacheMetalsPer100 = s[D.DISPATCH_CACHE_METALS_PER_100],
+                    cacheLifetimeDays = s[D.DISPATCH_CACHE_LIFETIME_DAYS].toFloat(),
                     courierFeeRate = (s[D.DISPATCH_COURIER_FEE_PERCENT] / 100.0).toFloat(),
                     courierStoreFeePerUnitLy = s[D.DISPATCH_COURIER_STORE_FEE].toFloat(),
                     courierFreighterPoints = s[D.DISPATCH_COURIER_FREIGHTER_POINTS],

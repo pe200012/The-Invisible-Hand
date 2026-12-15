@@ -1,13 +1,13 @@
 # Classes the game writes into saves, as of the latest release. PersistenceContractTest explains each
 # rule when it fails. `+` marks fields that some saves lack (added after the class first reached a save).
 theinvisiblehand.core.autotrade.AutoTradeAgent: fleetId phase leg queued cargoCost targetMarketId idleReason idleSince lastPlanned lastReroute +recentTrades +legStartedAt lastIdleNotice recentRelocations startedAt totalProfit tradesCompleted bestTrade +madeFirstPurchase history
-theinvisiblehand.core.dispatch.DispatchRecord: id requestedAt stage +mode fleetId targetMarketId manifest lastPromptAt revenue unitsSold soldGoodsName soldMixedGoods +carrier +beaconId +feeRate +bookedManifest +prepaid +feePaid +storedUnits +storedAtName +returnedUnits
+theinvisiblehand.core.dispatch.DispatchRecord: id requestedAt stage +mode fleetId targetMarketId manifest lastPromptAt revenue unitsSold soldGoodsName soldMixedGoods +carrier +siteId +siteSince +expiryWarned +feeRate +bookedManifest +prepaid +feePaid +storedUnits +storedAtName +returnedUnits
 theinvisiblehand.core.autotrade.AgentPhase = STAGING OFFLOADING EVALUATING IDLE RELOCATING TO_SOURCE TO_DEST
 theinvisiblehand.core.autotrade.PlannedLeg: sourceId destId commodityId quantity expectedBuyCost expectedRevenue expectedNetProfit estimatedDays
 theinvisiblehand.core.autotrade.IdleReason = NO_ROUTE CLAIMED_BY_OTHERS NO_MARKETS
 theinvisiblehand.core.autotrade.RecentTrade: marketId commodityId quantity sale timestamp
 theinvisiblehand.core.autotrade.TradeHistoryEntry: timestamp commodityId sourceName destName quantity revenue profit
-theinvisiblehand.core.dispatch.DispatchStage = PENDING_SPAWN INTERCEPTING AWAITING_ORDERS TRAVELING RETURNING STANDING_DOWN TO_BEACON ORPHANED DROPPING
+theinvisiblehand.core.dispatch.DispatchStage = PENDING_SPAWN INTERCEPTING AWAITING_ORDERS TRAVELING RETURNING STANDING_DOWN TO_SITE ORPHANED DROPPING
 theinvisiblehand.core.dispatch.DispatchMode = SELL STORE
 theinvisiblehand.core.dispatch.CarrierKind = COURIER TASK_GROUP
 theinvisiblehand.core.dispatch.ManifestLine: kind id data quantity

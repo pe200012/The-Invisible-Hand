@@ -19,6 +19,7 @@ import com.fs.starfarer.api.util.Misc
 import org.lwjgl.input.Keyboard
 import theinvisiblehand.config.ModSettings
 import theinvisiblehand.core.dispatch.BestRouteCheck
+import theinvisiblehand.core.dispatch.CacheCost
 import theinvisiblehand.core.dispatch.CargoKey
 import theinvisiblehand.core.dispatch.CargoKind
 import theinvisiblehand.core.dispatch.CargoRoom
@@ -35,9 +36,10 @@ import theinvisiblehand.text.Text
 
 /**
  * Books a loot dispatch: choose a carrier, the cargo, and a market to sell at or a storage. Opened by the
- * ability, the cargo comes from the player's holds and goes into a beacon dropped on the spot. Opened for
- * a beacon nobody is coming for ([orphanId]), at the beacon or from the intel entry, the cargo is the
- * beacon's. [onLeave] runs once the dialog has closed.
+ * ability, the cargo comes from the player's holds and goes into a cache built at the planet or asteroid
+ * [CacheRules] find, at the cost of [CacheCost]. Opened for a cache or drop nobody is coming for
+ * ([orphanId]), at the site or from the intel entry, the cargo is the site's and costs nothing more.
+ * [onLeave] runs once the dialog has closed.
  */
 class LootDispatchDialog(private val orphanId: String? = null, private val onLeave: (() -> Unit)? = null) : InteractionDialogPlugin {
 
@@ -54,20 +56,22 @@ class LootDispatchDialog(private val orphanId: String? = null, private val onLea
     private val manager get() = LootDispatchManager.get()
     private val player get() = Global.getSector().playerFleet
     private val orphan get() = manager.record(orphanId)
+    private val dispatchSettings get() = ModSettings.current.dispatch
 
     override fun init(dialog: InteractionDialogAPI) {
         this.dialog = dialog
         DispatchOfficer.show(dialog)
         val record = orphan
-        pickup = record?.let { LootBeacons.byId(it.beaconId) } ?: player
+        pickup = record?.let { CargoSites.byId(it.siteId) } ?: player
         if (record != null) {
             state.selectCargo(CargoSelection(record.manifest.associate { it.key to it.quantity }))
             Markets.byId(record.targetMarketId)?.let { state.selectTarget(it.id, it.name, record.mode) }
         }
         carriers = Carrier.available(pickup)
         carrier = carriers.firstOrNull()
-        val beacon = record?.let { LootBeacons.byId(it.beaconId) }
-        dialog.textPanel.addPara(beacon?.let { Text.format("dispatch.dialog.greetingBeacon", LootBeacons.placeName(it)) } ?: Text.get("dispatch.dialog.greeting"))
+        val site = record?.let { CargoSites.byId(it.siteId) }
+        dialog.textPanel.addPara(site?.let { Text.format("dispatch.dialog.greetingSite", CargoSites.where(it)) } ?: Text.get("dispatch.dialog.greeting"))
+        describeSite()
         if (carrier == null) warn("dispatch.dialog.noCarrier", refresh = false) else describeCarrier()
         showOptions()
     }
@@ -147,6 +151,10 @@ class LootDispatchDialog(private val orphanId: String? = null, private val onLea
             is Carrier.Courier -> Text.para(panel, "dispatch.carrier.courierTerms", percent(c.feeRate))
             is Carrier.TaskGroup -> panel.addPara(Text.get(if (c.trading) "dispatch.carrier.tradingGroupTerms" else "dispatch.carrier.groupTerms"))
         }
+        val left = orphan?.let { manager.daysUntilLooted(it) }
+        if (left != null && c.daysTo(pickup) >= left) {
+            panel.addPara(Text.format("dispatch.dialog.tooLate", c.name), Misc.getNegativeHighlightColor())
+        }
         val selection = state.selection ?: return
         if (!fits(selection)) warnDoesNotFit(selection)
     }
@@ -187,6 +195,7 @@ class LootDispatchDialog(private val orphanId: String? = null, private val onLea
                     }
                     Text.para(dialog.textPanel, "dispatch.dialog.cargoSelected", units(selection), selection.quantities.size)
                     if (!fits(selection)) warnDoesNotFit(selection)
+                    showCacheCost(items(selection, state.mode))
                     showTargetSummary(null)
                     showOptions()
                 }
@@ -219,16 +228,17 @@ class LootDispatchDialog(private val orphanId: String? = null, private val onLea
 
     /** Switching to a sale drops selected stacks a sale may not take, and says so. */
     private fun enterMode(mode: DispatchMode) {
-        if (orphan != null) return // the beacon's cargo is fixed; what does not sell goes to storage afterwards
+        if (orphan != null) return // the site's cargo is fixed; what does not sell goes to storage afterwards
         val selection = state.selection ?: return
         if (mode != DispatchMode.SELL) return
         val allowed = selection.quantities.filterKeys { rules.allows(it, mode) }
         if (allowed.size == selection.quantities.size) return
         state.selectCargo(CargoSelection(allowed))
         dialog.textPanel.addPara(Text.get("dispatch.dialog.protectedDropped"), Misc.getNegativeHighlightColor())
+        showCacheCost(items(CargoSelection(allowed), mode))
     }
 
-    /** The goods [selection] stands for: the beacon's manifest, or what the player still holds of it. */
+    /** The goods [selection] stands for: the site's manifest, or what the player still holds of it. */
     private fun items(selection: CargoSelection, mode: DispatchMode): Map<CargoKey, Float> {
         if (orphan != null) return selection.quantities
         return DispatchPricing.selectedItems(player.cargo, selection, rules, mode)
@@ -324,7 +334,7 @@ class LootDispatchDialog(private val orphanId: String? = null, private val onLea
     private fun estimates(): List<MarketChoice> {
         val check = state.bestRouteCheck() as? BestRouteCheck.Ready ?: return emptyList()
         val c = carrier ?: return emptyList()
-        // A beacon's cargo keeps protected goods, which a sale leaves for storage.
+        // A site's cargo keeps protected goods, which a sale leaves for storage.
         val sellable = items(check.selection, DispatchMode.SELL).filterKeys { rules.allows(it, DispatchMode.SELL) }
         return DispatchPricing.rankMarkets(c, pickup, sellable)
     }
@@ -377,24 +387,61 @@ class LootDispatchDialog(private val orphanId: String? = null, private val onLea
             dialog.textPanel.addPara(Text.format("dispatch.dialog.cannotAffordTrip", Text.credits(cost)), Misc.getNegativeHighlightColor())
             return showOptions()
         }
-        val packing = if (orphan == null) ModSettings.current.dispatch.packingSupplies else 0f
-        val suppliesLeft = player.cargo.supplies - (items[SUPPLIES] ?: 0f)
-        if (packing > 0f && suppliesLeft < packing) {
-            dialog.textPanel.addPara(Text.format("dispatch.dialog.needSupplies", Misc.getRoundedValueMaxOneAfterDecimal(packing)), Misc.getNegativeHighlightColor())
-            return showOptions()
-        }
-
         val booked = if (orphanId == null) {
-            manager.book(items, c, market.id, check.mode, cost) != null
+            // The fleet may have moved, or been seen, since the dialog opened.
+            val site = CacheRules.site(player)
+            val blocked = (site as? CacheRules.Site.Unavailable)?.reason
+                ?: CacheRules.watched(player)
+                ?: CacheRules.unaffordable(CacheCost.of(items.values.sum(), dispatchSettings), player.cargo, items)
+            if (blocked != null) {
+                dialog.textPanel.addPara(blocked, Misc.getNegativeHighlightColor())
+                return showOptions()
+            }
+            val anchor = (site as CacheRules.Site.At).anchor
+            val record = manager.book(items, anchor, c, market.id, check.mode, cost)
+            if (record != null) CacheRules.consume(CacheCost.of(record.manifestUnits().toFloat(), dispatchSettings), player.cargo)
+            record != null
         } else {
             manager.reassign(orphanId, c, market.id, check.mode, cost)
         }
         if (!booked) return warn("dispatch.dialog.transferFailed")
         PlayerTreasury.withdraw(cost)
-        if (packing > 0f) player.cargo.removeSupplies(packing)
         val launched = if (check.mode == DispatchMode.STORE) "dispatch.dialog.launchedStore" else "dispatch.dialog.launched"
         Text.para(dialog.textPanel, launched, c.name, market.name)
         leave()
+    }
+
+    // --- the cache -----------------------------------------------------------------------------
+
+    /**
+     * Where the cache goes and anything that keeps it from being built, which the moments since the ability
+     * charged may have changed. For a cache or drop that exists: when salvagers will find it.
+     */
+    private fun describeSite() {
+        val panel = dialog.textPanel
+        orphan?.let { r ->
+            manager.daysUntilLooted(r)?.let { Text.para(panel, "dispatch.site.lootedIn", Text.days(it)) }
+            return
+        }
+        val site = CacheRules.site(player)
+        if (site is CacheRules.Site.At) {
+            if (site.anchor != null) Text.para(panel, "dispatch.dialog.site", CargoSites.where(site.anchor))
+            else panel.addPara(Text.get("dispatch.dialog.siteInSpace"))
+        }
+        CacheRules.problems(player).forEach { panel.addPara(it, Misc.getNegativeHighlightColor()) }
+    }
+
+    /** What building the cache for [items] uses up, and what is missing once [items] have left the holds. */
+    private fun showCacheCost(items: Map<CargoKey, Float>) {
+        if (orphan != null) return
+        val cost = CacheCost.of(items.values.sum(), dispatchSettings)
+        val faction = Global.getSector().playerFaction
+        // Without the "available" column, which would count the cargo about to be dispatched.
+        Misc.showCost(
+            dialog.textPanel, Text.get("dispatch.dialog.cacheCost"), false, faction.baseUIColor, faction.darkUIColor,
+            CacheRules.MATERIALS, CacheRules.quantities(cost),
+        )
+        CacheRules.unaffordable(cost, player.cargo, items)?.let { dialog.textPanel.addPara(it, Misc.getNegativeHighlightColor()) }
     }
 
     // --- helpers -------------------------------------------------------------------------------
@@ -428,6 +475,5 @@ class LootDispatchDialog(private val orphanId: String? = null, private val onLea
 
     private companion object {
         const val TEXT_PANEL_WIDTH = 230f
-        val SUPPLIES = CargoKey(CargoKind.COMMODITY, Commodities.SUPPLIES)
     }
 }
