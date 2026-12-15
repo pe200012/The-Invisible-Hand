@@ -13,6 +13,7 @@ import com.fs.starfarer.api.util.Misc
 import theinvisiblehand.config.ModSettings
 import theinvisiblehand.core.autotrade.AutoTradeAgent
 import theinvisiblehand.game.Fleets
+import theinvisiblehand.game.IntelEnding
 import theinvisiblehand.game.StarsectorTradeMarkets
 import theinvisiblehand.text.Text
 import java.awt.Color
@@ -33,7 +34,7 @@ class AutoTradeIntel(val fleetId: String, fleetName: String) : BaseIntelPlugin()
 
     fun markStopped(reasonKey: String) {
         stopReasonKey = reasonKey
-        endAfterDelay()
+        IntelEnding.afterDelay(this)
     }
 
     override fun getName(): String {

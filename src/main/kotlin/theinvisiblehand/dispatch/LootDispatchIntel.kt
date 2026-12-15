@@ -16,6 +16,7 @@ import theinvisiblehand.core.dispatch.CarrierKind
 import theinvisiblehand.core.dispatch.DispatchRecord
 import theinvisiblehand.core.dispatch.DispatchStage
 import theinvisiblehand.game.Fleets
+import theinvisiblehand.game.IntelEnding
 import theinvisiblehand.game.Markets
 import theinvisiblehand.text.Text
 import java.awt.Color
@@ -36,7 +37,7 @@ class LootDispatchIntel(val recordId: String) : BaseIntelPlugin() {
 
     fun markEnded(key: String) {
         endKey = key
-        endAfterDelay()
+        IntelEnding.afterDelay(this)
     }
 
     override fun getName(): String {

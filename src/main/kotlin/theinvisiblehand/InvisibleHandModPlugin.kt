@@ -3,11 +3,14 @@ package theinvisiblehand
 import com.fs.starfarer.api.BaseModPlugin
 import com.fs.starfarer.api.Global
 import theinvisiblehand.abilities.LootDispatchAbilityPlugin
+import theinvisiblehand.autotrade.AutoTradeIntel
 import theinvisiblehand.autotrade.AutoTradeManager
 import theinvisiblehand.autotrade.TradeNotifications
 import theinvisiblehand.config.ModSettings
 import theinvisiblehand.dispatch.LootDispatchCampaignPlugin
+import theinvisiblehand.dispatch.LootDispatchIntel
 import theinvisiblehand.dispatch.LootDispatchManager
+import theinvisiblehand.game.IntelEnding
 import theinvisiblehand.game.StarsectorTradeMarkets
 import theinvisiblehand.migration.SaveMigrationV1
 
@@ -25,6 +28,8 @@ class InvisibleHandModPlugin : BaseModPlugin() {
         AutoTradeManager.install()
         LootDispatchManager.install()
         Global.getSector().registerPlugin(LootDispatchCampaignPlugin())
+        IntelEnding.resume(AutoTradeIntel::class.java)
+        IntelEnding.resume(LootDispatchIntel::class.java)
         SaveMigrationV1.run()
         grantLootDispatchAbility()
     }

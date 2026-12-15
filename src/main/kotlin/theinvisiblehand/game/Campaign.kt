@@ -6,6 +6,7 @@ import com.fs.starfarer.api.campaign.FactionAPI
 import com.fs.starfarer.api.campaign.econ.MarketAPI
 import com.fs.starfarer.api.impl.campaign.ids.MemFlags
 import com.fs.starfarer.api.impl.campaign.ids.Submarkets
+import com.fs.starfarer.api.impl.campaign.intel.BaseIntelPlugin
 import com.fs.starfarer.api.util.Misc
 import theinvisiblehand.core.autotrade.Treasury
 import theinvisiblehand.core.time.GameClock
@@ -15,6 +16,30 @@ object CampaignClock : GameClock {
     override fun now(): Long = Global.getSector().clock.timestamp
 
     override fun daysSince(timestamp: Long): Float = Global.getSector().clock.getElapsedDaysSince(timestamp)
+}
+
+/**
+ * Ending intel entries. [BaseIntelPlugin] counts its ending delay down only while the entry runs as a sector
+ * script; the sector drops the script, and the intel manager the entry, once it has ended.
+ */
+object IntelEnding {
+    /** Shows [intel] as ended for the usual three days, then removes it. */
+    fun afterDelay(intel: BaseIntelPlugin) {
+        intel.endAfterDelay()
+        countDown(intel)
+    }
+
+    /** Restarts the countdown of [type] entries saved while ending without one, as builds before v2.1.0 left them. */
+    fun resume(type: Class<out BaseIntelPlugin>) {
+        for (intel in Global.getSector().intelManager.getIntel(type)) {
+            if (intel is BaseIntelPlugin && intel.isEnding && !intel.isEnded) countDown(intel)
+        }
+    }
+
+    private fun countDown(intel: BaseIntelPlugin) {
+        val sector = Global.getSector()
+        if (intel !in sector.scripts) sector.addScript(intel)
+    }
 }
 
 /** The player fleet's credits. */
