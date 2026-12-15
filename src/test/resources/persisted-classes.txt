@@ -5,7 +5,7 @@ theinvisiblehand.dispatch.LootDispatchManager: records +lastBookedAt
 theinvisiblehand.autotrade.AutoTradeIntel: fleetId fleetName stopReasonKey
 theinvisiblehand.AutoTradeTask: tradeActionText
 theinvisiblehand.dispatch.LootHaulTask: actionText previousTask
-theinvisiblehand.dispatch.LootDispatchIntel: recordId endKey destination
+theinvisiblehand.dispatch.LootDispatchIntel: recordId endKey destination +result
 theinvisiblehand.abilities.LootDispatchAbilityPlugin:
 theinvisiblehand.TIHTradeCoordinator:
 theinvisiblehand.TradeRecord: timestamp commodityId sourceMarketName destMarketName quantity profit

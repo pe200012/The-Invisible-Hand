@@ -18,6 +18,7 @@ import theinvisiblehand.core.dispatch.DispatchEstimates
 import theinvisiblehand.core.dispatch.DispatchMode
 import theinvisiblehand.core.dispatch.DispatchRecord
 import theinvisiblehand.core.dispatch.DispatchStage
+import theinvisiblehand.core.dispatch.ManifestLine
 import theinvisiblehand.core.dispatch.Reroute
 import theinvisiblehand.core.dispatch.singleGoodsName
 import theinvisiblehand.core.time.NEVER
@@ -85,6 +86,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         if (manifest.isEmpty()) return null
         val record = DispatchRecord("tih_dispatch_${Misc.genUID()}", CampaignClock.now())
         record.manifest = manifest
+        record.bookedManifest = manifest.mapTo(ArrayList()) { ManifestLine(it.kind, it.id, it.data, it.quantity) }
         val at = player.location
         record.beaconId = LootBeacons.drop(player.containingLocation, at.x + BEACON_OFFSET, at.y + BEACON_OFFSET, record.id).id
         records[record.id] = record
@@ -109,6 +111,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         val units = record.manifestUnits()
         CargoRules.put(record.manifest, Global.getSector().playerFleet.cargo)
         record.manifest.clear()
+        record.returnedUnits += units
         LootBeacons.remove(beacon)
         record.beaconId = null
         Fleets.byId(record.fleetId)?.let { release(record, it) }
@@ -137,6 +140,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         val record = records[recordId]?.takeIf { canRedirect(it) } ?: return null
         val cost = redirectCost(record, mode, market)
         if (!PlayerTreasury.withdraw(cost)) return null
+        record.prepaid += cost
         record.mode = mode
         record.targetMarketId = market.id
         return cost
@@ -175,6 +179,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
             moved += amount
         }
         record.manifest.removeAll { it.quantity <= 0f }
+        record.returnedUnits += moved.toInt()
         fleet.cargo.removeEmptyStacks()
         if (record.manifest.isEmpty()) {
             release(record, fleet)
@@ -186,6 +191,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
     private fun send(record: DispatchRecord, carrier: Carrier, targetMarketId: String, mode: DispatchMode, tripCost: Float) {
         record.carrier = carrier.kind
         record.feeRate = carrier.feeRate
+        record.prepaid += tripCost
         record.targetMarketId = targetMarketId
         record.mode = mode
         val fleet = carrier.fleet
@@ -292,6 +298,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         val sale = DispatchPricing.sell(fleet, market, record.manifest, record.feeRate)
         if (sale.units > 0) {
             record.recordSale(sale.revenue, sale.units, singleGoodsName(sale.goodsNames))
+            record.feePaid += sale.fee
             notify("dispatch.notify.soldTitle") {
                 Text.line(this, "dispatch.notify.market", listOf(market.name to (market.textColorForFactionOrPlanet ?: hl())))
                 Text.line(this, "dispatch.notify.sold", listOf(sale.units to hl(), (singleGoodsName(sale.goodsNames) ?: Text.get("dispatch.mixedGoods")) to hl()))
@@ -314,6 +321,8 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         CargoRules.moveManifest(record.manifest, fleet.cargo, Misc.getStorageCargo(market))
         val stored = before - record.manifestUnits()
         if (stored > 0) {
+            record.storedUnits += stored
+            record.storedAtName = market.name
             notify("dispatch.notify.storedTitle") {
                 Text.line(this, "dispatch.notify.stored", listOf(stored to hl(), market.name to (market.textColorForFactionOrPlanet ?: hl())))
             }
@@ -407,14 +416,14 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
             log.error("Loot dispatch ${record.id} could not be recovered", e)
             records.remove(record.id)
             runCatching { Fleets.byId(record.fleetId)?.let { abandon(record, it) } }
-            runCatching { LootDispatchIntel.end(record.id, "dispatch.intel.end.lost") }
+            runCatching { LootDispatchIntel.end(record, "dispatch.intel.end.lost") }
             notify("dispatch.notify.failed") {}
         }
     }
 
     private fun end(record: DispatchRecord, intelEndKey: String?) {
         records.remove(record.id)
-        LootDispatchIntel.end(record.id, intelEndKey)
+        LootDispatchIntel.end(record, intelEndKey)
     }
 
     // --- carriers ------------------------------------------------------------------------------

@@ -33,10 +33,14 @@ class LootDispatchIntel(val recordId: String) : BaseIntelPlugin() {
     /** The destination's name, kept for the title once the dispatch has ended. */
     private var destination: String? = null
 
+    /** The dispatch as it ended, for the summary; null while it runs. */
+    private var result: DispatchRecord? = null
+
     private val record: DispatchRecord? get() = if (endKey == null) LootDispatchManager.get().record(recordId) else null
 
-    fun markEnded(key: String) {
+    fun markEnded(key: String, result: DispatchRecord) {
         endKey = key
+        this.result = result
         IntelEnding.afterDelay(this)
     }
 
@@ -59,6 +63,15 @@ class LootDispatchIntel(val recordId: String) : BaseIntelPlugin() {
     }
 
     override fun addBulletPoints(info: TooltipMakerAPI, mode: IntelInfoPlugin.ListInfoMode, isUpdate: Boolean, tc: Color, initPad: Float) {
+        val ended = result
+        if (ended != null) {
+            var pad = initPad
+            for ((key, args) in outcomes(ended, detailed = false)) {
+                Text.para(info, pad, key, *args, color = tc)
+                pad = 0f
+            }
+            return
+        }
         val r = record ?: return
         info.addPara(DispatchText.status(r), tc, initPad)
     }
@@ -66,6 +79,7 @@ class LootDispatchIntel(val recordId: String) : BaseIntelPlugin() {
     override fun createSmallDescription(info: TooltipMakerAPI, width: Float, height: Float) {
         val opad = 10f
         val pad = 3f
+        endKey?.let { return describeEnded(info, it) }
         val r = record ?: return
 
         info.addPara(DispatchText.status(r), opad)
@@ -128,6 +142,53 @@ class LootDispatchIntel(val recordId: String) : BaseIntelPlugin() {
         }
     }
 
+    /**
+     * What became of the cargo, one line per outcome the dispatch had. [detailed] adds what was sold and
+     * what the carrier was paid.
+     */
+    private fun outcomes(r: DispatchRecord, detailed: Boolean): List<Pair<String, Array<Any>>> {
+        val lines = ArrayList<Pair<String, Array<Any>>>()
+        if (detailed && r.unitsSold > 0) {
+            lines += "dispatch.intel.result.sold" to arrayOf(r.unitsSold, r.soldGoodsLabel() ?: Text.get("dispatch.mixedGoods"))
+        }
+        if (r.revenue > 0f) lines += "dispatch.intel.result.received" to arrayOf(Text.credits(r.revenue))
+        if (detailed && r.feePaid > 0f) lines += "dispatch.intel.result.fee" to arrayOf(Text.credits(r.feePaid))
+        if (r.storedUnits > 0) lines += "dispatch.intel.result.stored" to arrayOf(r.storedUnits, r.storedAtName ?: "?")
+        if (r.returnedUnits > 0) lines += "dispatch.intel.result.returned" to arrayOf(r.returnedUnits)
+        val left = r.manifestUnits()
+        when {
+            left <= 0 -> Unit
+            endKey == END_GROUP_GONE -> lines += "dispatch.intel.result.withGroup" to arrayOf(left)
+            endKey == END_LOST -> lines += "dispatch.intel.result.lost" to arrayOf(left)
+        }
+        if (detailed && r.prepaid > 0f) lines += "dispatch.intel.result.prepaid" to arrayOf(Text.credits(r.prepaid))
+        return lines
+    }
+
+    private fun describeEnded(info: TooltipMakerAPI, key: String) {
+        val opad = 10f
+        val pad = 3f
+        when (key) {
+            END_LOST -> info.addPara(Text.get("dispatch.intel.ended.lost"), opad)
+            END_GROUP_GONE -> info.addPara(Text.get("dispatch.intel.ended.groupGone"), opad)
+        }
+        val r = result ?: return
+        heading(info, "dispatch.intel.section.result")
+        outcomes(r, detailed = true).forEachIndexed { i, (line, args) -> Text.para(info, if (i == 0) opad else pad, line, *args) }
+        // Only a sale paid for up front has a net that no line above already shows.
+        if (r.revenue > 0f && r.prepaid > 0f) {
+            val net = r.revenue - r.prepaid
+            val color = if (net >= 0f) Misc.getPositiveHighlightColor() else Misc.getNegativeHighlightColor()
+            Text.para(info, pad, "dispatch.intel.result.net", listOf(Text.credits(net) to color))
+        }
+        if (r.bookedManifest.isEmpty()) return
+        heading(info, "dispatch.intel.section.booked")
+        for (line in r.bookedManifest.sortedByDescending { it.quantity }.take(MANIFEST_LINES)) {
+            Text.para(info, pad, "dispatch.intel.cargoLine", DispatchPricing.displayName(line.key), Math.round(line.quantity))
+        }
+        if (r.bookedManifest.size > MANIFEST_LINES) Text.para(info, pad, "dispatch.intel.cargoMore", r.bookedManifest.size - MANIFEST_LINES)
+    }
+
     private fun heading(info: TooltipMakerAPI, key: String) {
         val faction = Global.getSector().playerFaction
         info.addSectionHeading(Text.get(key), faction.baseUIColor, faction.darkUIColor, Alignment.MID, 10f)
@@ -138,16 +199,18 @@ class LootDispatchIntel(val recordId: String) : BaseIntelPlugin() {
         private const val MANIFEST_LINES = 12
         private const val BUTTON_ORDERS = "tih_dispatch_orders"
         private const val BUTTON_CALL = "tih_dispatch_call"
+        private const val END_LOST = "dispatch.intel.end.lost"
+        private const val END_GROUP_GONE = "dispatch.intel.end.groupGone"
 
         fun add(recordId: String) {
             Global.getSector().intelManager.addIntel(LootDispatchIntel(recordId), true)
         }
 
-        /** Ends the entry of [recordId], if it has one; v2.0.0 dispatches have none. */
-        fun end(recordId: String, key: String?) {
+        /** Ends the entry of [record], if it has one; v2.0.0 dispatches have none. */
+        fun end(record: DispatchRecord, key: String?) {
             val intel = Global.getSector().intelManager.getIntel(LootDispatchIntel::class.java)
-                .firstOrNull { (it as LootDispatchIntel).recordId == recordId } as? LootDispatchIntel ?: return
-            if (key != null) intel.markEnded(key) else intel.endImmediately()
+                .firstOrNull { (it as LootDispatchIntel).recordId == record.id } as? LootDispatchIntel ?: return
+            if (key != null) intel.markEnded(key, record) else intel.endImmediately()
         }
     }
 }

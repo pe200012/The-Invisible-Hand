@@ -79,6 +79,23 @@ class DispatchRecord(
     /** Share of the sale proceeds the carrier keeps, fixed when the trip was booked. */
     var feeRate: Float = 0f
 
+    /** The cargo as booked, before anything was sold, stored or taken back. */
+    var bookedManifest: MutableList<ManifestLine> = ArrayList()
+
+    /** Paid to couriers up front: trip costs, freight and charges for new destinations. */
+    var prepaid: Float = 0f
+
+    /** The carriers' cut of all sales; [revenue] is what is left. */
+    var feePaid: Float = 0f
+
+    var storedUnits: Int = 0
+
+    /** Name of the market whose storage took the cargo, kept for the ended dispatch. */
+    var storedAtName: String? = null
+
+    /** Units the player took back from the beacon or the carrier. */
+    var returnedUnits: Int = 0
+
     fun manifestUnits(): Int = manifest.sumOf { it.quantity.toDouble() }.toInt()
 
     /** Adds one sale; the goods name becomes "mixed" once two different names were sold. */
@@ -100,6 +117,7 @@ class DispatchRecord(
         if (mode == null) mode = DispatchMode.SELL
         if (manifest == null) manifest = ArrayList()
         if (carrier == null) carrier = CarrierKind.COURIER // v2.0.0 only had couriers
+        if (bookedManifest == null) bookedManifest = ArrayList()
         return this
     }
 
