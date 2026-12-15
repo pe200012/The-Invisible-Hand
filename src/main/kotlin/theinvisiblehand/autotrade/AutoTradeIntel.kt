@@ -7,6 +7,7 @@ import com.fs.starfarer.api.impl.campaign.ids.Factions
 import com.fs.starfarer.api.impl.campaign.ids.Tags
 import com.fs.starfarer.api.impl.campaign.intel.BaseIntelPlugin
 import com.fs.starfarer.api.ui.Alignment
+import com.fs.starfarer.api.ui.Fonts
 import com.fs.starfarer.api.ui.SectorMapAPI
 import com.fs.starfarer.api.ui.TooltipMakerAPI
 import com.fs.starfarer.api.util.Misc
@@ -106,26 +107,46 @@ class AutoTradeIntel(val fleetId: String, fleetName: String) : BaseIntelPlugin()
         if (history.isEmpty()) return
 
         heading(info, "intel.section.recent")
-        val w = width - 20f
-        val faction = Global.getSector().playerFaction
+        val entries = history.takeLast(ModSettings.current.behavior.historyDisplayCount).asReversed()
+        val columns = listOf(
+            entries.map { Text.commodityName(it.commodityId) },
+            entries.map { Text.format("intel.routeCell", it.sourceName, it.destName) },
+            entries.map { Misc.getWithDGS(it.quantity.toFloat()) },
+            entries.map { Text.credits(it.profit) },
+        )
+        val headers = listOf("intel.column.commodity", "intel.column.route", "intel.column.quantity", "intel.column.profit").map(Text::get)
+        val widths = columnWidths(info, width, headers, columns)
         info.beginTable(
-            faction, 20f,
-            Text.get("intel.column.commodity"), w * 0.25f,
-            Text.get("intel.column.route"), w * 0.40f,
-            Text.get("intel.column.quantity"), w * 0.10f,
-            Text.get("intel.column.profit"), w * 0.25f,
+            Global.getSector().playerFaction, 20f,
+            headers[0], widths[0], headers[1], widths[1], headers[2], widths[2], headers[3], widths[3],
         )
         val tc = Misc.getTextColor()
-        for (entry in history.takeLast(ModSettings.current.behavior.historyDisplayCount).asReversed()) {
+        entries.forEachIndexed { i, entry ->
             val profitColor = if (entry.profit >= 0f) Misc.getPositiveHighlightColor() else Misc.getNegativeHighlightColor()
             info.addRow(
-                tc, Text.commodityName(entry.commodityId),
-                tc, Text.format("intel.routeCell", entry.sourceName, entry.destName),
-                h, entry.quantity.toString(),
-                profitColor, Text.credits(entry.profit),
+                Alignment.LMID, tc, columns[0][i],
+                Alignment.LMID, tc, columns[1][i],
+                Alignment.RMID, h, columns[2][i],
+                Alignment.RMID, profitColor, columns[3][i],
             )
         }
         info.addTable("", 0, opad)
+    }
+
+    /**
+     * Widths of the commodity, route, quantity and profit columns, together [total]. Each column fits its
+     * longest entry; the route takes what is left, and the commodity column gives way first so that the
+     * route keeps at least [MIN_ROUTE_SHARE] of the table.
+     */
+    private fun columnWidths(info: TooltipMakerAPI, total: Float, headers: List<String>, columns: List<List<String>>): List<Float> {
+        val settings = Global.getSettings()
+        val fit = headers.indices.map { i ->
+            maxOf(settings.computeStringWidth(headers[i], HEADER_FONT), columns[i].maxOf { info.computeStringWidth(it) }) + CELL_PADDING
+        }
+        val quantity = fit[2]
+        val profit = fit[3]
+        val commodity = minOf(fit[0], total - quantity - profit - total * MIN_ROUTE_SHARE).coerceAtLeast(total * MIN_COMMODITY_SHARE)
+        return listOf(commodity, total - commodity - quantity - profit, quantity, profit)
     }
 
     override fun getArrowData(map: SectorMapAPI?): MutableList<IntelInfoPlugin.ArrowData>? {
@@ -147,6 +168,14 @@ class AutoTradeIntel(val fleetId: String, fleetName: String) : BaseIntelPlugin()
 
     companion object {
         private const val serialVersionUID = 1L
+
+        /** Room a table cell needs beside its text. */
+        private const val CELL_PADDING = 16f
+
+        /** Table headers are set in Orbitron, wider than the cells' font. */
+        private const val HEADER_FONT = Fonts.ORBITRON_20AA
+        private const val MIN_ROUTE_SHARE = 0.35f
+        private const val MIN_COMMODITY_SHARE = 0.15f
 
         /**
          * The tags Nexerelin files task groups under, so trade fleets are listed next to them. Read once:
