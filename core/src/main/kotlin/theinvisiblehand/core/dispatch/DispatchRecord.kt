@@ -23,7 +23,7 @@ enum class CarrierKind {
 
 /**
  * Stages marked "v2.0.0" only occur in saves from that version, whose freighters met the player in person.
- * New dispatches go [TO_BEACON] → [TRAVELING] → [STANDING_DOWN] (couriers) or done (task groups).
+ * New dispatches go [TO_BEACON] → [TRAVELING] and end on delivery; cargo left without a carrier waits [ORPHANED].
  */
 enum class DispatchStage {
     /** v2.0.0: requested; the freighters had not appeared yet. Nothing was handed over. */
@@ -41,7 +41,7 @@ enum class DispatchStage {
     /** v2.0.0: bringing unsold cargo back to the player. Loaded saves send it to storage instead. */
     RETURNING,
 
-    /** The courier leaves; it despawns once out of the player's sight. */
+    /** v2.0.0: the courier had delivered and was leaving. */
     STANDING_DOWN,
 
     /** The carrier flies to the beacon that holds the manifest. */
@@ -49,6 +49,9 @@ enum class DispatchStage {
 
     /** The beacon holds the manifest and no carrier is coming; the player takes it back or calls another. */
     ORPHANED,
+
+    /** Cancelled while the carrier was in hyperspace: it leaves the manifest in a beacon once it is in a star system. */
+    DROPPING,
 }
 
 /**

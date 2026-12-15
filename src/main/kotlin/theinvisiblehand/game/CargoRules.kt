@@ -96,6 +96,16 @@ object CargoRules {
         cargo.removeEmptyStacks()
     }
 
+    /** How much of each kind of goods [cargo] holds. */
+    fun quantities(cargo: CargoAPI): Map<CargoKey, Float> {
+        val out = LinkedHashMap<CargoKey, Float>()
+        for (stack in cargo.stacksCopy) {
+            val key = keyOf(stack) ?: continue
+            out.merge(key, stack.size) { a, b -> a + b }
+        }
+        return out
+    }
+
     /** The room [items] take up. */
     fun load(items: Map<CargoKey, Float>): CargoRoom {
         val cargo = Global.getFactory().createCargo(true)

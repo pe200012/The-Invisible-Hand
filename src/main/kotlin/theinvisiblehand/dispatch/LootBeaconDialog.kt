@@ -2,6 +2,7 @@ package theinvisiblehand.dispatch
 
 import com.fs.starfarer.api.PluginPick
 import com.fs.starfarer.api.campaign.BaseCampaignPlugin
+import com.fs.starfarer.api.campaign.CampaignFleetAPI
 import com.fs.starfarer.api.campaign.CampaignPlugin
 import com.fs.starfarer.api.campaign.InteractionDialogAPI
 import com.fs.starfarer.api.campaign.InteractionDialogPlugin
@@ -10,6 +11,7 @@ import com.fs.starfarer.api.campaign.rules.MemoryAPI
 import com.fs.starfarer.api.combat.EngagementResultAPI
 import com.fs.starfarer.api.impl.campaign.fleets.RouteLocationCalculator
 import org.lwjgl.input.Keyboard
+import theinvisiblehand.core.dispatch.CarrierKind
 import theinvisiblehand.core.dispatch.DispatchRecord
 import theinvisiblehand.core.dispatch.DispatchStage
 import theinvisiblehand.game.Fleets
@@ -68,9 +70,7 @@ class LootBeaconDialog : InteractionDialogPlugin {
     private fun describe(r: DispatchRecord) {
         val panel = dialog.textPanel
         panel.addPara(Text.get("dispatch.beacon.holds"))
-        for (line in r.manifest.sortedByDescending { it.quantity }) {
-            Text.para(panel, "dispatch.intel.cargoLine", DispatchPricing.displayName(line.key), Math.round(line.quantity))
-        }
+        DispatchText.manifest(panel, r.manifest)
         val carrier = Fleets.byId(r.fleetId)
         if (r.stage == DispatchStage.TO_BEACON && carrier != null) {
             Text.para(panel, "dispatch.beacon.carrierComing", carrier.name, Text.days(RouteLocationCalculator.getTravelDays(carrier, beacon)))
@@ -101,14 +101,21 @@ class LootBeaconDialog : InteractionDialogPlugin {
     override fun getMemoryMap(): MutableMap<String, MemoryAPI> = mutableMapOf()
 }
 
-/** Opens [LootBeaconDialog] for loot beacons. Transient: registered again on every game load. */
+/**
+ * Opens [LootBeaconDialog] for loot beacons and [DispatchOrdersDialog] for couriers. Task groups keep
+ * Nexerelin's dialog. Transient: registered again on every game load.
+ */
 class LootDispatchCampaignPlugin : BaseCampaignPlugin() {
     override fun getId(): String = "tih_loot_dispatch"
 
     override fun isTransient(): Boolean = true
 
     override fun pickInteractionDialogPlugin(interactionTarget: SectorEntityToken?): PluginPick<InteractionDialogPlugin>? {
-        if (!LootBeacons.isBeacon(interactionTarget)) return null
-        return PluginPick(LootBeaconDialog(), CampaignPlugin.PickPriority.MOD_SPECIFIC)
+        if (LootBeacons.isBeacon(interactionTarget)) return PluginPick(LootBeaconDialog(), CampaignPlugin.PickPriority.MOD_SPECIFIC)
+        val fleet = interactionTarget as? CampaignFleetAPI ?: return null
+        val recordId = fleet.memoryWithoutUpdate.getString(LootDispatchManager.MEM_DISPATCH_ID) ?: return null
+        val record = LootDispatchManager.get().record(recordId) ?: return null
+        if (record.carrier != CarrierKind.COURIER || record.fleetId != fleet.id) return null
+        return PluginPick(DispatchOrdersDialog(recordId), CampaignPlugin.PickPriority.MOD_SPECIFIC)
     }
 }

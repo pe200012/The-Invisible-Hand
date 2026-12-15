@@ -35,10 +35,11 @@ import theinvisiblehand.text.Text
 
 /**
  * Books a loot dispatch: choose a carrier, the cargo, and a market to sell at or a storage. Opened by the
- * ability, the cargo comes from the player's holds and goes into a beacon dropped on the spot. Opened at
- * a beacon nobody is coming for ([orphanId]), the cargo is the beacon's.
+ * ability, the cargo comes from the player's holds and goes into a beacon dropped on the spot. Opened for
+ * a beacon nobody is coming for ([orphanId]), at the beacon or from the intel entry, the cargo is the
+ * beacon's. [onLeave] runs once the dialog has closed.
  */
-class LootDispatchDialog(private val orphanId: String? = null) : InteractionDialogPlugin {
+class LootDispatchDialog(private val orphanId: String? = null, private val onLeave: (() -> Unit)? = null) : InteractionDialogPlugin {
 
     private enum class Option { CARRIER, CARGO, TARGET, BEST_ROUTE, STORAGE, DISPATCH, LEAVE, BACK }
 
@@ -64,7 +65,8 @@ class LootDispatchDialog(private val orphanId: String? = null) : InteractionDial
         }
         carriers = Carrier.available(pickup)
         carrier = carriers.firstOrNull()
-        dialog.textPanel.addPara(Text.get(if (record != null) "dispatch.dialog.greetingBeacon" else "dispatch.dialog.greeting"))
+        val beacon = record?.let { LootBeacons.byId(it.beaconId) }
+        dialog.textPanel.addPara(beacon?.let { Text.format("dispatch.dialog.greetingBeacon", LootBeacons.placeName(it)) } ?: Text.get("dispatch.dialog.greeting"))
         if (carrier == null) warn("dispatch.dialog.noCarrier", refresh = false) else describeCarrier()
         showOptions()
     }
@@ -83,7 +85,7 @@ class LootDispatchDialog(private val orphanId: String? = null) : InteractionDial
             Option.BEST_ROUTE -> chooseBestRoute()
             Option.STORAGE -> pickMarket(DispatchMode.STORE)
             Option.DISPATCH -> dispatch()
-            Option.LEAVE -> dialog.dismiss()
+            Option.LEAVE -> leave()
         }
     }
 
@@ -127,7 +129,7 @@ class LootDispatchDialog(private val orphanId: String? = null) : InteractionDial
     }
 
     private fun carrierTerms(c: Carrier): String {
-        val room = Text.format("dispatch.carrier.room", roomText(c.room()))
+        val room = Text.format("dispatch.carrier.room", DispatchText.room(c.room()))
         val terms = when (c) {
             is Carrier.Courier -> Text.format("dispatch.carrier.courierTerms", percent(c.feeRate))
             is Carrier.TaskGroup -> Text.get(if (c.trading) "dispatch.carrier.tradingGroupTerms" else "dispatch.carrier.groupTerms")
@@ -139,7 +141,7 @@ class LootDispatchDialog(private val orphanId: String? = null) : InteractionDial
         val c = carrier ?: return
         val panel = dialog.textPanel
         Text.para(panel, "dispatch.dialog.carrier", c.name, Text.days(c.daysTo(pickup)))
-        Text.para(panel, "dispatch.carrier.room", roomText(c.room()))
+        Text.para(panel, "dispatch.carrier.room", DispatchText.room(c.room()))
         when (c) {
             is Carrier.Courier -> Text.para(panel, "dispatch.carrier.courierTerms", percent(c.feeRate))
             is Carrier.TaskGroup -> panel.addPara(Text.get(if (c.trading) "dispatch.carrier.tradingGroupTerms" else "dispatch.carrier.groupTerms"))
@@ -176,12 +178,7 @@ class LootDispatchDialog(private val orphanId: String? = null) : InteractionDial
             offer,
             object : CargoPickerListener {
                 override fun pickedCargo(cargo: CargoAPI) {
-                    val picked = LinkedHashMap<CargoKey, Float>()
-                    for (stack in cargo.stacksCopy) {
-                        val key = CargoRules.keyOf(stack) ?: continue
-                        picked.merge(key, stack.size) { a, b -> a + b }
-                    }
-                    val selection = CargoSelection(picked)
+                    val selection = CargoSelection(CargoRules.quantities(cargo))
                     state.selectCargo(selection)
                     if (selection.isEmpty()) {
                         warn("dispatch.dialog.noCargoSelected")
@@ -210,7 +207,7 @@ class LootDispatchDialog(private val orphanId: String? = null) : InteractionDial
                     if (room != null) {
                         val load = CargoRoom(combined.spaceUsed, combined.fuel, combined.totalPersonnel.toFloat())
                         Text.para(
-                            panel, 10f, "dispatch.picker.room", roomText(room),
+                            panel, 10f, "dispatch.picker.room", DispatchText.room(room),
                             highlight = if (room.holds(load)) Misc.getHighlightColor() else Misc.getNegativeHighlightColor(),
                         )
                     }
@@ -245,7 +242,7 @@ class LootDispatchDialog(private val orphanId: String? = null) : InteractionDial
         val c = carrier ?: return
         val load = CargoRules.load(items(selection, state.mode))
         dialog.textPanel.addPara(
-            Text.format("dispatch.dialog.doesNotFit", roomText(load), c.name, roomText(c.room())),
+            Text.format("dispatch.dialog.doesNotFit", DispatchText.room(load), c.name, DispatchText.room(c.room())),
             Misc.getNegativeHighlightColor(),
         )
     }
@@ -394,10 +391,15 @@ class LootDispatchDialog(private val orphanId: String? = null) : InteractionDial
         if (packing > 0f) player.cargo.removeSupplies(packing)
         val launched = if (check.mode == DispatchMode.STORE) "dispatch.dialog.launchedStore" else "dispatch.dialog.launched"
         Text.para(dialog.textPanel, launched, c.name, market.name)
-        dialog.dismiss()
+        leave()
     }
 
     // --- helpers -------------------------------------------------------------------------------
+
+    private fun leave() {
+        dialog.dismiss()
+        onLeave?.invoke()
+    }
 
     private fun warn(key: String, refresh: Boolean = true) {
         dialog.textPanel.addPara(Text.get(key), Misc.getNegativeHighlightColor())
@@ -405,11 +407,6 @@ class LootDispatchDialog(private val orphanId: String? = null) : InteractionDial
     }
 
     private fun units(selection: CargoSelection): Int = selection.quantities.values.sum().toInt()
-
-    private fun roomText(room: CargoRoom): String = Text.format(
-        "dispatch.room",
-        Misc.getWithDGS(room.cargo), Misc.getWithDGS(room.fuel), Misc.getWithDGS(room.personnel),
-    )
 
     private fun percent(rate: Float): String = "${Math.round(rate * 100f)}%"
 

@@ -6,6 +6,7 @@ import com.fs.starfarer.api.campaign.CampaignEventListener.FleetDespawnReason
 import com.fs.starfarer.api.campaign.CampaignFleetAPI
 import com.fs.starfarer.api.campaign.FleetAssignment
 import com.fs.starfarer.api.campaign.SectorEntityToken
+import com.fs.starfarer.api.campaign.econ.MarketAPI
 import com.fs.starfarer.api.impl.campaign.intel.MessageIntel
 import com.fs.starfarer.api.util.IntervalUtil
 import com.fs.starfarer.api.util.Misc
@@ -13,6 +14,7 @@ import theinvisiblehand.autotrade.AutoTradeManager
 import theinvisiblehand.config.ModSettings
 import theinvisiblehand.core.dispatch.CargoKey
 import theinvisiblehand.core.dispatch.CarrierKind
+import theinvisiblehand.core.dispatch.DispatchEstimates
 import theinvisiblehand.core.dispatch.DispatchMode
 import theinvisiblehand.core.dispatch.DispatchRecord
 import theinvisiblehand.core.dispatch.DispatchStage
@@ -25,6 +27,7 @@ import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.Fleets
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.NexBridge
+import theinvisiblehand.game.PlayerTreasury
 import theinvisiblehand.text.Text
 import java.io.Serializable
 
@@ -49,11 +52,19 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
 
     fun daysSinceLastBooking(): Float = CampaignClock.daysSinceOrInfinity(lastBookedAt)
 
-    /** True while [fleetId] is a task group on its way to a beacon or delivering its cargo. */
+    /** True while [fleetId] is a task group on its way to a beacon or with cargo aboard. */
     fun isCarrying(fleetId: String): Boolean = records.values.any {
         it.carrier == CarrierKind.TASK_GROUP && it.fleetId == fleetId &&
-            (it.stage == DispatchStage.TO_BEACON || it.stage == DispatchStage.TRAVELING)
+            (it.stage == DispatchStage.TO_BEACON || it.stage == DispatchStage.TRAVELING || it.stage == DispatchStage.DROPPING)
     }
+
+    /** The player can still change where the cargo goes, or call the carrier off. */
+    fun hasOrders(record: DispatchRecord) = record.stage == DispatchStage.TO_BEACON || record.stage == DispatchStage.TRAVELING
+
+    fun hasCargoAboard(record: DispatchRecord) = record.stage == DispatchStage.TRAVELING || record.stage == DispatchStage.DROPPING
+
+    /** Where the cargo of [record] is now: its beacon, or the carrier that has it aboard. */
+    fun cargoLocation(record: DispatchRecord): SectorEntityToken? = LootBeacons.byId(record.beaconId) ?: Fleets.byId(record.fleetId)
 
     /**
      * Moves [items] out of the player's cargo into a beacon dropped where the player is, and sends
@@ -95,6 +106,72 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         Fleets.byId(record.fleetId)?.let { release(record, it) }
         end(record, "dispatch.intel.end.retrieved")
         return units
+    }
+
+    /** A sale whose carrier is on its way or has the cargo aboard could go to [StorageOffer.market] instead. */
+    fun storageOffer(recordId: String): StorageOffer? {
+        val record = records[recordId]?.takeIf { it.mode == DispatchMode.SELL && hasOrders(it) } ?: return null
+        if (record.carrier == CarrierKind.TASK_GROUP && carrier(record) == null) return null
+        val from = cargoLocation(record) ?: return null
+        val market = DispatchPricing.nearestStorage(from) ?: return null
+        val freight = if (record.carrier == CarrierKind.COURIER) {
+            val ly = Misc.getDistanceLY(from, market.primaryEntity)
+            DispatchEstimates.storeFee(record.manifestUnits().toFloat(), ly, ModSettings.current.dispatch.courierStoreFeePerUnitLy)
+        } else {
+            0f
+        }
+        return StorageOffer(market, freight)
+    }
+
+    /** Sends the cargo to the storage of [storageOffer] instead of selling it, and charges its freight. */
+    fun storeInstead(recordId: String): StorageOffer? {
+        val record = records[recordId] ?: return null
+        val offer = storageOffer(recordId) ?: return null
+        if (!PlayerTreasury.withdraw(offer.freight)) return null
+        record.mode = DispatchMode.STORE
+        record.targetMarketId = offer.market.id
+        return offer
+    }
+
+    /**
+     * Calls the carrier off. On its way to the beacon, it turns back and the cargo stays in the beacon.
+     * With the cargo aboard, it leaves the cargo in a beacon where it is, or, in hyperspace, once it is
+     * in a star system. Either way the dispatch then waits for the player like an orphaned one.
+     */
+    fun cancel(recordId: String): Boolean {
+        val record = records[recordId]?.takeIf { hasOrders(it) } ?: return false
+        if (record.stage == DispatchStage.TO_BEACON) {
+            val beacon = LootBeacons.byId(record.beaconId) ?: return false
+            orphan(record, beacon, announce = false)
+            return true
+        }
+        val fleet = Fleets.byId(record.fleetId) ?: return false
+        dropOrDefer(record, fleet, announce = false)
+        return true
+    }
+
+    /**
+     * Moves up to the given quantities of the manifest from the carrier into the player's cargo. Once
+     * nothing is left aboard, the dispatch ends and the carrier leaves. Returns the units moved.
+     */
+    fun takeBack(recordId: String, items: Map<CargoKey, Float>): Int {
+        val record = records[recordId]?.takeIf { hasCargoAboard(it) } ?: return 0
+        val fleet = Fleets.byId(record.fleetId) ?: return 0
+        val cargo = Global.getSector().playerFleet.cargo
+        var moved = 0f
+        for (line in record.manifest) {
+            val wanted = items[line.key] ?: continue
+            val amount = CargoRules.move(fleet.cargo, cargo, line.key, minOf(wanted, line.quantity))
+            line.quantity -= amount
+            moved += amount
+        }
+        record.manifest.removeAll { it.quantity <= 0f }
+        fleet.cargo.removeEmptyStacks()
+        if (record.manifest.isEmpty()) {
+            release(record, fleet)
+            end(record, "dispatch.intel.end.retrieved")
+        }
+        return moved.toInt()
     }
 
     private fun send(record: DispatchRecord, carrier: Carrier, targetMarketId: String, mode: DispatchMode, tripCost: Float) {
@@ -153,6 +230,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
             DispatchStage.TO_BEACON -> toBeacon(record)
             DispatchStage.TRAVELING -> travel(record)
             DispatchStage.ORPHANED -> if (LootBeacons.byId(record.beaconId) == null) lose(record)
+            DispatchStage.DROPPING -> dropping(record)
         }
     }
 
@@ -174,11 +252,28 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         val fleet = carrier(record)
         if (fleet == null) {
             // A task group the player gave other orders still has the cargo aboard.
-            Fleets.byId(record.fleetId)?.let { dropFrom(record, it) } ?: lose(record)
+            Fleets.byId(record.fleetId)?.let { dropOrDefer(record, it) } ?: lose(record)
             return
         }
         Fleets.applySafetyFlags(fleet)
         if (record.mode == DispatchMode.STORE) store(record, fleet) else sell(record, fleet)
+    }
+
+    /**
+     * The carrier is to leave the cargo in a beacon but is in hyperspace: it keeps heading for the star system
+     * it was flying to, or the nearest market's when that target is gone, and drops the cargo there.
+     */
+    private fun dropping(record: DispatchRecord) {
+        val fleet = Fleets.byId(record.fleetId) ?: return lose(record)
+        if (!fleet.isInHyperspace) return dropFrom(record, fleet)
+        // A task group the player gave other orders follows those, able to fight again; it drops the cargo when
+        // they lead out of hyperspace.
+        if (carrier(record) == null) return Fleets.clearSafetyFlags(fleet)
+        Fleets.applySafetyFlags(fleet)
+        val target = fleet.currentAssignment?.target?.takeIf { !it.isExpired && it.containingLocation?.isHyperspace == false }
+            ?: Markets.nearest(fleet)?.primaryEntity
+            ?: return
+        go(record, fleet, target, Text.get("dispatch.activity.dropping"))
     }
 
     private fun sell(record: DispatchRecord, fleet: CampaignFleetAPI) {
@@ -245,7 +340,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
                     Text.line(this, "dispatch.notify.reroutedStore", listOf(nameOf(next.marketId) to hl()))
                 }
             }
-            Reroute.Drop -> dropFrom(record, fleet)
+            Reroute.Drop -> dropOrDefer(record, fleet)
         }
     }
 
@@ -256,29 +351,37 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         end(record, "dispatch.intel.end.delivered")
     }
 
-    /** No carrier is coming any more; the cargo waits in [beacon] for the player. */
-    private fun orphan(record: DispatchRecord, beacon: SectorEntityToken) {
+    /** No carrier is coming any more; the cargo waits in [beacon] for the player. [announce]: tell the player where. */
+    private fun orphan(record: DispatchRecord, beacon: SectorEntityToken, announce: Boolean = true) {
         Fleets.byId(record.fleetId)?.let { abandon(record, it) }
         record.fleetId = null
         record.stage = DispatchStage.ORPHANED
+        if (!announce) return
         notify("dispatch.notify.orphanedTitle") {
             Text.line(this, "dispatch.notify.orphaned", listOf(placeName(beacon) to hl()))
         }
     }
 
+    /** Leaves the cargo in a beacon where [fleet] is or, in hyperspace, once the fleet is in a star system. */
+    private fun dropOrDefer(record: DispatchRecord, fleet: CampaignFleetAPI, announce: Boolean = true) {
+        if (!fleet.isInHyperspace) return dropFrom(record, fleet, announce)
+        record.stage = DispatchStage.DROPPING
+        dropping(record)
+    }
+
     /** Takes the cargo off [fleet] and leaves it in a beacon where the fleet is. */
-    private fun dropFrom(record: DispatchRecord, fleet: CampaignFleetAPI) {
+    private fun dropFrom(record: DispatchRecord, fleet: CampaignFleetAPI, announce: Boolean = true) {
         CargoRules.takeManifest(record.manifest, fleet.cargo)
         if (record.manifest.isEmpty()) return lose(record)
         val beacon = LootBeacons.drop(fleet.containingLocation, fleet.location.x, fleet.location.y, record.id)
         record.beaconId = beacon.id
-        orphan(record, beacon)
+        orphan(record, beacon, announce)
     }
 
     private fun lose(record: DispatchRecord) {
         Fleets.byId(record.fleetId)?.let { abandon(record, it) }
         // Nexerelin hands a disbanded group's cargo to the player, so the loot may not be lost at all.
-        val groupGone = record.carrier == CarrierKind.TASK_GROUP && record.stage == DispatchStage.TRAVELING
+        val groupGone = record.carrier == CarrierKind.TASK_GROUP && hasCargoAboard(record)
         if (record.manifestUnits() > 0) notify(if (groupGone) "dispatch.notify.groupGone" else "dispatch.notify.lost") {}
         end(record, if (groupGone) "dispatch.intel.end.groupGone" else "dispatch.intel.end.lost")
     }
@@ -290,7 +393,8 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
             val fleet = Fleets.byId(record.fleetId)
             when {
                 beacon != null -> orphan(record, beacon)
-                fleet != null && record.stage == DispatchStage.TRAVELING -> dropFrom(record, fleet)
+                // Even in hyperspace: the stage that failed may be the one waiting to leave it.
+                fleet != null && hasCargoAboard(record) -> dropFrom(record, fleet)
                 else -> lose(record)
             }
         } catch (e: RuntimeException) {
@@ -391,6 +495,9 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         if (lastBookedAt == 0L) lastBookedAt = NEVER // absent from saves made before the field existed
         return this
     }
+
+    /** A storage the cargo can go to instead of a sale, and the freight a courier charges for it. */
+    class StorageOffer(val market: MarketAPI, val freight: Float)
 
     companion object {
         private const val serialVersionUID = 1L

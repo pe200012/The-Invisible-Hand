@@ -7,7 +7,7 @@ theinvisiblehand.core.autotrade.PlannedLeg: sourceId destId commodityId quantity
 theinvisiblehand.core.autotrade.IdleReason = NO_ROUTE CLAIMED_BY_OTHERS NO_MARKETS
 theinvisiblehand.core.autotrade.RecentTrade: marketId commodityId quantity sale timestamp
 theinvisiblehand.core.autotrade.TradeHistoryEntry: timestamp commodityId sourceName destName quantity revenue profit
-theinvisiblehand.core.dispatch.DispatchStage = PENDING_SPAWN INTERCEPTING AWAITING_ORDERS TRAVELING RETURNING STANDING_DOWN TO_BEACON ORPHANED
+theinvisiblehand.core.dispatch.DispatchStage = PENDING_SPAWN INTERCEPTING AWAITING_ORDERS TRAVELING RETURNING STANDING_DOWN TO_BEACON ORPHANED DROPPING
 theinvisiblehand.core.dispatch.DispatchMode = SELL STORE
 theinvisiblehand.core.dispatch.CarrierKind = COURIER TASK_GROUP
 theinvisiblehand.core.dispatch.ManifestLine: kind id data quantity
