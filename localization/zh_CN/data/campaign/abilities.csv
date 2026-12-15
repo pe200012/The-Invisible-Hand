@@ -1,2 +1,2 @@
 name,id,type,tags,activationDays,activationCooldown,durationDays,deactivationDays,deactivationCooldown,unlockedAtStart,defaultForAIFleet,musicSuppression,uiOn,uiOff,uiLoop,worldOn,worldOff,worldLoop,icon,plugin,ai,desc,sortOrder
-战利品派遣,tih_loot_dispatch,DURATION,,0.1,0,0,0,0,TRUE,FALSE,,ui_remote_survey_on,,,,,,graphics/icons/loot-dispatch.png,theinvisiblehand.abilities.LootDispatchAbilityPlugin,,把你挑选的货物就地封进信标，由雇来的货运队或你的特遣舰队来取，运到市场出售或送进你的仓库。,920
+战利品派遣,tih_loot_dispatch,DURATION,,0.1,0,0,0,0,TRUE,FALSE,,ui_remote_survey_on,,,,,,graphics/icons/loot-dispatch.png,theinvisiblehand.abilities.LootDispatchAbilityPlugin,,将所选货物封入信标货舱，交由雇佣货运队或特遣舰队前来回收。,920

@@ -50,28 +50,28 @@ idle.noticeCooldownDays  (default: 5)
   Idle Notification Interval (days): Minimum days between two idle messages for the same fleet.
 
 dispatch.maxActive  (default: 2)
-  Maximum Active Dispatches: How many loot dispatches can be underway at once, including beacons waiting for a carrier.
+  Maximum Active Dispatches: Maximum number of active loot dispatches at once, including beacons awaiting pickup.
 
 dispatch.protectedCommodities  (default: ["alpha_core", "beta_core", "gamma_core"])
-  Protected Commodities: Comma-separated commodity IDs that are never sold. They, and special items, can still be sent to storage.
+  Protected Commodities: Comma-separated commodity IDs excluded from market sales. Protected items and special cargo can still be delivered to storage.
 
 dispatch.cooldownDays  (default: 7)
-  Cooldown (days): Days after you book a dispatch before Loot Dispatch can be used again. 0 turns the cooldown off.
+  Cooldown (days): Days after confirming a dispatch before Loot Dispatch can be used again. Set to 0 to disable.
 
 dispatch.packingSupplies  (default: 5)
-  Supplies to Pack a Beacon: Supplies used up each time you pack cargo into a beacon.
+  Beacon Deployment Supplies: Supplies consumed each time a cargo beacon is deployed.
 
 dispatch.courierFeePercent  (default: 15)
-  Courier's Cut (percent): Share of the sale proceeds a hired courier keeps. Your own task groups keep nothing.
+  Courier Commission (percent): Share of sale proceeds charged by a chartered courier. Your own task groups charge no commission.
 
 dispatch.courierStoreFeePerUnitLy  (default: 0.25)
-  Courier Freight Rate: Credits a hired courier charges per unit of cargo and light-year when taking it to storage.
+  Courier Freight Rate: Credits charged by a chartered courier per unit of cargo per light-year for storage deliveries.
 
 dispatch.courierFreighterPoints  (default: 40)
-  Courier Size: Freighter fleet points of a hired courier. A bigger courier carries more and burns more fuel and supplies, which you pay for.
+  Courier Fleet Size: Freighter fleet points of a chartered courier. Larger couriers carry more cargo but require more fuel and supplies, which you pay for up front.
 
 dispatch.useTradingTaskGroups  (default: true)
-  Use Auto-Trading Task Groups: Task groups that are auto-trading can carry dispatches. They stop trading for the trip and resume afterwards.
+  Allow Auto-Trading Task Groups: Allow auto-trading task groups to accept dispatch runs. They suspend trading for the run and resume upon completion.
 
 cacheRefreshDays  (default: 1)
   Market Data Refresh (days): How often market prices and supply are re-read for route planning. Lower values are more accurate and use more CPU.
