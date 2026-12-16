@@ -27,7 +27,6 @@ object SettingDefs {
     val NOTIFY_DISPATCH = BooleanSetting("notifications.dispatch", true, NOTIFICATIONS, "tih_notifyDispatch")
     val NOTIFY_FIRST_PURCHASE = BooleanSetting("notifications.firstPurchase", true, NOTIFICATIONS, "tih_notifyFirstPurchase")
     val SUMMARY_DAYS = DoubleSetting("notifications.summaryDays", 7.0, 0.0, 90.0, NOTIFICATIONS, "tih_notifySummaryDays")
-    val IDLE_NOTICE_COOLDOWN_DAYS = DoubleSetting("idle.noticeCooldownDays", 5.0, 0.0, 365.0, NOTIFICATIONS)
 
     // --- Loot dispatch -------------------------------------------------------------------------
     val DISPATCH_MAX_ACTIVE = IntSetting("dispatch.maxActive", 2, 1, 10, DISPATCH, "tih_dispatchMaxActive")
@@ -91,7 +90,7 @@ object SettingDefs {
         MIN_PROFIT_PER_DAY, MAX_CREDITS_USAGE_PERCENT, COORDINATION_ENABLED, PAY_TARIFFS, RELOCATION_ENABLED,
         RELOCATE_AFTER_DAYS,
         NOTIFY_BUY, NOTIFY_SELL, NOTIFY_OFFLOAD, NOTIFY_IDLE, NOTIFY_RELOCATION, NOTIFY_DISPATCH,
-        NOTIFY_FIRST_PURCHASE, SUMMARY_DAYS, IDLE_NOTICE_COOLDOWN_DAYS,
+        NOTIFY_FIRST_PURCHASE, SUMMARY_DAYS,
         DISPATCH_MAX_ACTIVE, DISPATCH_PROTECTED_COMMODITIES, DISPATCH_COOLDOWN_DAYS,
         DISPATCH_REQUIRE_CACHE_SITE, DISPATCH_REQUIRE_UNSEEN, DISPATCH_CACHE_MACHINERY, DISPATCH_CACHE_SUPPLIES,
         DISPATCH_CACHE_MACHINERY_PER_100, DISPATCH_CACHE_METALS_PER_100, DISPATCH_CACHE_LIFETIME_DAYS,

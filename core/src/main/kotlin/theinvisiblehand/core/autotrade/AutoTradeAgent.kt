@@ -92,6 +92,7 @@ class AutoTradeAgent(
 
     /** When the fleet set off on [leg]; NEVER when unknown, e.g. for a leg carried over from v1. */
     private var legStartedAt: Long = NEVER
+    /** When the fleet announced its idle spell; NEVER once it has bought something since. */
     private var lastIdleNotice: Long = NEVER
     private var recentRelocations: MutableList<String> = ArrayList()
 
@@ -209,7 +210,7 @@ class AutoTradeAgent(
 
         val markets = ctx.markets.snapshot()
         if (markets.size < 2) {
-            becomeIdle(fleet, ctx, IdleReason.NO_MARKETS, budget = 0f)
+            becomeIdle(fleet, ctx, IdleReason.NO_MARKETS)
             return
         }
         val search = newSearch(fleet, ctx)
@@ -226,7 +227,7 @@ class AutoTradeAgent(
         // A plan exists exactly when a first leg exists, so one search answers "would it work without the others?".
         val budgetLimited = budget < unconstrained &&
             search.candidates(SearchOrigin.Fleet, unconstrained, FlowUsage(), limit = 1).isNotEmpty()
-        becomeIdle(fleet, ctx, if (budgetLimited) IdleReason.CLAIMED_BY_OTHERS else IdleReason.NO_ROUTE, budget)
+        becomeIdle(fleet, ctx, if (budgetLimited) IdleReason.CLAIMED_BY_OTHERS else IdleReason.NO_ROUTE)
     }
 
     private fun relocate(fleet: TradeFleet, ctx: AgentContext) {
@@ -259,6 +260,7 @@ class AutoTradeAgent(
         ctx.markets.applyBuyImpact(l.sourceId, l.commodityId, l.quantity.toFloat())
         cargoCost = price
         costOnAccount = true
+        lastIdleNotice = NEVER
         remember(ctx, RecentTrade(l.sourceId, l.commodityId, l.quantity, sale = false, timestamp = ctx.clock.now()))
         ctx.events.emit(fleet, AgentEvent.Bought(l.sourceId, l.commodityId, l.quantity, price, firstOfRun = !madeFirstPurchase))
         madeFirstPurchase = true
@@ -353,7 +355,7 @@ class AutoTradeAgent(
         toSource(fleet, ctx)
     }
 
-    private fun becomeIdle(fleet: TradeFleet, ctx: AgentContext, reason: IdleReason, budget: Float) {
+    private fun becomeIdle(fleet: TradeFleet, ctx: AgentContext, reason: IdleReason) {
         val now = ctx.clock.now()
         if (phase != AgentPhase.IDLE) idleSince = now
         phase = AgentPhase.IDLE
@@ -364,12 +366,9 @@ class AutoTradeAgent(
         } else {
             fleet.hold(home ?: ctx.markets.nearestAccessible(fleet), Activity.Idle(reason))
         }
-        if (ctx.clock.daysSinceOrInfinity(lastIdleNotice) >= ctx.settings.idle.noticeCooldownDays) {
+        if (lastIdleNotice == NEVER) {
             lastIdleNotice = now
-            ctx.events.emit(
-                fleet,
-                AgentEvent.Idle(reason, ctx.settings.search.minProfitPerDay, ctx.coordinator.credits(), budget),
-            )
+            ctx.events.emit(fleet, AgentEvent.Idle(reason))
         }
     }
 

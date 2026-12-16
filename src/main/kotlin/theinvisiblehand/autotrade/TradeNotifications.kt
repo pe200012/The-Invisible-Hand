@@ -54,15 +54,6 @@ class TradeNotifications(private val intelFor: (String) -> AutoTradeIntel?) : Ag
 
     private fun idle(fleet: TradeFleet, e: AgentEvent.Idle) = titled(fleet).apply {
         Text.line(this, "notify.idle.${e.reason.name}", emptyList())
-        Text.line(
-            this,
-            "notify.idleDetails",
-            listOf(
-                Text.credits(e.minProfitPerDay) to hl(),
-                Text.credits(e.credits) to hl(),
-                Text.credits(e.budget) to hl(),
-            ),
-        )
     }
 
     private fun relocating(fleet: TradeFleet, e: AgentEvent.Relocating) = titled(fleet).apply {

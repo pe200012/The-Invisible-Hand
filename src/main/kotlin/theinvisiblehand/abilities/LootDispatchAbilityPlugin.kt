@@ -34,10 +34,28 @@ class LootDispatchAbilityPlugin : BaseDurationAbility() {
     @Transient
     private var chargeRings: EveryFrameScript? = null
 
+    /** Whether [CacheRules.problems] found nothing at [checkedAt], in real milliseconds. */
+    @Transient
+    private var siteOk = false
+
+    @Transient
+    private var checkedAt = 0L
+
+    /** Greyed out, like any other ability, wherever no cache can be built; the tooltip says why. */
     override fun isUsable(): Boolean {
         val fleet = entity as? CampaignFleetAPI ?: return false
         if (!fleet.isPlayerFleet) return false
-        return super.isUsable() && LootDispatchManager.get().activeCount() < ModSettings.current.dispatch.maxActive
+        return super.isUsable() && LootDispatchManager.get().activeCount() < ModSettings.current.dispatch.maxActive && siteOk(fleet)
+    }
+
+    /** The ability bar asks every frame; the checks scan the system's planets, asteroids and fleets. */
+    private fun siteOk(fleet: CampaignFleetAPI): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - checkedAt >= RECHECK_MILLIS) {
+            siteOk = CacheRules.problems(fleet).isEmpty()
+            checkedAt = now
+        }
+        return siteOk
     }
 
     /** The cooldown runs from the last booked dispatch, not from opening the dialog. */
@@ -45,19 +63,6 @@ class LootDispatchAbilityPlugin : BaseDurationAbility() {
         val days = ModSettings.current.dispatch.cooldownDays
         if (days <= 0f) return 1f
         return (LootDispatchManager.get().daysSinceLastBooking() / days).coerceIn(0f, 1f)
-    }
-
-    /** Where no cache can be built, the button says why instead of charging. */
-    override fun activate() {
-        val fleet = entity as? CampaignFleetAPI
-        if (fleet != null && !turnedOn && isUsable()) {
-            val problems = CacheRules.problems(fleet)
-            if (problems.isNotEmpty()) {
-                Global.getSector().campaignUI.showMessageDialog(problems.joinToString("\n\n"))
-                return
-            }
-        }
-        super.activate()
     }
 
     override fun activateImpl() {
@@ -90,7 +95,7 @@ class LootDispatchAbilityPlugin : BaseDurationAbility() {
         val fleet = entity as? CampaignFleetAPI ?: return
         // The fleet may have jumped while charging.
         if (fleet.isInHyperspace || fleet.isInHyperspaceTransition) {
-            Global.getSector().campaignUI.showMessageDialog(Text.get("dispatch.ability.hyperspace"))
+            fleet.addFloatingText(Text.get("dispatch.ability.hyperspace"), Misc.getNegativeHighlightColor(), 1f)
             return
         }
         Global.getSector().addTransientScript(OpenDialog(LootDispatchDialog(), fleet))
@@ -167,6 +172,8 @@ class LootDispatchAbilityPlugin : BaseDurationAbility() {
 
     companion object {
         const val ABILITY_ID = "tih_loot_dispatch"
+
+        private const val RECHECK_MILLIS = 250L
 
         private const val PULSE_SOUND = "ui_channel_comm_secure"
 

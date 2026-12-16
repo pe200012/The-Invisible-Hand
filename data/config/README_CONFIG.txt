@@ -46,9 +46,6 @@ notifications.firstPurchase  (default: true)
 notifications.summaryDays  (default: 7)
   Report Interval (days): Every this many days, show one report on all trade fleets: trades, profit, best fleet and idle fleets. 0 turns reports off.
 
-idle.noticeCooldownDays  (default: 5)
-  Idle Notification Interval (days): Minimum days between two idle messages for the same fleet.
-
 dispatch.maxActive  (default: 2)
   Maximum Active Dispatches: Maximum number of active loot dispatches at once, including cargo awaiting pickup.
 

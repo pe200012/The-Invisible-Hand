@@ -40,7 +40,6 @@ data class IdleSettings(
     val relocationEnabled: Boolean,
     val relocateAfterDays: Float,
     val relocationRadiusLy: Float,
-    val noticeCooldownDays: Float,
 )
 
 data class NotificationSettings(
@@ -143,7 +142,6 @@ data class TIHSettings(
                     relocationEnabled = s[D.RELOCATION_ENABLED],
                     relocateAfterDays = s[D.RELOCATE_AFTER_DAYS].toFloat(),
                     relocationRadiusLy = s[D.RELOCATION_RADIUS_LY].toFloat(),
-                    noticeCooldownDays = s[D.IDLE_NOTICE_COOLDOWN_DAYS].toFloat(),
                 ),
                 notifications = NotificationSettings(
                     buy = s[D.NOTIFY_BUY],

@@ -317,7 +317,7 @@ class AutoTradeAgentTest {
 
         assertEquals(AgentPhase.IDLE, agent.phase)
         assertEquals(IdleReason.NO_ROUTE, agent.idleReason)
-        assertEquals(5_000f, sim.eventsOf<AgentEvent.Idle>().single().minProfitPerDay)
+        assertEquals(AgentEvent.Idle(IdleReason.NO_ROUTE), sim.eventsOf<AgentEvent.Idle>().single())
     }
 
     @Test
@@ -361,17 +361,24 @@ class AutoTradeAgentTest {
     }
 
     @Test
-    fun `idle notices respect the cooldown`() {
+    fun `a fleet announces going idle once, and again only after it has traded`() {
         val world = FakeWorld().apply {
             market("a", x = 0f)
-            market("b", x = 1f)
+            market("b", x = 2f)
         }
         world.settings = TIHSettings.DEFAULTS.let { it.copy(idle = it.idle.copy(relocationEnabled = false)) }
         val sim = Simulation(world)
         sim.add(FakeFleet("f1", world, x = 0f))
 
-        sim.run(12) // six days; notices at most every five
+        sim.run(30)
+        assertEquals(1, sim.eventsOf<AgentEvent.Idle>().size)
 
+        foodRun(world)
+        sim.run(4)
+        world.markets.values.forEach { it.quotes.clear() }
+        sim.run(30)
+
+        assertEquals(1, sim.eventsOf<AgentEvent.Sold>().size)
         assertEquals(2, sim.eventsOf<AgentEvent.Idle>().size)
     }
 

@@ -12,8 +12,7 @@
   "idle": {
     "relocationEnabled": true,
     "relocateAfterDays": 10,
-    "relocationRadiusLy": 10,
-    "noticeCooldownDays": 5
+    "relocationRadiusLy": 10
   },
 
   # --- Notifications ---

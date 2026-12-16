@@ -134,7 +134,8 @@ sealed interface AgentEvent {
         val booked: Boolean,
     ) : AgentEvent
     data class Offloaded(val marketId: String, val revenue: Float) : AgentEvent
-    data class Idle(val reason: IdleReason, val minProfitPerDay: Float, val credits: Float, val budget: Float) : AgentEvent
+    /** The fleet found no trade; sent once per idle spell, see [AutoTradeAgent]. */
+    data class Idle(val reason: IdleReason) : AgentEvent
     data class Relocating(val marketId: String) : AgentEvent
     data class Rerouted(val commodityId: String, val fromMarketId: String, val toMarketId: String, val reason: String) : AgentEvent
     data class Replanned(val reason: String) : AgentEvent
