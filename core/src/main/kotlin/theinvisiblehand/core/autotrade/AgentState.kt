@@ -21,7 +21,7 @@ enum class AgentPhase {
     /** Moving to a busier region after idling too long. */
     RELOCATING,
 
-    /** Travelling to buy [AutoTradeAgent.leg]. */
+    /** Travelling to buy the lots of [AutoTradeAgent.leg]. */
     TO_SOURCE,
 
     /** Carrying the cargo of [AutoTradeAgent.leg] to its destination. */
@@ -31,28 +31,66 @@ enum class AgentPhase {
 /** Why planning failed. [CLAIMED_BY_OTHERS]: a route exists, but other fleets hold the budget or market flow it needs. */
 enum class IdleReason { NO_ROUTE, CLAIMED_BY_OTHERS, NO_MARKETS }
 
+/** One commodity of a leg. [buyCost] is the expected price until the purchase, and the price paid after it. */
+class PlannedLot(
+    val commodityId: String,
+    val quantity: Int,
+    val buyCost: Float,
+) : Serializable {
+    override fun toString(): String = "$commodityId x$quantity"
+
+    companion object {
+        private const val serialVersionUID = 1L
+    }
+}
+
 class PlannedLeg(
     val sourceId: String,
     val destId: String,
-    val commodityId: String,
-    val quantity: Int,
-    val expectedBuyCost: Float,
+    lots: List<PlannedLot>,
     val expectedRevenue: Float,
     val expectedNetProfit: Float,
     val estimatedDays: Float,
 ) : Serializable {
 
-    fun withDestination(destId: String, expectedRevenue: Float, expectedNetProfit: Float, estimatedDays: Float) =
-        PlannedLeg(sourceId, destId, commodityId, quantity, expectedBuyCost, expectedRevenue, expectedNetProfit, estimatedDays)
+    /** No commodity has two lots. */
+    var lots: List<PlannedLot> = ArrayList(lots)
+        private set
 
-    override fun toString(): String = "$commodityId x$quantity $sourceId->$destId"
+    // A leg saved before v2.1.0 carried one commodity in these; readResolve turns them into a lot.
+    private var commodityId: String? = null
+    private var quantity: Int = 0
+    private var expectedBuyCost: Float = 0f
+
+    /** The sum of the lots' [PlannedLot.buyCost]. */
+    val buyCost: Float get() = lots.sumOf { it.buyCost.toDouble() }.toFloat()
+
+    /** Units of each commodity. */
+    fun goods(): Map<String, Int> = lots.associate { it.commodityId to it.quantity }
+
+    /** The commodities, the costliest lot first. */
+    fun commodities(): List<String> = lots.sortedByDescending { it.buyCost }.map { it.commodityId }
+
+    fun withDestination(destId: String, expectedRevenue: Float, expectedNetProfit: Float, estimatedDays: Float) =
+        PlannedLeg(sourceId, destId, lots, expectedRevenue, expectedNetProfit, estimatedDays)
+
+    fun withLots(lots: List<PlannedLot>) = PlannedLeg(sourceId, destId, lots, expectedRevenue, expectedNetProfit, estimatedDays)
+
+    override fun toString(): String = "${lots.joinToString(", ")} $sourceId->$destId"
+
+    /** Called by XStream after reading. */
+    @Suppress("SENSELESS_COMPARISON")
+    private fun readResolve(): Any {
+        if (lots == null) lots = arrayListOf(PlannedLot(commodityId ?: "", quantity, expectedBuyCost))
+        return this
+    }
 
     companion object {
         private const val serialVersionUID = 1L
 
         fun of(leg: TradeLeg) = PlannedLeg(
-            leg.sourceId, leg.destId, leg.commodityId, leg.quantity,
-            leg.buyCost, leg.sellRevenue, leg.netProfit, leg.days,
+            leg.sourceId, leg.destId, leg.lots.map { PlannedLot(it.commodityId, it.quantity, it.buyCost) },
+            leg.sellRevenue, leg.netProfit, leg.days,
         )
     }
 }

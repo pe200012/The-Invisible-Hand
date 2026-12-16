@@ -14,8 +14,9 @@ sealed interface Activity {
     data object WaitingToPlan : Activity
     data class Idle(val reason: IdleReason) : Activity
     data class Relocating(val marketId: String) : Activity
-    data class Buying(val commodityId: String, val sourceId: String) : Activity
-    data class Selling(val commodityId: String, val sourceId: String, val destId: String) : Activity
+    /** [commodityIds]: the costliest lot first. */
+    data class Buying(val commodityIds: List<String>, val sourceId: String) : Activity
+    data class Selling(val commodityIds: List<String>, val sourceId: String, val destId: String) : Activity
 }
 
 /** The fleet an agent drives. */
@@ -114,21 +115,26 @@ interface Ledger {
     fun deposit(amount: Float)
 }
 
+/** Units of one commodity bought or sold. */
+data class Goods(val commodityId: String, val quantity: Int)
+
 /** Things worth telling the player or writing to the log. */
 sealed interface AgentEvent {
-    /** [firstOfRun]: the fleet's first purchase since auto-trade was started for it. */
+    /** Everything a leg buys at its source. [firstOfRun]: the fleet's first purchase since auto-trade was started for it. */
     data class Bought(
         val marketId: String,
-        val commodityId: String,
-        val quantity: Int,
+        val goods: List<Goods>,
         val cost: Float,
         val firstOfRun: Boolean,
     ) : AgentEvent
-    /** [booked]: the profit went into the month's report; otherwise the revenue was paid at once, see [AutoTradeAgent.unsettledCost]. */
+    /**
+     * Everything a leg sells at its destination. [profit] subtracts the cost of the whole leg's cargo, including
+     * any that did not sell. [booked]: the result went into the month's report; otherwise the revenue was paid
+     * at once, see [AutoTradeAgent.unsettledCost].
+     */
     data class Sold(
         val marketId: String,
-        val commodityId: String,
-        val quantity: Int,
+        val goods: List<Goods>,
         val revenue: Float,
         val profit: Float,
         val booked: Boolean,
@@ -137,7 +143,7 @@ sealed interface AgentEvent {
     /** The fleet found no trade; sent once per idle spell, see [AutoTradeAgent]. */
     data class Idle(val reason: IdleReason) : AgentEvent
     data class Relocating(val marketId: String) : AgentEvent
-    data class Rerouted(val commodityId: String, val fromMarketId: String, val toMarketId: String, val reason: String) : AgentEvent
+    data class Rerouted(val fromMarketId: String, val toMarketId: String, val reason: String) : AgentEvent
     data class Replanned(val reason: String) : AgentEvent
 }
 

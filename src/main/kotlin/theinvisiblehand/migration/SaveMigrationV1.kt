@@ -8,6 +8,7 @@ import theinvisiblehand.autotrade.AutoTradeManager
 import theinvisiblehand.core.autotrade.AgentPhase
 import theinvisiblehand.core.autotrade.AutoTradeAgent
 import theinvisiblehand.core.autotrade.PlannedLeg
+import theinvisiblehand.core.autotrade.PlannedLot
 import theinvisiblehand.core.autotrade.TradeHistoryEntry
 import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.Fleets
@@ -88,7 +89,7 @@ object SaveMigrationV1 {
         val mem = fleet.memoryWithoutUpdate
         val leg = legFromMemory(fleet)
         val buyCost = mem.getFloat(Keys.BUY_COST)
-        val holdsCargo = leg != null && buyCost > 0f && fleet.cargo.getCommodityQuantity(leg.commodityId) > 0f
+        val holdsCargo = leg != null && buyCost > 0f && fleet.cargo.getCommodityQuantity(leg.lots.single().commodityId) > 0f
         val phase = when (mem.getString(Keys.STATE)) {
             "TRAVELING_TO_BUY", "BUYING" -> if (leg != null) AgentPhase.TO_SOURCE else AgentPhase.EVALUATING
             "TRAVELING_TO_SELL", "SELLING" -> if (holdsCargo) AgentPhase.TO_DEST else AgentPhase.EVALUATING
@@ -126,6 +127,6 @@ object SaveMigrationV1 {
         if (quantity <= 0) return null
         val economy = Global.getSector().economy
         if (economy.getMarket(source) == null || economy.getMarket(dest) == null) return null
-        return PlannedLeg(source, dest, commodity, quantity, mem.getFloat(Keys.EXPECTED_BUY_COST), 0f, 0f, 0f)
+        return PlannedLeg(source, dest, listOf(PlannedLot(commodity, quantity, mem.getFloat(Keys.EXPECTED_BUY_COST))), 0f, 0f, 0f)
     }
 }

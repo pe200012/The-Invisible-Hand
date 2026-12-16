@@ -6,6 +6,7 @@ import com.fs.starfarer.api.util.Misc
 import theinvisiblehand.config.ModSettings
 import theinvisiblehand.core.autotrade.AgentEvent
 import theinvisiblehand.core.autotrade.AgentEventSink
+import theinvisiblehand.core.autotrade.Goods
 import theinvisiblehand.core.autotrade.TradeFleet
 import theinvisiblehand.core.autotrade.TradeSummary
 import theinvisiblehand.game.Fleets
@@ -36,13 +37,13 @@ class TradeNotifications(private val intelFor: (String) -> AutoTradeIntel?) : Ag
     private fun bought(fleet: TradeFleet, e: AgentEvent.Bought) = titled(fleet).apply {
         if (e.firstOfRun) Text.line(this, "notify.firstPurchase", emptyList())
         marketLine(e.marketId)
-        Text.line(this, "notify.bought", listOf(e.quantity to hl(), Text.commodityName(e.commodityId) to hl()))
+        goodsLine("notify.bought", "notify.boughtMixed", e.goods)
         Text.line(this, "notify.cost", listOf(Text.credits(e.cost) to hl()))
     }
 
     private fun sold(fleet: TradeFleet, e: AgentEvent.Sold) = titled(fleet).apply {
         marketLine(e.marketId)
-        Text.line(this, "notify.sold", listOf(e.quantity to hl(), Text.commodityName(e.commodityId) to hl()))
+        goodsLine("notify.sold", "notify.soldMixed", e.goods)
         val key = if (e.booked) "notify.revenueBooked" else "notify.revenue"
         Text.line(this, key, listOf(Text.credits(e.revenue) to hl(), Text.credits(e.profit) to profitColor(e.profit)))
     }
@@ -94,12 +95,24 @@ class TradeNotifications(private val intelFor: (String) -> AutoTradeIntel?) : Ag
 
     private fun titled(fleet: TradeFleet) = MessageIntel(fleet.name, Misc.getBasePlayerColor())
 
+    /** Quantity and name of a single commodity; for several, how many commodities and units in all. */
+    private fun MessageIntel.goodsLine(singleKey: String, mixedKey: String, goods: List<Goods>) {
+        val single = goods.singleOrNull()
+        if (single != null) {
+            Text.line(this, singleKey, listOf(units(single.quantity) to hl(), Text.commodityName(single.commodityId) to hl()))
+        } else {
+            Text.line(this, mixedKey, listOf(goods.size to hl(), units(goods.sumOf { it.quantity }) to hl()))
+        }
+    }
+
     private fun MessageIntel.marketLine(marketId: String) =
         Text.line(this, "notify.market", listOf(marketName(marketId) to marketColor(marketId)))
 
     private fun marketName(id: String) = Markets.byId(id)?.name ?: id
 
     private fun marketColor(id: String): Color = Markets.byId(id)?.textColorForFactionOrPlanet ?: hl()
+
+    private fun units(quantity: Int) = Misc.getWithDGS(quantity.toFloat())
 
     private fun hl() = Misc.getHighlightColor()
 

@@ -19,8 +19,15 @@ object ActivityText {
         Activity.WaitingToPlan -> Text.get("activity.waiting")
         is Activity.Idle -> Text.get("activity.idle.${activity.reason.name}")
         is Activity.Relocating -> Text.format("activity.relocating", market(activity.marketId))
-        is Activity.Buying -> Text.format("activity.buying", Text.commodityName(activity.commodityId), market(activity.sourceId))
-        is Activity.Selling -> Text.format("activity.selling", Text.commodityName(activity.commodityId), market(activity.destId))
+        is Activity.Buying -> goods("activity.buying", "activity.buyingMixed", activity.commodityIds, activity.sourceId)
+        is Activity.Selling -> goods("activity.selling", "activity.sellingMixed", activity.commodityIds, activity.destId)
+    }
+
+    /** Names a single commodity; for several, names the first and counts the others. */
+    private fun goods(singleKey: String, mixedKey: String, commodityIds: List<String>, marketId: String): String {
+        val first = Text.commodityName(commodityIds.first())
+        return if (commodityIds.size == 1) Text.format(singleKey, first, market(marketId))
+        else Text.format(mixedKey, first, market(marketId), commodityIds.size - 1)
     }
 
     /** The agent's current activity, for the intel panel. */
@@ -33,8 +40,8 @@ object ActivityText {
             AgentPhase.EVALUATING -> Activity.WaitingToPlan
             AgentPhase.IDLE -> Activity.Idle(agent.idleReason ?: IdleReason.NO_ROUTE)
             AgentPhase.RELOCATING -> target?.let { Activity.Relocating(it) }
-            AgentPhase.TO_SOURCE -> leg?.let { Activity.Buying(it.commodityId, it.sourceId) }
-            AgentPhase.TO_DEST -> leg?.let { Activity.Selling(it.commodityId, it.sourceId, it.destId) }
+            AgentPhase.TO_SOURCE -> leg?.let { Activity.Buying(it.commodities(), it.sourceId) }
+            AgentPhase.TO_DEST -> leg?.let { Activity.Selling(it.commodities(), it.sourceId, it.destId) }
         }
         val text = activity?.let(::of) ?: Text.get("activity.waiting")
         return if (agent.isOverdue(CampaignClock)) Text.format("activity.overdue", text) else text

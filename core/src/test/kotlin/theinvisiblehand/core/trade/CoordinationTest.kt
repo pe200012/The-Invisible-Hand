@@ -4,8 +4,8 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 
 class CoordinationTest {
-    private val planned = Commitment("f2", "a", "b", "food", 100, plannedCost = 3_000f, paidCost = 0f)
-    private val bought = Commitment("f3", "c", "d", "ore", 50, plannedCost = 2_000f, paidCost = 2_500f)
+    private val planned = Commitment("f2", "a", "b", mapOf("food" to 100), plannedCost = 3_000f, paidCost = 0f)
+    private val bought = Commitment("f3", "c", "d", mapOf("ore" to 50), plannedCost = 2_000f, paidCost = 2_500f)
 
     @Test
     fun `budget counts cargo in transit as wealth and subtracts other fleets' claims`() {

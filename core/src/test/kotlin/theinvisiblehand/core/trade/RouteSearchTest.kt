@@ -15,6 +15,7 @@ class RouteSearchTest {
         MarketView(id, id, size, "sys_$id", x, 0f, disrupted = false, quotes = mapOf(*quotes))
 
     private val food = CommodityInfo("food", 1f, storedAsFuel = false)
+    private val metals = CommodityInfo("metals", 1f, storedAsFuel = false)
     private val fuel = CommodityInfo("fuel", 0f, storedAsFuel = true) // the game gives fuel no cargo space
 
     private val linearPrices = object : PriceModel {
@@ -60,7 +61,7 @@ class RouteSearchTest {
         val leg = search(listOf(a, b)).candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5).single().leg
 
         // fuel: 2 per light-year over 2 light-years at 25 each
-        assertEquals(TradeLeg("a", "b", "food", 400, 4_000f, 10_000f, 5_900f, 4f), leg)
+        assertEquals(TradeLeg("a", "b", listOf(Lot("food", 400, 4_000f, 10_000f)), 5_900f, 4f), leg)
     }
 
     @Test
@@ -72,7 +73,7 @@ class RouteSearchTest {
 
         val leg = search(listOf(seller, buyer), prices = prices).candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5).single().leg
 
-        assertEquals(375, leg.quantity)
+        assertEquals(375, leg.lots.single().quantity)
     }
 
     @Test
@@ -84,7 +85,7 @@ class RouteSearchTest {
 
         val leg = search(listOf(seller, buyer), prices = prices).candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5).single().leg
 
-        assertEquals(83, leg.quantity)
+        assertEquals(83, leg.lots.single().quantity)
     }
 
     @Test
@@ -92,7 +93,7 @@ class RouteSearchTest {
         val seller = market("a", 0f, quotes = arrayOf("food" to CommodityQuote(10f, 8f, 0, 0, supplied = true)))
         val buyer = market("b", 2f, quotes = arrayOf("food" to CommodityQuote(30f, 25f, 0, 0, demanded = true)))
 
-        assertEquals(1_000, search(listOf(seller, buyer)).candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5).single().leg.quantity)
+        assertEquals(1_000, search(listOf(seller, buyer)).candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5).single().leg.lots.single().quantity)
         assertTrue(search(listOf(seller, buyer), defaults.copy(imbalancesOnly = true))
             .candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5).isEmpty())
     }
@@ -101,9 +102,9 @@ class RouteSearchTest {
     fun `a small shortage no longer caps the sale unless only imbalances are traded`() {
         val buyer = market("b", 2f, quotes = arrayOf("food" to CommodityQuote(30f, 25f, 0, 100, demanded = true)))
 
-        assertEquals(500, search(listOf(a, buyer)).candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5).single().leg.quantity)
+        assertEquals(500, search(listOf(a, buyer)).candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5).single().leg.lots.single().quantity)
         assertEquals(100, search(listOf(a, buyer), defaults.copy(imbalancesOnly = true))
-            .candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5).single().leg.quantity)
+            .candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5).single().leg.lots.single().quantity)
     }
 
     @Test
@@ -131,20 +132,88 @@ class RouteSearchTest {
         assertEquals(400f, search(listOf(flowSeller, flowBuyer)).candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5).single().leg.netProfit)
     }
 
+    /** A sells food at 10 and metals at 20, B pays 25 and 45; [units] of each is in excess at A and short at B. */
+    private fun foodAndMetals(units: Int): List<MarketView> = listOf(
+        market("a", 0f, quotes = arrayOf(
+            "food" to CommodityQuote(10f, 8f, excess = units, deficit = 0),
+            "metals" to CommodityQuote(20f, 18f, excess = units, deficit = 0),
+        )),
+        market("b", 2f, quotes = arrayOf(
+            "food" to CommodityQuote(30f, 25f, excess = 0, deficit = units),
+            "metals" to CommodityQuote(50f, 45f, excess = 0, deficit = units),
+        )),
+    )
+
+    private fun LegCandidate.goods() = leg.lots.associate { it.commodityId to it.quantity }
+
+    @Test
+    fun `a leg fills the room its best commodity leaves with other commodities for the same market`() {
+        val found = search(foodAndMetals(300), commodities = listOf(food, metals)).candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5)
+
+        assertEquals(mapOf("food" to 300, "metals" to 300), found.single().goods())
+    }
+
+    @Test
+    fun `when the holds run out, the commodity earning most per unit of room goes first`() {
+        val logistics = FleetLogistics(cargoSpaceLeft = 500f, fuelSpaceLeft = 0f, fuelPerLy = 2f)
+
+        val found = search(foodAndMetals(300), logistics = logistics, commodities = listOf(food, metals))
+            .candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5)
+
+        // metals earn 25 per unit, food 15
+        assertEquals(mapOf("metals" to 300, "food" to 200), found.single().goods())
+    }
+
+    @Test
+    fun `a commodity adding under 5 percent of the trip's margin is left out`() {
+        val markets = listOf(
+            market("a", 0f, quotes = arrayOf("food" to CommodityQuote(10f, 8f, 20, 0), "metals" to CommodityQuote(20f, 18f, 300, 0))),
+            market("b", 2f, quotes = arrayOf("food" to CommodityQuote(30f, 25f, 0, 20), "metals" to CommodityQuote(50f, 45f, 0, 300))),
+        )
+
+        val found = search(markets, commodities = listOf(food, metals)).candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5)
+
+        // food would add 300 to the 7,500 metals earn
+        assertEquals(mapOf("metals" to 300), found.single().goods())
+    }
+
+    @Test
+    fun `fuel travels in the tanks alongside the cargo`() {
+        val markets = listOf(
+            market("a", 0f, quotes = arrayOf("food" to CommodityQuote(10f, 8f, 400, 0), "fuel" to CommodityQuote(10f, 8f, 500, 0))),
+            market("b", 2f, quotes = arrayOf("food" to CommodityQuote(30f, 25f, 0, 400), "fuel" to CommodityQuote(30f, 25f, 0, 500))),
+        )
+        val logistics = FleetLogistics(cargoSpaceLeft = 1_000f, fuelSpaceLeft = 150f, fuelPerLy = 2f)
+
+        val found = search(markets, logistics = logistics).candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5)
+
+        assertEquals(mapOf("food" to 400, "fuel" to 150), found.single().goods())
+    }
+
+    @Test
+    fun `commodities that each earn too little alone can make a leg together`() {
+        // per day after 100 for fuel, with the economy bonus: food alone 56, metals alone 113, both 197
+        val strict = defaults.copy(minProfitPerDay = 150f)
+
+        val found = search(foodAndMetals(20), strict, commodities = listOf(food, metals)).candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5)
+
+        assertEquals(mapOf("food" to 20, "metals" to 20), found.single().goods())
+    }
+
     @Test
     fun `other fleets' claims reduce available flow`() {
         val flow = FlowUsage().apply { claimDeficit("b", "food", 300) }
 
         val leg = search(listOf(a, b)).candidates(SearchOrigin.Fleet, 1e6f, flow, 5).single().leg
 
-        assertEquals(100, leg.quantity)
+        assertEquals(100, leg.lots.single().quantity)
     }
 
     @Test
     fun `budget caps quantity`() {
         val leg = search(listOf(a, b)).candidates(SearchOrigin.Fleet, 1_005f, FlowUsage(), 5).single().leg
 
-        assertEquals(100, leg.quantity)
+        assertEquals(100, leg.lots.single().quantity)
     }
 
     @Test
@@ -173,7 +242,7 @@ class RouteSearchTest {
         val logistics = FleetLogistics(cargoSpaceLeft = 1_000f, fuelSpaceLeft = 150f, fuelPerLy = 2f)
 
         assertEquals(150, search(listOf(fa, fb), logistics = logistics)
-            .candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5).single().leg.quantity)
+            .candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5).single().leg.lots.single().quantity)
         assertTrue(search(listOf(fa, fb), defaults.copy(tradeFuel = false), logistics)
             .candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5).isEmpty())
     }
@@ -193,9 +262,9 @@ class RouteSearchTest {
         val near = market("near", 1f, quotes = arrayOf("food" to CommodityQuote(0f, 20f, 0, 0)))
         val far = market("far", 20f, quotes = arrayOf("food" to CommodityQuote(0f, 22f, 0, 0)))
 
-        val sale = search(listOf(near, far)).bestSaleFor("food", 100, cargoCost = 1_000f)!!
+        val sale = search(listOf(near, far)).bestSaleFor(mapOf("food" to 100), cargoCost = 1_000f)!!
 
         assertEquals("near", sale.marketId)
-        assertNull(search(listOf(near)).bestSaleFor("food", 100, 1_000f, exclude = setOf("near")))
+        assertNull(search(listOf(near)).bestSaleFor(mapOf("food" to 100), 1_000f, exclude = setOf("near")))
     }
 }

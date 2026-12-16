@@ -3,7 +3,8 @@
 theinvisiblehand.core.autotrade.AutoTradeAgent: fleetId phase leg queued cargoCost +costOnAccount targetMarketId idleReason idleSince lastPlanned lastReroute +recentTrades +legStartedAt lastIdleNotice recentRelocations startedAt totalProfit tradesCompleted bestTrade +madeFirstPurchase history
 theinvisiblehand.core.dispatch.DispatchRecord: id requestedAt stage +mode fleetId targetMarketId manifest lastPromptAt revenue unitsSold soldGoodsName soldMixedGoods +carrier +siteId +siteSince +expiryWarned +feeRate +bookedManifest +prepaid +feePaid +storedUnits +storedAtName +returnedUnits
 theinvisiblehand.core.autotrade.AgentPhase = STAGING OFFLOADING EVALUATING IDLE RELOCATING TO_SOURCE TO_DEST
-theinvisiblehand.core.autotrade.PlannedLeg: sourceId destId commodityId quantity expectedBuyCost expectedRevenue expectedNetProfit estimatedDays
+theinvisiblehand.core.autotrade.PlannedLeg: sourceId destId expectedRevenue expectedNetProfit estimatedDays +lots commodityId quantity expectedBuyCost
+theinvisiblehand.core.autotrade.PlannedLot: commodityId quantity buyCost
 theinvisiblehand.core.autotrade.IdleReason = NO_ROUTE CLAIMED_BY_OTHERS NO_MARKETS
 theinvisiblehand.core.autotrade.RecentTrade: marketId commodityId quantity sale timestamp
 theinvisiblehand.core.autotrade.TradeHistoryEntry: timestamp commodityId sourceName destName quantity revenue profit

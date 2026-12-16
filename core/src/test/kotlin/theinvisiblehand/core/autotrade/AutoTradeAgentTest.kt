@@ -28,7 +28,7 @@ class AutoTradeAgentTest {
         sim.run(4)
 
         val bought = sim.eventsOf<AgentEvent.Bought>().single()
-        assertEquals(AgentEvent.Bought("a", "food", 500, 5_000f, firstOfRun = true), bought)
+        assertEquals(AgentEvent.Bought("a", listOf(Goods("food", 500)), 5_000f, firstOfRun = true), bought)
         val sold = sim.eventsOf<AgentEvent.Sold>().single()
         assertEquals("b", sold.marketId)
         assertEquals(12_500f, sold.revenue)
@@ -40,6 +40,66 @@ class AutoTradeAgentTest {
         assertEquals(listOf("a" to 500f), world.buyImpacts)
         assertEquals(listOf("b" to 500f), world.sellImpacts)
         assertEquals(0f, fleet.quantityOf("food"))
+    }
+
+    /** [foodRun] plus metals: A sells 300 at 20, B pays 45 for them. */
+    private fun foodAndMetalsRun(world: FakeWorld = FakeWorld()): FakeWorld = foodRun(world).apply {
+        quote("a", "metals", buy = 20f, sell = 18f, excess = 300)
+        quote("b", "metals", buy = 50f, sell = 45f, deficit = 300)
+    }
+
+    private fun AgentEvent.Bought.units() = goods.associate { it.commodityId to it.quantity }
+
+    @Test
+    fun `a mixed leg buys and sells all its commodities in one stop each and books one sale`() {
+        val world = foodAndMetalsRun()
+        val sim = Simulation(world)
+        val fleet = FakeFleet("f1", world, x = 0f)
+        val agent = sim.add(fleet)
+
+        sim.run(2) // buy at a, sell at b
+
+        val bought = sim.eventsOf<AgentEvent.Bought>().single()
+        assertEquals(mapOf("food" to 500, "metals" to 300), bought.units())
+        assertEquals(11_000f, bought.cost)
+        val sold = sim.eventsOf<AgentEvent.Sold>().single()
+        assertEquals(26_000f, sold.revenue) // 500 x 25 + 300 x 45
+        assertEquals(15_000f, sold.profit)
+        assertEquals(listOf(FakeWorld.Booking("f1", "sale", 15_000f)), world.booked)
+        assertEquals(mapOf("food" to 7_500f, "metals" to 7_500f), agent.tradeHistory.associate { it.commodityId to it.profit })
+        assertTrue(fleet.cargo.isEmpty())
+    }
+
+    @Test
+    fun `a commodity whose price rose too far is left behind and the rest of the leg is bought`() {
+        val world = foodAndMetalsRun().apply { market("c", x = 4f) }
+        val sim = Simulation(world)
+        sim.add(FakeFleet("f1", world, x = 4f))
+
+        sim.step()
+        world.quote("a", "metals", buy = 30f, sell = 18f, excess = 300)
+        sim.step()
+
+        assertEquals(mapOf("food" to 500), sim.eventsOf<AgentEvent.Bought>().single().units())
+    }
+
+    @Test
+    fun `a commodity the destination stopped buying stays aboard and is charged at its price`() {
+        val world = foodAndMetalsRun()
+        val sim = Simulation(world)
+        val fleet = FakeFleet("f1", world, x = 0f)
+        sim.add(fleet)
+
+        sim.step() // buys 500 food for 5,000 and 300 metals for 6,000
+        world.quote("b", "metals", buy = 50f, sell = 0f)
+        sim.step()
+
+        assertEquals(mapOf("food" to 500), sim.eventsOf<AgentEvent.Sold>().single().goods.associate { it.commodityId to it.quantity })
+        assertEquals(
+            listOf(FakeWorld.Booking("f1", "sale", 7_500f), FakeWorld.Booking("f1", "unsold", -6_000f)),
+            world.booked,
+        )
+        assertEquals(300f, fleet.quantityOf("metals"))
     }
 
     @Test
@@ -83,7 +143,7 @@ class AutoTradeAgentTest {
 
         sim.run(2)
 
-        assertEquals(1_000, sim.eventsOf<AgentEvent.Bought>().single().quantity) // fills the holds
+        assertEquals(1_000, sim.eventsOf<AgentEvent.Bought>().single().goods.single().quantity) // fills the holds
         assertEquals(15_000f, sim.eventsOf<AgentEvent.Sold>().single().profit)
     }
 
@@ -223,7 +283,7 @@ class AutoTradeAgentTest {
 
     /** An agent carrying 500 food from a to b, bought for 5,000 under v1, which paid at purchase. */
     private fun legacyFoodLeg() = AutoTradeAgent("f1", AgentPhase.TO_DEST, startedAt = 0L).apply {
-        restoreFromLegacy(PlannedLeg("a", "b", "food", 500, 5_000f, 12_500f, 7_500f, 4f), 5_000f, 0.0, 0, emptyList())
+        restoreFromLegacy(PlannedLeg("a", "b", listOf(PlannedLot("food", 500, 5_000f)), 12_500f, 7_500f, 4f), 5_000f, 0.0, 0, emptyList())
     }
 
     @Test
@@ -444,13 +504,13 @@ class AutoTradeAgentTest {
 
         sim.step()
 
-        assertEquals(120, sim.eventsOf<AgentEvent.Bought>().single().quantity)
+        assertEquals(120, sim.eventsOf<AgentEvent.Bought>().single().goods.single().quantity)
     }
 
     @Test
     fun `restored v1 trade keeps its cargo cost`() {
         val agent = AutoTradeAgent("f1", AgentPhase.TO_DEST, startedAt = 0L)
-        val leg = PlannedLeg("a", "b", "food", 500, 5_000f, 12_500f, 7_000f, 4f)
+        val leg = PlannedLeg("a", "b", listOf(PlannedLot("food", 500, 5_000f)), 12_500f, 7_000f, 4f)
 
         agent.restoreFromLegacy(leg, 5_100f, legacyProfit = 1_000.0, legacyTrades = 3, legacyHistory = emptyList())
 

@@ -8,6 +8,8 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import theinvisiblehand.core.autotrade.AgentPhase
 import theinvisiblehand.core.autotrade.AutoTradeAgent
+import theinvisiblehand.core.autotrade.PlannedLeg
+import theinvisiblehand.core.autotrade.PlannedLot
 import theinvisiblehand.core.dispatch.CarrierKind
 import theinvisiblehand.core.dispatch.DispatchRecord
 import theinvisiblehand.core.dispatch.DispatchStage
@@ -129,6 +131,40 @@ class SaveCompatibilityTest {
         assertEquals(AgentPhase.STAGING, copy.phase)
         assertEquals("jangala", copy.targetMarketId)
         assertEquals(42L, copy.startedAt)
+    }
+
+    @Test
+    fun `a leg saved by v2_0 with one commodity loads as a leg with one lot`() {
+        val agent = gameLikeXStream().fromXML(
+            """
+            <theinvisiblehand.core.autotrade.AutoTradeAgent>
+              <fleetId>f</fleetId>
+              <phase>TO_DEST</phase>
+              <leg>
+                <sourceId>a</sourceId><destId>b</destId><commodityId>food</commodityId><quantity>500</quantity>
+                <expectedBuyCost>5000.0</expectedBuyCost><expectedRevenue>12500.0</expectedRevenue>
+                <expectedNetProfit>7000.0</expectedNetProfit><estimatedDays>4.0</estimatedDays>
+              </leg>
+              <cargoCost>5100.0</cargoCost>
+            </theinvisiblehand.core.autotrade.AutoTradeAgent>
+            """.trimIndent(),
+        ) as AutoTradeAgent
+
+        val lot = agent.leg!!.lots.single()
+        assertEquals(listOf("food", 500, 5_000f), listOf(lot.commodityId, lot.quantity, lot.buyCost))
+        assertEquals(mapOf("food" to 500), agent.commitment()!!.goods)
+    }
+
+    @Test
+    fun `a leg with several commodities survives a save and load`() {
+        val xs = gameLikeXStream()
+        val leg = PlannedLeg("a", "b", listOf(PlannedLot("food", 500, 5_000f), PlannedLot("metals", 300, 6_000f)), 26_000f, 15_000f, 4f)
+        val agent = AutoTradeAgent("f", AgentPhase.TO_DEST, startedAt = 0L).apply { restoreFromLegacy(leg, 11_000f, 0.0, 0, emptyList()) }
+
+        val copy = xs.fromXML(xs.toXML(agent)) as AutoTradeAgent
+
+        assertEquals(mapOf("food" to 500, "metals" to 300), copy.leg!!.goods())
+        assertEquals(11_000f, copy.leg!!.buyCost)
     }
 
     @Test

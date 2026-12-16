@@ -15,8 +15,8 @@ data class Commitment(
     val fleetId: String,
     val sourceId: String,
     val destId: String,
-    val commodityId: String,
-    val quantity: Int,
+    /** Units of each commodity the leg carries. */
+    val goods: Map<String, Int>,
     val plannedCost: Float,
     val paidCost: Float,
 ) {
@@ -64,8 +64,10 @@ object Coordination {
         if (!coordinated) return usage
         for (c in commitments) {
             if (c.fleetId == forFleetId) continue
-            if (!c.bought) usage.claimExcess(c.sourceId, c.commodityId, c.quantity)
-            usage.claimDeficit(c.destId, c.commodityId, c.quantity)
+            for ((commodityId, quantity) in c.goods) {
+                if (!c.bought) usage.claimExcess(c.sourceId, commodityId, quantity)
+                usage.claimDeficit(c.destId, commodityId, quantity)
+            }
         }
         return usage
     }

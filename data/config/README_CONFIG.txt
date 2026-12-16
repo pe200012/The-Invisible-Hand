@@ -107,7 +107,7 @@ marketBlacklist  (default: [])
   Market Blacklist: Comma-separated market IDs that fleets never trade at.
 
 tradeFuel  (default: true)
-  Trade Fuel: Allow fuel routes. Fuel fills the fleet's free fuel tank space, not its cargo holds.
+  Trade Fuel: Allow trading fuel. Fuel goes into the fleet's free fuel tank space, and can travel with cargo in the holds.
 
 tradeOnlyImbalances  (default: false)
   Trade Only Imbalances: Only buy where a market has excess and only sell where a market has a shortage, as v1 did. Off: fleets also trade on plain price differences, which finds far more routes in stable sectors.
@@ -140,7 +140,7 @@ multiFleetPlanningSlotSpacingDays  (default: 0.1)
   Planning Spacing (days): Minimum days between planning attempts of any two fleets, to spread out the CPU cost.
 
 quantityScaling.quadratic  (default: 200)
-  Quantity Scaling (quadratic): The largest trade is size times size times this, plus size times the linear value, using the smaller market's size.
+  Quantity Scaling (quadratic): The most of one commodity a trade may move is size times size times this, plus size times the linear value, using the smaller market's size.
 
 quantityScaling.linear  (default: 100)
   Quantity Scaling (linear): Linear part of the largest trade size; see the quadratic value.

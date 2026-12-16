@@ -68,8 +68,10 @@ class TradePlanner(private val settings: PlanningSettings) {
                 for (candidate in expansions) {
                     val leg = candidate.leg
                     val flowAfter = partial.flow.copy().apply {
-                        claimExcess(leg.sourceId, leg.commodityId, leg.quantity)
-                        claimDeficit(leg.destId, leg.commodityId, leg.quantity)
+                        for (lot in leg.lots) {
+                            claimExcess(leg.sourceId, lot.commodityId, lot.quantity)
+                            claimDeficit(leg.destId, lot.commodityId, lot.quantity)
+                        }
                     }
                     val legDays = max(leg.days, 1f)
                     val extended = Partial(

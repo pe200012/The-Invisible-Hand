@@ -1,22 +1,34 @@
 package theinvisiblehand.core.trade
 
 import theinvisiblehand.core.settings.SearchSettings
-import java.util.PriorityQueue
 import kotlin.math.max
 import kotlin.math.min
 
-/** One buy-at-source, sell-at-destination trip. */
-data class TradeLeg(
-    val sourceId: String,
-    val destId: String,
+/** One commodity of a leg, with the game's total prices for its quantity. */
+data class Lot(
     val commodityId: String,
     val quantity: Int,
     val buyCost: Float,
     val sellRevenue: Float,
+) {
+    val margin: Float get() = sellRevenue - buyCost
+}
+
+/** One trip: buy every lot at the source, sell them all at the destination. No commodity has two lots. */
+data class TradeLeg(
+    val sourceId: String,
+    val destId: String,
+    val lots: List<Lot>,
     /** Trade margin minus the fuel Nexerelin charges for the trip. */
     val netProfit: Float,
     val days: Float,
 ) {
+    init {
+        require(lots.isNotEmpty())
+    }
+
+    val buyCost: Float get() = lots.sumOf { it.buyCost.toDouble() }.toFloat()
+    val sellRevenue: Float get() = lots.sumOf { it.sellRevenue.toDouble() }.toFloat()
     val margin: Float get() = sellRevenue - buyCost
 }
 
@@ -61,8 +73,12 @@ class SearchDiagnostics {
  * A source sells up to its excess; unless [SearchSettings.imbalancesOnly] is set, a source that has the
  * commodity at all may also sell up to its market-size cap. Destinations work the same way with
  * shortage and demand. What other legs already claimed (the [FlowUsage] passed to each query) is
- * subtracted from both. Within those limits a leg trades the quantity with the largest margin: buying more
+ * subtracted from both. Within those limits a lot is the quantity with the largest margin: buying more
  * raises the price paid and selling more lowers the price received, so a full hold can earn less than part of one.
+ *
+ * Pairs of markets are ranked by their best single lot. For the best pairs, the room in the holds and fuel
+ * tanks then goes to every commodity the source sells and the destination buys, most margin per unit of room
+ * first, so one trip can carry several commodities. A lot earning under [MIN_LOT_SHARE] of the trip's margin is left out.
  *
  * Trading beyond excess or shortage relies on prices that only the game's next economy update corrects,
  * so it is allowed only on a market side nobody has claimed (claims include recent trades), and only
@@ -91,7 +107,7 @@ class RouteSearch(
 
     /**
      * Returns up to [limit] legs ranked by risk-adjusted profit per day.
-     * [budget] caps the purchase price of a single leg.
+     * [budget] caps the purchase price of a leg's cargo.
      */
     fun candidates(
         origin: SearchOrigin,
@@ -102,7 +118,7 @@ class RouteSearch(
     ): List<LegCandidate> {
         if (budget <= 0f || limit <= 0) return emptyList()
         val originMarket = (origin as? SearchOrigin.AtMarket)?.let { marketsById[it.marketId] ?: return emptyList() }
-        val best = PriorityQueue<LegCandidate>(compareBy { it.riskScorePerDay })
+        val openings = HashMap<Pair<String, String>, Opening>()
 
         val nearestToOrigin: List<MarketView> by lazy {
             if (originMarket == null) markets.sortedBy { travel.lyFromFleet(it.id) }
@@ -136,39 +152,45 @@ class RouteSearch(
                 val toSourceLy = if (originMarket == null) travel.lyFromFleet(source.id) else 0f
                 for (dest in dests) {
                     diagnostics?.let { it.pairsChecked++ }
-                    val candidate = evaluate(commodity, source, dest, toSourceDays, toSourceLy, budget, flow, diagnostics)
-                    if (candidate != null) {
-                        best.add(candidate)
-                        if (best.size > limit) best.poll()
-                    }
+                    val lot = lotFor(commodity, source, dest, budget, flow, diagnostics) ?: continue
+                    val trip = Trip(source, dest, toSourceDays, toSourceLy)
+                    val opening = Opening(trip, (lot.margin - travelCost(trip.ly)) / trip.days)
+                    openings.merge(source.id to dest.id, opening) { a, b -> if (b.score > a.score) b else a }
                 }
             }
         }
-        return best.sortedByDescending { it.riskScorePerDay }
+        return openings.values
+            .sortedByDescending { it.score }
+            .take(limit * PAIRS_PER_CANDIDATE)
+            .mapNotNull { legFor(it.trip, budget, flow, diagnostics) }
+            .sortedByDescending { it.riskScorePerDay }
+            .take(limit)
     }
 
     /**
-     * The best market to sell [quantity] units the fleet already holds. Profitable sales are ranked by
-     * net profit per day. When every sale loses money the smallest loss wins regardless of distance:
-     * dividing a loss by travel days would make far markets look better, and a fleet chasing them
-     * would turn around as soon as the other market became the far one.
+     * The best market to sell the fleet's [cargo], units by commodity, bought for [cargoCost] in all.
+     * Profitable sales are ranked by net profit per day. When every sale loses money the smallest loss wins
+     * regardless of distance: dividing a loss by travel days would make far markets look better, and a fleet
+     * chasing them would turn around as soon as the other market became the far one.
      */
-    fun bestSaleFor(commodityId: String, quantity: Int, cargoCost: Float, exclude: Set<String> = emptySet()): SaleCandidate? {
-        if (quantity <= 0) return null
+    fun bestSaleFor(cargo: Map<String, Int>, cargoCost: Float, exclude: Set<String> = emptySet()): SaleCandidate? {
         var best: SaleCandidate? = null
         for (market in markets) {
             if (market.id in exclude) continue
-            val sale = saleAt(market.id, commodityId, quantity, cargoCost) ?: continue
+            val sale = saleAt(market.id, cargo, cargoCost) ?: continue
             if (best == null || saleScore(sale) > saleScore(best)) best = sale
         }
         return best
     }
 
-    /** What selling [quantity] held units at [marketId] would earn after the trip there; null if it does not buy them. */
-    fun saleAt(marketId: String, commodityId: String, quantity: Int, cargoCost: Float): SaleCandidate? {
+    /** What selling [cargo] at [marketId] would earn after the trip there, from the commodities it buys; null if it buys none. */
+    fun saleAt(marketId: String, cargo: Map<String, Int>, cargoCost: Float): SaleCandidate? {
         val market = marketsById[marketId] ?: return null
-        if (quantity <= 0 || (market.quote(commodityId)?.unitSellPrice ?: 0f) <= 0f) return null
-        val revenue = prices.sellTotal(market.id, commodityId, quantity)
+        var revenue = 0f
+        for ((c, quantity) in cargo) {
+            if (quantity <= 0 || (market.quote(c)?.unitSellPrice ?: 0f) <= 0f) continue
+            revenue += prices.sellTotal(market.id, c, quantity)
+        }
         if (revenue <= 0f) return null
         val days = travel.daysFromFleet(market.id)
         val net = revenue - cargoCost - travelCost(travel.lyFromFleet(market.id))
@@ -177,17 +199,67 @@ class RouteSearch(
 
     private fun saleScore(sale: SaleCandidate): Float = if (sale.netProfit >= 0f) sale.profitPerDay else sale.netProfit
 
-    private fun evaluate(
+    /** A source and destination, reached from where the search started. */
+    private inner class Trip(val source: MarketView, val dest: MarketView, toSourceDays: Float, toSourceLy: Float) {
+        val days: Float = max(toSourceDays + travel.days(source.id, dest.id), 1f)
+        val ly: Float = toSourceLy + travel.ly(source.id, dest.id)
+    }
+
+    /** A trip and its best single lot's profit per day, by which trips are picked for [legFor]. */
+    private class Opening(val trip: Trip, val score: Float)
+
+    /** The leg that fills the fleet's room with the most profitable mix of commodities for [trip], if it pays. */
+    private fun legFor(trip: Trip, budget: Float, flow: FlowUsage, diagnostics: SearchDiagnostics?): LegCandidate? {
+        fun reject(reason: String): LegCandidate? {
+            diagnostics?.reject(reason)
+            return null
+        }
+        val options = tradeable
+            .mapNotNull { c -> lotFor(c, trip.source, trip.dest, budget, flow, null)?.let { c to it } }
+            .sortedByDescending { (c, lot) -> lot.margin / roomFor(c, lot.quantity) }
+        var cargoLeft = logistics.cargoSpaceLeft
+        var fuelLeft = logistics.fuelSpaceLeft
+        var budgetLeft = budget
+        val lots = ArrayList<Lot>()
+        for ((commodity, best) in options) {
+            val room = if (commodity.storedAsFuel) fuelLeft else cargoLeft
+            val lot = shrink(commodity, trip, best, unitsIn(commodity, room), budgetLeft) ?: continue
+            lots += lot
+            if (commodity.storedAsFuel) fuelLeft -= lot.quantity else cargoLeft -= roomFor(commodity, lot.quantity)
+            budgetLeft -= lot.buyCost
+        }
+        // A commodity adding a sliver to the trip is not worth its own line in the trade history.
+        val packed = lots.sumOf { it.margin.toDouble() }.toFloat()
+        lots.removeAll { it.margin < packed * MIN_LOT_SHARE }
+        if (lots.isEmpty()) return null
+
+        val margin = lots.sumOf { it.margin.toDouble() }.toFloat()
+        val net = margin - travelCost(trip.ly)
+        if (net <= 0f) return reject("negative_net_profit")
+        // Each lot's bonus for easing an imbalance, weighted by what the lot earns.
+        var economyMultiplier = lots.sumOf { (it.margin * economyBonus(it.commodityId, trip, flow)).toDouble() }.toFloat() / margin
+        if (trip.dest.disrupted) economyMultiplier += settings.disruptionBonus
+        val adjustedPerDay = net / trip.days * economyMultiplier
+        if (adjustedPerDay <= settings.minProfitPerDay) return reject("below_min_profit")
+
+        val risk = riskMultiplier(trip.days, trip.source.disrupted || trip.dest.disrupted)
+        return LegCandidate(
+            leg = TradeLeg(trip.source.id, trip.dest.id, lots, net, trip.days),
+            adjustedProfitPerDay = adjustedPerDay,
+            riskScorePerDay = adjustedPerDay * risk,
+        )
+    }
+
+    /** The most profitable lot of [commodity] from [source] to [dest] that fits the fleet's free room and [budget]. */
+    private fun lotFor(
         commodity: CommodityInfo,
         source: MarketView,
         dest: MarketView,
-        toSourceDays: Float,
-        toSourceLy: Float,
         budget: Float,
         flow: FlowUsage,
         diagnostics: SearchDiagnostics?,
-    ): LegCandidate? {
-        fun reject(reason: String): LegCandidate? {
+    ): Lot? {
+        fun reject(reason: String): Lot? {
             diagnostics?.reject(reason)
             return null
         }
@@ -219,27 +291,30 @@ class RouteSearch(
             quantity = max(priceTraded, min(quantity, imbalance))
             if (quantity <= 0) return reject("thin_price_margin")
         }
-
-        val buyCost = buy(quantity)
-        val sellRevenue = prices.sellTotal(dest.id, c, quantity)
-        val days = max(toSourceDays + travel.days(source.id, dest.id), 1f)
-        val net = sellRevenue - buyCost - travelCost(toSourceLy + travel.ly(source.id, dest.id))
-        if (net <= 0f) return reject("negative_net_profit")
-
-        var economyMultiplier = 1f
-        economyMultiplier += settings.excessBonusMax * (excessLeft(source, c, flow) / 10f).coerceIn(0f, 1f)
-        economyMultiplier += settings.deficitBonusMax * (deficitLeft(dest, c, flow) / 10f).coerceIn(0f, 1f)
-        if (dest.disrupted) economyMultiplier += settings.disruptionBonus
-        val adjustedPerDay = net / days * economyMultiplier
-        if (adjustedPerDay <= settings.minProfitPerDay) return reject("below_min_profit")
-
-        val risk = riskMultiplier(days, source.disrupted || dest.disrupted)
-        return LegCandidate(
-            leg = TradeLeg(source.id, dest.id, c, quantity, buyCost, sellRevenue, net, days),
-            adjustedProfitPerDay = adjustedPerDay,
-            riskScorePerDay = adjustedPerDay * risk,
-        )
+        return Lot(c, quantity, buy(quantity), prices.sellTotal(dest.id, c, quantity))
     }
+
+    /** [lot] cut down to [maxUnits] and [budget]. Below its peak a lot earns less the smaller it is, so the largest that fits is best. */
+    private fun shrink(commodity: CommodityInfo, trip: Trip, lot: Lot, maxUnits: Int, budget: Float): Lot? {
+        if (lot.quantity <= maxUnits && lot.buyCost <= budget) return lot
+        val c = commodity.id
+        fun buy(q: Int) = prices.buyTotal(trip.source.id, c, q)
+        var quantity = min(lot.quantity, maxUnits)
+        if (quantity > 0 && buy(quantity) > budget) quantity = QuantitySearch.largest(quantity) { buy(it) <= budget }
+        if (quantity <= 0) return null
+        return Lot(c, quantity, buy(quantity), prices.sellTotal(trip.dest.id, c, quantity))
+    }
+
+    /** 1 plus the bonuses for buying where [c] is in excess and selling where it is short. */
+    private fun economyBonus(c: String, trip: Trip, flow: FlowUsage): Float =
+        1f + settings.excessBonusMax * (excessLeft(trip.source, c, flow) / 10f).coerceIn(0f, 1f) +
+            settings.deficitBonusMax * (deficitLeft(trip.dest, c, flow) / 10f).coerceIn(0f, 1f)
+
+    private fun roomFor(commodity: CommodityInfo, quantity: Int): Float =
+        if (commodity.storedAsFuel) quantity.toFloat() else quantity * commodity.cargoSpacePerUnit
+
+    private fun unitsIn(commodity: CommodityInfo, room: Float): Int =
+        if (commodity.storedAsFuel) room.toInt() else (room / commodity.cargoSpacePerUnit).toInt()
 
     /** The fuel Nexerelin charges for flying [ly] light-years through hyperspace. */
     private fun travelCost(ly: Float): Float = logistics.fuelPerLy * ly * fuelUnitCost
@@ -309,5 +384,11 @@ class RouteSearch(
     private companion object {
         /** Nearby markets considered even when they are not among the best-priced ones. */
         const val NEAREST_SAMPLES = 3
+
+        /** Trips filled with every commodity they can carry, per leg asked for; mixing can lift a trip past better single lots. */
+        const val PAIRS_PER_CANDIDATE = 2
+
+        /** The least share of a trip's margin a lot must earn to be carried. */
+        const val MIN_LOT_SHARE = 0.05f
     }
 }
