@@ -13,6 +13,7 @@ import com.fs.starfarer.api.ui.TooltipMakerAPI
 import com.fs.starfarer.api.util.Misc
 import theinvisiblehand.config.ModSettings
 import theinvisiblehand.core.autotrade.AutoTradeAgent
+import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.Fleets
 import theinvisiblehand.game.IntelEnding
 import theinvisiblehand.game.StarsectorTradeMarkets
@@ -101,11 +102,9 @@ class AutoTradeIntel(val fleetId: String, fleetName: String) : BaseIntelPlugin()
             Text.para(info, pad, "intel.bestTrade", Text.commodityName(it.commodityId), it.sourceName, it.destName, Text.credits(it.profit))
         }
         val history = a.tradeHistory
-        val clock = Global.getSector().clock
-        val recent = history.filter { clock.getElapsedDaysSince(it.timestamp) <= 30f }
-        if (recent.isNotEmpty()) {
-            val days = clock.getElapsedDaysSince(recent.first().timestamp).coerceAtLeast(1f)
-            Text.para(info, pad, "intel.profitPerDay30", Text.credits(recent.sumOf { it.profit.toDouble() }.toFloat() / days))
+        a.averageProfit(CampaignClock)?.let {
+            val color = if (it.perDay >= 0f) h else Misc.getNegativeHighlightColor()
+            Text.para(info, pad, "intel.profitPerDay", listOf(it.days to h, Text.credits(it.perDay) to color))
         }
         history.groupingBy { it.commodityId }.eachCount().maxByOrNull { it.value }?.let { (id, count) ->
             Text.para(info, pad, "intel.mostTraded", Text.commodityName(id), count)

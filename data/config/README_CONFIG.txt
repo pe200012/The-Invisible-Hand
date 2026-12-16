@@ -155,7 +155,7 @@ economyScoring.disruptionBonus  (default: 0.2)
   Disruption Bonus: Score bonus for selling to blockaded or trade-disrupted markets.
 
 history.maxSize  (default: 50)
-  Trade History Size: Number of trades remembered per fleet.
+  Trade History Size: Number of trades remembered per fleet. Trades of the last 90 days are kept regardless, for the average profit per day.
 
 history.displayCount  (default: 10)
   Trades Shown in Intel: Number of recent trades listed in the fleet's intel entry.

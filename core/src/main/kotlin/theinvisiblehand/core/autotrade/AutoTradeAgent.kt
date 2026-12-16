@@ -110,6 +110,20 @@ class AutoTradeAgent(
     val tradeHistory: List<TradeHistoryEntry> get() = history
 
     /**
+     * Profit per day over the last [AVERAGE_DAYS] days, or since the fleet started trading when that is
+     * more recent. Null in the first [MIN_AVERAGE_DAYS] days and while nothing sold in that time.
+     */
+    fun averageProfit(clock: GameClock): ProfitRate? {
+        // History carried over from v1 can be older than the agent itself.
+        val since = minOf(startedAt, history.firstOrNull()?.timestamp ?: startedAt)
+        val days = minOf(clock.daysSince(since), AVERAGE_DAYS)
+        if (days < MIN_AVERAGE_DAYS) return null
+        val counted = history.filter { clock.daysSince(it.timestamp) <= days }
+        if (counted.isEmpty()) return null
+        return ProfitRate(counted.sumOf { it.profit.toDouble() }.toFloat() / days, Math.round(days))
+    }
+
+    /**
      * True when the current leg has taken more than twice its estimate plus [OVERDUE_GRACE_DAYS]:
      * the fleet is probably stuck rather than slow. Legs with no estimate are never overdue.
      */
@@ -550,8 +564,7 @@ class AutoTradeAgent(
             profit = profit,
         )
         history.add(entry)
-        val max = ctx.settings.behavior.historyMaxSize
-        while (history.size > max) history.removeAt(0)
+        trim(history, ctx.settings.behavior.historyMaxSize, ctx.clock)
         tradesCompleted++
         totalProfit += profit
         if (profit > (bestTrade?.profit ?: Float.NEGATIVE_INFINITY)) bestTrade = entry
@@ -597,6 +610,17 @@ class AutoTradeAgent(
     companion object {
         private const val serialVersionUID = 1L
 
+        /** Days [averageProfit] covers at most. */
+        const val AVERAGE_DAYS = 90f
+
+        /** Days a fleet trades before [averageProfit] gives a figure. */
+        const val MIN_AVERAGE_DAYS = 7f
+
+        /** Drops the oldest trades beyond [max], keeping those [averageProfit] still counts. */
+        internal fun trim(history: MutableList<TradeHistoryEntry>, max: Int, clock: GameClock) {
+            while (history.size > max && clock.daysSince(history[0].timestamp) > AVERAGE_DAYS) history.removeAt(0)
+        }
+
         /** A purchase may cost this much more than planned before the fleet replans. */
         const val PRICE_SPIKE_LIMIT = 1.2f
 
@@ -618,3 +642,6 @@ class AutoTradeAgent(
         const val RECENT_RELOCATIONS = 3
     }
 }
+
+/** Average profit per day over the last [days] days. */
+data class ProfitRate(val perDay: Float, val days: Int)
