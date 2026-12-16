@@ -8,7 +8,7 @@ minProfitPerDay  (default: 100)
   Minimum Profit per Day: Routes earning less than this many credits per day, after the fuel Nexerelin charges for the trip, are ignored. Lower it if fleets idle in sparse or very large sectors.
 
 maxCreditsUsagePercent  (default: 100)
-  Credit Usage Cap (percent): Share of your credits auto-trading may tie up in cargo. These credits include this month's trade results, settled on the 1st, less any debt from last month. With multi-fleet coordination, cargo already aboard counts toward the cap.
+  Credit Usage Cap (percent): Share of your credits auto-trading may tie up in cargo. These credits include this month's trade results, not yet paid out, less any debt from last month. With multi-fleet coordination, cargo already aboard counts toward the cap.
 
 multiFleetCoordinationEnabled  (default: true)
   Multi-fleet Coordination: Trade fleets share the credit cap and market supply so they do not compete for the same route.

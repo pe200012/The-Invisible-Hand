@@ -13,6 +13,7 @@ import theinvisiblehand.game.Fleets
 import theinvisiblehand.game.Markets
 import theinvisiblehand.text.Text
 import java.awt.Color
+import kotlin.math.abs
 
 /** Logs every agent event and shows the categories the player has not muted. */
 class TradeNotifications(private val intelFor: (String) -> AutoTradeIntel?) : AgentEventSink {
@@ -37,20 +38,27 @@ class TradeNotifications(private val intelFor: (String) -> AutoTradeIntel?) : Ag
     private fun bought(fleet: TradeFleet, e: AgentEvent.Bought) = titled(fleet).apply {
         if (e.firstOfRun) Text.line(this, "notify.firstPurchase", emptyList())
         marketLine(e.marketId)
-        goodsLine("notify.bought", "notify.boughtMixed", e.goods)
-        Text.line(this, "notify.cost", listOf(Text.credits(e.cost) to hl()))
+        goodsLine("notify.bought", "notify.boughtMixed", e.goods, e.cost)
+        Text.line(this, "notify.charged", emptyList())
     }
 
     private fun sold(fleet: TradeFleet, e: AgentEvent.Sold) = titled(fleet).apply {
         marketLine(e.marketId)
-        goodsLine("notify.sold", "notify.soldMixed", e.goods)
-        val key = if (e.booked) "notify.revenueBooked" else "notify.revenue"
-        Text.line(this, key, listOf(Text.credits(e.revenue) to hl(), Text.credits(e.profit) to profitColor(e.profit)))
+        goodsLine("notify.sold", "notify.soldMixed", e.goods, e.revenue)
+        val profit = Math.round(e.profit)
+        val key = when {
+            e.booked && profit >= 0 -> "notify.profitBooked"
+            e.booked -> "notify.lossBooked"
+            profit >= 0 -> "notify.profitPaid"
+            else -> "notify.lossPaid"
+        }
+        Text.line(this, key, listOf(Text.credits(abs(profit).toFloat()) to profitColor(profit.toFloat())))
     }
 
     private fun offloaded(fleet: TradeFleet, e: AgentEvent.Offloaded) = titled(fleet).apply {
         marketLine(e.marketId)
         Text.line(this, "notify.offloaded", listOf(Text.credits(e.revenue) to hl()))
+        Text.line(this, "notify.addedToIncome", emptyList())
     }
 
     private fun idle(fleet: TradeFleet, e: AgentEvent.Idle) = titled(fleet).apply {
@@ -95,13 +103,16 @@ class TradeNotifications(private val intelFor: (String) -> AutoTradeIntel?) : Ag
 
     private fun titled(fleet: TradeFleet) = MessageIntel(fleet.name, Misc.getBasePlayerColor())
 
-    /** Quantity and name of a single commodity; for several, how many commodities and units in all. */
-    private fun MessageIntel.goodsLine(singleKey: String, mixedKey: String, goods: List<Goods>) {
+    /** Quantity and name of a single commodity, or for several how many commodities and units in all, then the price. */
+    private fun MessageIntel.goodsLine(singleKey: String, mixedKey: String, goods: List<Goods>, price: Float) {
         val single = goods.singleOrNull()
         if (single != null) {
-            Text.line(this, singleKey, listOf(units(single.quantity) to hl(), Text.commodityName(single.commodityId) to hl()))
+            Text.line(
+                this, singleKey,
+                listOf(units(single.quantity) to hl(), Text.commodityName(single.commodityId) to hl(), Text.credits(price) to hl()),
+            )
         } else {
-            Text.line(this, mixedKey, listOf(goods.size to hl(), units(goods.sumOf { it.quantity }) to hl()))
+            Text.line(this, mixedKey, listOf(goods.size to hl(), units(goods.sumOf { it.quantity }) to hl(), Text.credits(price) to hl()))
         }
     }
 
