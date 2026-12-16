@@ -1,0 +1,543 @@
+package theinvisiblehand.transfer
+
+import com.fs.starfarer.api.Global
+import com.fs.starfarer.api.campaign.BaseCampaignEntityPickerListener
+import com.fs.starfarer.api.campaign.CampaignFleetAPI
+import com.fs.starfarer.api.campaign.CargoAPI
+import com.fs.starfarer.api.campaign.CargoPickerListener
+import com.fs.starfarer.api.campaign.CargoStackAPI
+import com.fs.starfarer.api.campaign.FleetMemberPickerListener
+import com.fs.starfarer.api.campaign.InteractionDialogAPI
+import com.fs.starfarer.api.campaign.InteractionDialogPlugin
+import com.fs.starfarer.api.campaign.OptionPanelAPI
+import com.fs.starfarer.api.campaign.SectorEntityToken
+import com.fs.starfarer.api.campaign.StarSystemAPI
+import com.fs.starfarer.api.campaign.econ.MarketAPI
+import com.fs.starfarer.api.campaign.rules.MemoryAPI
+import com.fs.starfarer.api.combat.EngagementResultAPI
+import com.fs.starfarer.api.fleet.FleetMemberAPI
+import com.fs.starfarer.api.impl.campaign.fleets.RouteLocationCalculator
+import com.fs.starfarer.api.ui.TooltipMakerAPI
+import com.fs.starfarer.api.util.Misc
+import org.lwjgl.input.Keyboard
+import theinvisiblehand.config.ModSettings
+import theinvisiblehand.core.dispatch.CargoKey
+import theinvisiblehand.core.dispatch.CargoRoom
+import theinvisiblehand.core.dispatch.DispatchMode
+import theinvisiblehand.core.dispatch.DispatchRules
+import theinvisiblehand.core.transfer.TransferDestination
+import theinvisiblehand.core.transfer.TransferLine
+import theinvisiblehand.core.transfer.TransferOrder
+import theinvisiblehand.core.transfer.TransferShip
+import theinvisiblehand.core.transfer.TransferShortfall
+import theinvisiblehand.core.transfer.TransferStage
+import theinvisiblehand.dispatch.Carrier
+import theinvisiblehand.dispatch.DestinationMenu
+import theinvisiblehand.dispatch.DestinationQuote
+import theinvisiblehand.dispatch.DispatchPricing
+import theinvisiblehand.dispatch.DispatchText
+import theinvisiblehand.game.CargoRules
+import theinvisiblehand.game.Markets
+import theinvisiblehand.game.StarsectorTradeMarkets
+import theinvisiblehand.logistics.HandoverDialog
+import theinvisiblehand.logistics.Logistics
+import theinvisiblehand.procurement.Counts
+import theinvisiblehand.text.Text
+import kotlin.math.ceil
+
+/**
+ * The storage transfer menu of one task group: the source storage, the goods and ships to move (the game's
+ * own cargo and ship pickers), where they go, and Confirm with the trips and days in its tooltip. For a
+ * group already on a transfer it shows the transfer and lets the player call it off. [back] returns to the
+ * menu this one came from; [done] runs instead once a transfer was placed or called off.
+ */
+class TransferDialog(
+    private val fleet: CampaignFleetAPI,
+    private val back: () -> Unit,
+    private val done: () -> Unit = back,
+) : InteractionDialogPlugin {
+
+    private enum class Option { SOURCE, GOODS, SHIPS, EVERYTHING, DESTINATION, TO_PLAYER, CONFIRM, CANCEL_ORDER, HANDOVER, BACK }
+
+    private lateinit var dialog: InteractionDialogAPI
+    private lateinit var destinations: DestinationMenu
+    private val manager get() = TransferManager.get()
+
+    private var source: MarketAPI? = null
+    private var goods: Map<CargoKey, Float> = emptyMap()
+    private var ships: List<FleetMemberAPI> = emptyList()
+    private var destination: TransferDestination? = null
+    private var destinationMarket: MarketAPI? = null
+
+    override fun init(dialog: InteractionDialogAPI) {
+        this.dialog = dialog
+        destinations = DestinationMenu(dialog, Destinations())
+        if (manager.orderOf(fleet.id) != null) return showExisting()
+        if (!Logistics.isFree(fleet)) {
+            dialog.textPanel.addPara(Text.get("xfer.dialog.busy"), Misc.getNegativeHighlightColor())
+            return showBackOnly()
+        }
+        dialog.textPanel.addPara(Text.get("xfer.dialog.intro"))
+        showMenu()
+    }
+
+    override fun optionSelected(optionText: String?, optionData: Any?) {
+        if (destinations.handle(optionData)) return
+        when (optionData) {
+            Option.SOURCE -> pickSource()
+            Option.GOODS -> pickGoods()
+            Option.SHIPS -> pickShips()
+            Option.EVERYTHING -> takeEverything()
+            Option.DESTINATION -> destinations.show()
+            Option.TO_PLAYER -> setDestination(TransferDestination.PLAYER, null)
+            Option.CONFIRM -> confirm()
+            Option.CANCEL_ORDER -> {
+                manager.orderOf(fleet.id)?.let { manager.cancel(it.id) }
+                dialog.textPanel.addPara(Text.get("xfer.dialog.cancelled"))
+                done()
+            }
+            Option.HANDOVER -> {
+                val order = manager.orderOf(fleet.id) ?: return back()
+                val handover = HandoverDialog(manager.handover(order.id), back = back)
+                dialog.plugin = handover
+                handover.init(dialog)
+            }
+            Option.BACK -> back()
+        }
+    }
+
+    // --- a new transfer ------------------------------------------------------------------------
+
+    private fun storageCargo(market: MarketAPI?): CargoAPI? = market?.let { Misc.getStorageCargo(it) }
+
+    private fun storedShips(market: MarketAPI?): List<FleetMemberAPI> = storageCargo(market)?.mothballedShips?.membersListCopy.orEmpty()
+
+    private fun storedGoods(market: MarketAPI?): Map<CargoKey, Float> = storageCargo(market)?.let { CargoRules.quantities(it) }.orEmpty()
+
+    private fun showMenu() {
+        val options = dialog.optionPanel
+        options.clearOptions()
+        val src = source
+        if (src == null) {
+            options.addOption(Text.get("xfer.dialog.option.sourceNone"), Option.SOURCE, Text.get("xfer.dialog.option.sourceTip"))
+        } else {
+            options.addOption(Text.format("xfer.dialog.option.source", src.name), Option.SOURCE, Text.get("xfer.dialog.option.sourceTip"))
+        }
+
+        val inStorage = storedGoods(src)
+        val goodsLabel = if (goods.isEmpty()) Text.get("xfer.dialog.option.goodsNone") else Text.format("xfer.dialog.option.goods", Counts.units(units(goods)))
+        options.addOption(goodsLabel, Option.GOODS, Text.get("xfer.dialog.option.goodsTip"))
+        if (inStorage.isEmpty()) options.setEnabled(Option.GOODS, false)
+
+        val shipsInStorage = storedShips(src)
+        val shipsLabel = if (ships.isEmpty()) Text.get("xfer.dialog.option.shipsNone") else Text.format("xfer.dialog.option.ships", Counts.ships(ships.size))
+        options.addOption(shipsLabel, Option.SHIPS, Text.get("xfer.dialog.option.shipsTip"))
+        if (shipsInStorage.isEmpty()) options.setEnabled(Option.SHIPS, false)
+
+        options.addOption(Text.get("xfer.dialog.option.everything"), Option.EVERYTHING, Text.get("xfer.dialog.option.everythingTip"))
+        if (inStorage.isEmpty() && shipsInStorage.isEmpty()) options.setEnabled(Option.EVERYTHING, false)
+
+        options.addOption(destinationLabel(), Option.DESTINATION, Text.get("xfer.dialog.option.destinationTip"))
+
+        val problems = problems()
+        options.addOption(Text.get("xfer.dialog.option.confirm"), Option.CONFIRM)
+        options.addOptionTooltipAppender(Option.CONFIRM) { info, _ -> receipt(info, problems) }
+        if (problems.isNotEmpty()) options.setEnabled(Option.CONFIRM, false)
+        options.setShortcut(Option.CONFIRM, Keyboard.KEY_RETURN, false, false, false, false)
+
+        options.addOption(Text.get("xfer.dialog.option.back"), Option.BACK)
+        options.setShortcut(Option.BACK, Keyboard.KEY_ESCAPE, false, false, false, true)
+    }
+
+    private fun destinationLabel(): String = when (destination) {
+        null -> Text.get("xfer.dialog.option.destinationNone")
+        TransferDestination.PLAYER -> Text.get("xfer.dialog.option.toPlayer")
+        TransferDestination.STORAGE -> Text.format("xfer.dialog.option.toStorage", destinationMarket?.name ?: "?")
+        TransferDestination.SELL -> Text.format("xfer.dialog.option.toMarket", destinationMarket?.name ?: "?")
+    }
+
+    private fun units(items: Map<CargoKey, Float>): Int = items.values.sum().toInt()
+
+    // --- the source ----------------------------------------------------------------------------
+
+    private fun pickSource() {
+        val markets = DispatchPricing.storageMarkets().filter { storedGoods(it).isNotEmpty() || storedShips(it).isNotEmpty() }
+        if (markets.isEmpty()) {
+            dialog.textPanel.addPara(Text.get("xfer.dialog.noSource"), Misc.getNegativeHighlightColor())
+            return showMenu()
+        }
+        val byEntity: Map<SectorEntityToken, MarketAPI> = markets.associateBy { it.primaryEntity }
+        val systems: Set<StarSystemAPI> = byEntity.keys.mapNotNull { it.starSystem }.toSet()
+        dialog.showCampaignEntityPicker(
+            Text.get("xfer.dialog.pickSourceTitle"),
+            Text.get("xfer.dialog.pickSourceSelected"),
+            Text.get("xfer.dialog.pickConfirm"),
+            Global.getSector().playerFaction,
+            byEntity.keys.toList(),
+            object : BaseCampaignEntityPickerListener() {
+                override fun pickedEntity(entity: SectorEntityToken) {
+                    val market = byEntity[entity] ?: return showMenu()
+                    setSource(market)
+                }
+
+                override fun cancelledEntityPicking() = showMenu()
+
+                override fun getSelectedTextOverrideFor(entity: SectorEntityToken): String =
+                    "${byEntity[entity]?.name ?: entity.name} - ${entity.containingLocation.nameWithTypeShort}"
+
+                // The picker's title names the storage and its system; the space below the map fits two lines.
+                override fun createInfoText(info: TooltipMakerAPI, entity: SectorEntityToken) {
+                    val market = byEntity[entity] ?: return
+                    Text.para(info, 0f, "xfer.dialog.storageHolds", Counts.units(units(storedGoods(market))), Counts.ships(storedShips(market).size))
+                    Text.para(info, LINE, "xfer.dialog.daysAway", Counts.days(RouteLocationCalculator.getTravelDays(fleet, entity)))
+                }
+
+                override fun canConfirmSelection(entity: SectorEntityToken): Boolean = entity in byEntity
+
+                override fun getFuelColorAlphaMult(): Float = 0f
+
+                override fun getFuelRangeMult(): Float = 0f
+
+                override fun getStarSystemsToShow(): Set<StarSystemAPI> = systems
+            },
+        )
+    }
+
+    private fun setSource(market: MarketAPI) {
+        if (market != source) {
+            goods = emptyMap()
+            ships = emptyList()
+            if (destination == TransferDestination.STORAGE && destinationMarket == market) {
+                destination = null
+                destinationMarket = null
+            }
+        }
+        source = market
+        Text.para(dialog.textPanel, "xfer.dialog.sourceSet", market.name, Counts.units(units(storedGoods(market))), Counts.ships(storedShips(market).size))
+        showMenu()
+    }
+
+    // --- what to move --------------------------------------------------------------------------
+
+    private fun pickGoods() {
+        val stored = storedGoods(source)
+        if (stored.isEmpty()) return showMenu()
+        val offer = Global.getFactory().createCargo(true)
+        for ((key, quantity) in stored) offer.addItems(CargoRules.itemType(key.kind), CargoRules.itemData(key), quantity)
+        offer.sort()
+        val room = Logistics.roomFor(fleet)
+        val settings = Global.getSettings()
+        dialog.showCargoPickerDialog(
+            Text.get("xfer.dialog.goodsPicker.title"),
+            Text.get("xfer.dialog.goodsPicker.confirm"),
+            Text.get("xfer.dialog.goodsPicker.cancel"),
+            false,
+            PICKER_TEXT_WIDTH,
+            settings.screenWidth * 0.75f,
+            settings.screenHeight * 0.8f,
+            offer,
+            object : CargoPickerListener {
+                override fun pickedCargo(cargo: CargoAPI) {
+                    goods = CargoRules.quantities(cargo)
+                    listGoods()
+                    showMenu()
+                }
+
+                override fun cancelledCargoSelection() = showMenu()
+
+                override fun recreateTextPanel(
+                    panel: TooltipMakerAPI,
+                    cargo: CargoAPI,
+                    pickedUp: CargoStackAPI?,
+                    pickedUpFromSource: Boolean,
+                    combined: CargoAPI,
+                ) {
+                    val load = CargoRoom(combined.spaceUsed, combined.fuel, combined.totalPersonnel.toFloat())
+                    Text.para(panel, 0f, "xfer.dialog.goodsPicker.room", DispatchText.room(room))
+                    if (destination == TransferDestination.PLAYER) {
+                        val fits = room.holds(load)
+                        panel.addPara(
+                            Text.get(if (fits) "xfer.dialog.goodsPicker.oneTrip" else "xfer.dialog.goodsPicker.tooMuch"),
+                            if (fits) Misc.getGrayColor() else Misc.getNegativeHighlightColor(), PARAGRAPH,
+                        )
+                    } else {
+                        Text.para(panel, PARAGRAPH, "xfer.dialog.goodsPicker.trips", tripsFor(load, room))
+                    }
+                }
+            },
+        )
+    }
+
+    /** Trips needed for [load] with [room] free each time, by the fullest of hold, tanks and berths. */
+    private fun tripsFor(load: CargoRoom, room: CargoRoom): Int {
+        fun need(amount: Float, free: Float): Int = if (amount <= 0f) 0 else if (free <= 0f) Int.MAX_VALUE else ceil(amount / free).toInt()
+        val trips = maxOf(need(load.cargo, room.cargo), need(load.fuel, room.fuel), need(load.personnel, room.personnel))
+        return trips.coerceIn(1, MAX_TRIPS)
+    }
+
+    private fun listGoods() {
+        if (goods.isEmpty()) {
+            dialog.textPanel.addPara(Text.get("xfer.dialog.goodsCleared"))
+            return
+        }
+        val info = dialog.textPanel.beginTooltip()
+        info.addPara(Text.get("xfer.dialog.goodsTitle"), Misc.getHighlightColor(), 0f)
+        for ((key, quantity) in goods.entries.take(LIST_LINES)) {
+            Text.para(info, 2f, "xfer.dialog.goodsLine", DispatchPricing.displayName(key), Misc.getWithDGS(quantity))
+        }
+        if (goods.size > LIST_LINES) Text.para(info, 2f, "xfer.dialog.more", goods.size - LIST_LINES)
+        dialog.textPanel.addTooltip()
+    }
+
+    private fun pickShips() {
+        val pool = storedShips(source)
+        if (pool.isEmpty()) return showMenu()
+        // A picker narrower than a few icons wraps its title and puts its buttons over the ships.
+        val columns = pool.size.coerceIn(MIN_SHIP_COLUMNS, SHIP_COLUMNS)
+        val rows = (pool.size + columns - 1) / columns
+        dialog.showFleetMemberPickerDialog(
+            Text.get("xfer.dialog.shipsPicker.title"),
+            Text.get("xfer.dialog.goodsPicker.confirm"),
+            Text.get("xfer.dialog.goodsPicker.cancel"),
+            minOf(rows, SHIP_ROWS), columns, SHIP_ICON, true, true, pool,
+            object : FleetMemberPickerListener {
+                override fun pickedFleetMembers(members: List<FleetMemberAPI>) {
+                    ships = members.toList()
+                    listShips()
+                    showMenu()
+                }
+
+                override fun cancelledFleetMemberPicking() = showMenu()
+            },
+        )
+    }
+
+    private fun listShips() {
+        if (ships.isEmpty()) {
+            dialog.textPanel.addPara(Text.get("xfer.dialog.shipsCleared"))
+            return
+        }
+        val info = dialog.textPanel.beginTooltip()
+        info.addPara(Text.get("xfer.dialog.shipsTitle"), Misc.getHighlightColor(), 0f)
+        for (member in ships.take(LIST_LINES)) info.addPara(shipLabel(member), 2f)
+        if (ships.size > LIST_LINES) Text.para(info, 2f, "xfer.dialog.more", ships.size - LIST_LINES)
+        dialog.textPanel.addTooltip()
+    }
+
+    private fun takeEverything() {
+        goods = storedGoods(source)
+        ships = storedShips(source)
+        Text.para(dialog.textPanel, "xfer.dialog.everything", Counts.units(units(goods)), Counts.ships(ships.size))
+        showMenu()
+    }
+
+    private fun shipLabel(member: FleetMemberAPI): String = Text.format("xfer.dialog.shipLabel", member.shipName, member.hullSpec.hullNameWithDashClass)
+
+    // --- where it goes -------------------------------------------------------------------------
+
+    private fun setDestination(mode: TransferDestination, market: MarketAPI?) {
+        destination = mode
+        destinationMarket = market
+        val text = dialog.textPanel
+        when (mode) {
+            TransferDestination.PLAYER -> text.addPara(Text.get("xfer.dialog.destinationPlayer"))
+            TransferDestination.STORAGE -> Text.para(text, "xfer.dialog.destinationStorage", market?.name ?: "?")
+            TransferDestination.SELL -> Text.para(text, "xfer.dialog.destinationMarket", market?.name ?: "?")
+        }
+        showMenu()
+    }
+
+    /** Why a sale cannot take the cargo as picked, or null. */
+    private fun saleBlocked(): String? = when {
+        ships.isNotEmpty() -> Text.get("xfer.dialog.problem.saleShips")
+        goods.keys.any { !saleRules().allows(it, DispatchMode.SELL) } -> Text.get("xfer.dialog.problem.saleProtected")
+        else -> null
+    }
+
+    private fun saleRules() = DispatchRules(ModSettings.current.dispatch.protectedCommodities)
+
+    /** Days from the group to the source and on to [target]. */
+    private fun daysVia(target: SectorEntityToken): Float {
+        val from = source?.primaryEntity ?: return RouteLocationCalculator.getTravelDays(fleet, target)
+        return RouteLocationCalculator.getTravelDays(fleet, from) + RouteLocationCalculator.getTravelDays(from, target)
+    }
+
+    /** Markets for the destination submenu, with "bring it to me" ahead of them. */
+    private inner class Destinations : DestinationMenu.Source {
+        override val costKey = "dispatch.dialog.tripCost"
+
+        override fun leadingOptions(options: OptionPanelAPI) {
+            options.addOption(Text.get("xfer.dialog.option.deliverToMe"), Option.TO_PLAYER, Text.get("xfer.dialog.option.deliverToMeTip"))
+        }
+
+        override fun quotes(mode: DispatchMode): List<DestinationQuote> {
+            val src = source ?: return emptyList()
+            return when (mode) {
+                DispatchMode.STORE -> DispatchPricing.storageMarkets()
+                    .filter { it.id != src.id && it.primaryEntity != null }
+                    .map { DestinationQuote(it, daysVia(it.primaryEntity), 0f, null) }
+                DispatchMode.SELL -> {
+                    if (goods.isEmpty() || saleBlocked() != null) return emptyList()
+                    DispatchPricing.rankMarkets(Carrier.TaskGroup(fleet), src.primaryEntity, goods).mapNotNull { choice ->
+                        Markets.byId(choice.marketId)?.takeIf { it.primaryEntity != null }
+                            ?.let { DestinationQuote(it, daysVia(it.primaryEntity), choice.travelCost, choice.estimatedProfit) }
+                    }
+                }
+            }
+        }
+
+        override fun saleUnknown(): String? = if (goods.isEmpty() && ships.isEmpty()) Text.get("xfer.dialog.problem.empty") else null
+
+        override fun noneLeft(mode: DispatchMode): String? = when (mode) {
+            DispatchMode.SELL -> saleBlocked() ?: if (source == null) Text.get("xfer.dialog.problem.noSource") else null
+            DispatchMode.STORE -> if (source == null) Text.get("xfer.dialog.problem.noSource") else Text.get("xfer.dialog.noOtherStorage")
+        }
+
+        override fun notes(mode: DispatchMode): List<String> =
+            listOf(Text.get(if (mode == DispatchMode.STORE) "xfer.dialog.storeNote" else "xfer.dialog.sellNote"))
+
+        override fun chosen(mode: DispatchMode, market: MarketAPI) =
+            setDestination(if (mode == DispatchMode.STORE) TransferDestination.STORAGE else TransferDestination.SELL, market)
+
+        override fun back() = showMenu()
+    }
+
+    // --- confirm -------------------------------------------------------------------------------
+
+    private fun problems(): List<String> {
+        val out = ArrayList<String>()
+        val src = source
+        if (src == null) out += Text.get("xfer.dialog.problem.noSource")
+        if (goods.isEmpty() && ships.isEmpty()) out += Text.get("xfer.dialog.problem.empty")
+        when (destination) {
+            null -> out += Text.get("xfer.dialog.problem.noDestination")
+            TransferDestination.STORAGE -> {
+                val market = destinationMarket
+                if (market == null || !Misc.playerHasStorageAccess(market)) out += Text.get("xfer.dialog.problem.noStorage")
+                if (market != null && market == src) out += Text.get("xfer.dialog.problem.sameStorage")
+            }
+            TransferDestination.SELL -> saleBlocked()?.let { out += it }
+            TransferDestination.PLAYER -> Unit
+        }
+        return out
+    }
+
+    private fun lines(): List<TransferLine> = goods.map { (key, quantity) -> TransferLine(key.kind, key.id, key.data, DispatchPricing.displayName(key), quantity) }
+
+    private fun transferShips(): List<TransferShip> = ships.map { TransferShip(it.id, shipLabel(it), it.fuelUse) }
+
+    /** Trips the cargo takes and what the one trip to the player leaves behind, worked out as the order will. */
+    private class Preview(val trips: Int, val leftBehind: List<String>)
+
+    private fun preview(to: TransferDestination): Preview {
+        val src = source ?: return Preview(1, emptyList())
+        val order = TransferOrder("preview", fleet.id, 0L, src.id, lines(), emptyList()).apply { destination = to }
+        val stock = goods.toMutableMap()
+        val room = Logistics.roomFor(fleet)
+        var trips = 0
+        while (order.hasMoreToMove() && trips < MAX_TRIPS) {
+            val loaded = order.loadTrip({ stock[it] ?: 0f }, room) { CargoRules.load(mapOf(it to 1f)) }
+            if (loaded.isEmpty()) break
+            for ((key, quantity) in loaded) stock[key] = (stock[key] ?: 0f) - quantity
+            order.manifest.clear()
+            trips++
+        }
+        val left = order.lines.filter { it.shortfall == TransferShortfall.NO_ROOM || it.remaining > 0f }.map { it.name }
+        return Preview(maxOf(trips, 1), left)
+    }
+
+    private fun receipt(info: TooltipMakerAPI, problems: List<String>) {
+        val bad = Misc.getNegativeHighlightColor()
+        val src = source
+        val to = destination
+        val target = when (to) {
+            TransferDestination.PLAYER -> Global.getSector().playerFleet
+            TransferDestination.STORAGE, TransferDestination.SELL -> destinationMarket?.primaryEntity
+            null -> null
+        }
+        if (problems.isEmpty() && src != null && to != null && target != null) {
+            val p = preview(to)
+            val toSource = RouteLocationCalculator.getTravelDays(fleet, src.primaryEntity)
+            val leg = RouteLocationCalculator.getTravelDays(src.primaryEntity, target)
+            Text.para(info, 0f, "xfer.dialog.receipt.load", src.name, Counts.units(units(goods)), Counts.ships(ships.size))
+            Text.para(info, LINE, "xfer.dialog.receipt.firstDelivery", Counts.days(toSource + leg))
+            if (p.trips > 1) Text.para(info, LINE, "xfer.dialog.receipt.allMoved", Counts.days(toSource + leg + (p.trips - 1) * 2f * leg), p.trips)
+            val fuelPerLy = ships.sumOf { it.fuelUse.toDouble() }.toFloat()
+            if (fuelPerLy > 0f) {
+                val fuel = fuelPerLy * Misc.getDistanceLY(src.primaryEntity, target)
+                val price = StarsectorTradeMarkets.forFaction(Global.getSector().playerFaction).unitCosts().fuel
+                Text.para(info, PARAGRAPH, "xfer.dialog.receipt.tow", Math.round(fuel), Text.credits(fuel * price))
+            }
+            if (to == TransferDestination.SELL) {
+                Destinations().quotes(DispatchMode.SELL).firstOrNull { it.market == destinationMarket }?.net?.let {
+                    Text.para(info, LINE, "xfer.dialog.receipt.sale", Text.credits(it))
+                }
+            }
+            for (name in p.leftBehind.take(LIST_LINES)) Text.para(info, LINE, "xfer.dialog.receipt.leftBehind", name, highlight = bad)
+            info.addPara(Text.get("xfer.dialog.receipt.onArrival"), Misc.getGrayColor(), PARAGRAPH)
+        }
+        for ((i, problem) in problems.withIndex()) info.addPara(problem, bad, if (i == 0) 0f else LINE)
+    }
+
+    private fun confirm() {
+        val src = source ?: return showMenu()
+        val to = destination ?: return showMenu()
+        if (problems().isNotEmpty()) return showMenu()
+        val order = manager.place(fleet, src, lines(), transferShips(), to, destinationMarket?.id)
+        val text = dialog.textPanel
+        if (order.stage == TransferStage.WAITING_FOR_GROUP) text.addPara(Text.get("xfer.dialog.placedWaiting")) else Text.para(text, "xfer.dialog.placed", src.name)
+        done()
+    }
+
+    // --- a transfer already running ------------------------------------------------------------
+
+    private fun showExisting() {
+        val order = manager.orderOf(fleet.id) ?: return showBackOnly()
+        val text = dialog.textPanel
+        Text.para(text, "xfer.dialog.existing", Markets.byId(order.sourceMarketId)?.name ?: order.sourceMarketId)
+        for (line in order.lines.take(LIST_LINES)) Text.para(text, "xfer.dialog.existingLine", line.name, Misc.getWithDGS(line.taken), Misc.getWithDGS(line.wanted))
+        if (order.lines.size > LIST_LINES) Text.para(text, "xfer.dialog.more", order.lines.size - LIST_LINES)
+        if (order.ships.isNotEmpty()) Text.para(text, "xfer.dialog.existingShips", Counts.ships(order.ships.size))
+        val options = dialog.optionPanel
+        options.clearOptions()
+        // Nexerelin's command menu also works from afar; goods change hands only next to the player.
+        if (manager.handover(order.id).haul() != null) options.addOption(Text.get("xfer.handover.option.open"), Option.HANDOVER)
+        if (order.stage == TransferStage.WAITING_FOR_GROUP || order.stage == TransferStage.PICKING_UP || order.stage == TransferStage.DELIVERING) {
+            options.addOption(Text.get("xfer.dialog.option.cancelOrder"), Option.CANCEL_ORDER, Text.get("xfer.dialog.option.cancelOrderTip"))
+            options.addOptionConfirmation(
+                Option.CANCEL_ORDER, Text.get("xfer.intel.cancelConfirm"), Text.get("xfer.dialog.option.cancelYes"), Text.get("xfer.dialog.option.back"),
+            )
+        }
+        options.addOption(Text.get("xfer.dialog.option.back"), Option.BACK)
+        options.setShortcut(Option.BACK, Keyboard.KEY_ESCAPE, false, false, false, true)
+    }
+
+    private fun showBackOnly() {
+        val options = dialog.optionPanel
+        options.clearOptions()
+        options.addOption(Text.get("xfer.dialog.option.back"), Option.BACK)
+        options.setShortcut(Option.BACK, Keyboard.KEY_ESCAPE, false, false, false, true)
+    }
+
+    override fun optionMousedOver(optionText: String?, optionData: Any?) = Unit
+
+    override fun advance(amount: Float) = Unit
+
+    override fun backFromEngagement(battleResult: EngagementResultAPI?) = Unit
+
+    override fun getContext(): Any? = null
+
+    override fun getMemoryMap(): MutableMap<String, MemoryAPI> = mutableMapOf()
+
+    private companion object {
+        const val LINE = 3f
+        const val PARAGRAPH = 10f
+        const val LIST_LINES = 12
+        const val MAX_TRIPS = 99
+        const val PICKER_TEXT_WIDTH = 320f
+        const val SHIP_COLUMNS = 8
+        const val MIN_SHIP_COLUMNS = 5
+        const val SHIP_ROWS = 4
+        const val SHIP_ICON = 80f
+    }
+}

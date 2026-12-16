@@ -23,6 +23,8 @@
     "idle": true,
     "relocation": true,
     "dispatch": true,
+    "procurement": true,
+    "transfer": true,
     "firstPurchase": true,
     "summaryDays": 7
   },
@@ -43,6 +45,11 @@
     "courierStoreFeePerUnitLy": 0.25,
     "courierFreighterPoints": 40,
     "useTradingTaskGroups": true
+  },
+
+  # --- Procurement ---
+  "procurement": {
+    "priceTolerancePercent": 10
   },
 
   # --- Route search ---

@@ -1,0 +1,143 @@
+package theinvisiblehand.core.procurement
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import theinvisiblehand.core.dispatch.CargoRoom
+import kotlin.math.hypot
+
+class PurchasePlannerTest {
+    /** Markets on a plane; the task group starts at the origin; a day and a light-year per unit of distance. */
+    private class Plane(private val at: Map<String, Pair<Float, Float>>) : TravelTimes {
+        private fun distance(from: String?, to: String): Float {
+            val (x0, y0) = from?.let { at.getValue(it) } ?: (0f to 0f)
+            val (x1, y1) = at.getValue(to)
+            return hypot(x1 - x0, y1 - y0)
+        }
+
+        override fun days(from: String?, to: String) = distance(from, to)
+
+        override fun ly(from: String?, to: String) = distance(from, to)
+    }
+
+    private val noRoomNeeded = CargoRoom(0f, 0f, 0f)
+    private val plenty = CargoRoom(10_000f, 10_000f, 10_000f)
+
+    private fun planner(at: Map<String, Pair<Float, Float>>, costPerDay: Float = 100f) = PurchasePlanner(Plane(at), costPerDay, 0f)
+
+    private fun PlannedRoute.units(market: String, line: String) =
+        stops.filter { it.marketId == market }.flatMap { it.purchases }.filter { it.lineId == line }.sumOf { it.quantity }
+
+    @Test
+    fun `a cheaper offer is not worth a detour that costs more than it saves`() {
+        val at = mapOf("near" to (1f to 0f), "far" to (50f to 0f))
+        val offers = listOf(Offer("near", "open", "gun", 2, 1_000f), Offer("far", "open", "gun", 2, 900f))
+        val route = planner(at).plan(listOf(Want("gun", 2, noRoomNeeded)), offers, plenty, endMarketId = null)
+        // The far market saves 200 credits but adds 49 days at 100 credits a day.
+        assertEquals(listOf("near"), route.stops.map { it.marketId })
+    }
+
+    @Test
+    fun `a cheaper offer wins once its savings outweigh the detour`() {
+        val at = mapOf("near" to (1f to 0f), "far" to (3f to 0f))
+        val offers = listOf(Offer("near", "open", "gun", 2, 10_000f), Offer("far", "open", "gun", 2, 5_000f))
+        val route = planner(at).plan(listOf(Want("gun", 2, noRoomNeeded)), offers, plenty, endMarketId = null)
+        assertEquals(listOf("far"), route.stops.map { it.marketId })
+        assertEquals(10_000f, route.goodsCost)
+    }
+
+    @Test
+    fun `a line short at its cheapest market is filled from the next`() {
+        val at = mapOf("a" to (1f to 0f), "b" to (2f to 0f))
+        val offers = listOf(Offer("a", "open", "gun", 3, 1_000f), Offer("b", "open", "gun", 10, 1_100f))
+        val route = planner(at).plan(listOf(Want("gun", 5, noRoomNeeded)), offers, plenty, endMarketId = null)
+        assertEquals(3, route.units("a", "gun"))
+        assertEquals(2, route.units("b", "gun"))
+        assertTrue(route.unsold.isEmpty())
+    }
+
+    @Test
+    fun `a line split across markets is quoted at its dearest stop`() {
+        val at = mapOf("a" to (1f to 0f), "b" to (2f to 0f))
+        val offers = listOf(Offer("a", "open", "metals", 600, 100f), Offer("b", "open", "metals", 1_000, 130f))
+        val route = planner(at).plan(listOf(Want("metals", 1_000, noRoomNeeded)), offers, plenty, endMarketId = null)
+        // An average quote (112) would put market b outside a 10 percent tolerance although the player agreed to it.
+        assertEquals(mapOf("metals" to 130f), route.quotes())
+    }
+
+    @Test
+    fun `a line tied to one market reports what that market no longer has`() {
+        val at = mapOf("yard" to (1f to 0f), "other" to (2f to 0f))
+        val offers = listOf(Offer("yard", "military", "lances", 1, 30_000f), Offer("other", "military", "lances", 5, 25_000f))
+        val route = planner(at).plan(listOf(Want("lances", 3, noRoomNeeded, marketId = "yard")), offers, plenty, endMarketId = null)
+        assertEquals(1, route.units("yard", "lances"))
+        assertEquals(0, route.units("other", "lances"))
+        assertEquals(mapOf("lances" to 2), route.unsold)
+    }
+
+    @Test
+    fun `goods ride along to a market a ship already requires`() {
+        val at = mapOf("shipyard" to (5f to 0f), "elsewhere" to (1f to 4f))
+        val offers = listOf(
+            Offer("shipyard", "military", "ship", 1, 80_000f),
+            Offer("shipyard", "open", "gun", 4, 1_050f),
+            Offer("elsewhere", "open", "gun", 4, 1_000f),
+        )
+        val wants = listOf(Want("ship", 1, noRoomNeeded, marketId = "shipyard"), Want("gun", 4, noRoomNeeded))
+        val route = planner(at).plan(wants, offers, plenty, endMarketId = null)
+        assertEquals(listOf("shipyard"), route.stops.map { it.marketId })
+        assertEquals(4, route.units("shipyard", "gun"))
+    }
+
+    @Test
+    fun `what is not for sale or does not fit aboard is reported, the rest still planned`() {
+        val at = mapOf("a" to (1f to 0f))
+        val offers = listOf(Offer("a", "open", "metals", 1_000, 30f))
+        val room = CargoRoom(cargo = 300f, fuel = 0f, personnel = 0f)
+        val wants = listOf(Want("metals", 500, CargoRoom(1f, 0f, 0f)), Want("gun", 2, noRoomNeeded))
+        val route = planner(at).plan(wants, offers, room, endMarketId = null)
+        assertEquals(300, route.units("a", "metals"))
+        assertEquals(mapOf("metals" to 200), route.noRoom)
+        assertEquals(mapOf("gun" to 2), route.unsold)
+    }
+
+    @Test
+    fun `room taken by one line is no longer free for the next`() {
+        val at = mapOf("a" to (1f to 0f))
+        val offers = listOf(Offer("a", "open", "metals", 1_000, 30f), Offer("a", "open", "fuel", 1_000, 25f), Offer("a", "open", "supplies", 1_000, 100f))
+        val room = CargoRoom(cargo = 300f, fuel = 100f, personnel = 0f)
+        val wants = listOf(
+            Want("metals", 200, CargoRoom(1f, 0f, 0f)),
+            Want("fuel", 150, CargoRoom(0f, 1f, 0f)),
+            Want("supplies", 200, CargoRoom(1f, 0f, 0f)),
+        )
+        val route = planner(at).plan(wants, offers, room, endMarketId = null)
+        assertEquals(200, route.units("a", "metals"))
+        assertEquals(100, route.units("a", "fuel"))
+        assertEquals(100, route.units("a", "supplies"))
+        assertEquals(mapOf("fuel" to 50, "supplies" to 100), route.noRoom)
+    }
+
+    @Test
+    fun `stops are visited in an order without backtracking, and the trip ends at the storage`() {
+        val at = mapOf("m3" to (3f to 0f), "m1" to (1f to 0f), "m2" to (2f to 0f), "home" to (4f to 0f))
+        val offers = listOf(
+            Offer("m3", "military", "s3", 1, 1f),
+            Offer("m1", "military", "s1", 1, 1f),
+            Offer("m2", "military", "s2", 1, 1f),
+        )
+        val wants = listOf("s3" to "m3", "s1" to "m1", "s2" to "m2").map { (line, market) -> Want(line, 1, noRoomNeeded, marketId = market) }
+        val route = planner(at).plan(wants, offers, plenty, endMarketId = "home")
+        assertEquals(listOf("m1", "m2", "m3"), route.stops.map { it.marketId })
+        assertEquals(4f, route.days, 1e-3f)
+    }
+
+    @Test
+    fun `units fitting counts only the kinds of room a unit takes`() {
+        val room = CargoRoom(cargo = 10.5f, fuel = 0f, personnel = 3f)
+        assertEquals(5, PurchasePlanner.unitsFitting(room, CargoRoom(2f, 0f, 0f)))
+        assertEquals(3, PurchasePlanner.unitsFitting(room, CargoRoom(0f, 0f, 1f)))
+        assertEquals(0, PurchasePlanner.unitsFitting(room, CargoRoom(0f, 1f, 0f)))
+        assertEquals(Int.MAX_VALUE, PurchasePlanner.unitsFitting(room, CargoRoom(0f, 0f, 0f)))
+    }
+}

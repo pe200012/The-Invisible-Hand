@@ -53,6 +53,13 @@ data class NotificationSettings(
     val idle: Boolean,
     val relocation: Boolean,
     val dispatch: Boolean,
+    val procurement: Boolean,
+    val transfer: Boolean,
+)
+
+data class ProcurementSettings(
+    /** A task group skips goods whose price rose more than this share above the price it planned with. */
+    val priceTolerance: Float,
 )
 
 data class DispatchSettings(
@@ -102,6 +109,7 @@ data class TIHSettings(
     val idle: IdleSettings,
     val notifications: NotificationSettings,
     val dispatch: DispatchSettings,
+    val procurement: ProcurementSettings,
     val behavior: BehaviorSettings,
 ) {
     companion object {
@@ -152,6 +160,8 @@ data class TIHSettings(
                     idle = s[D.NOTIFY_IDLE],
                     relocation = s[D.NOTIFY_RELOCATION],
                     dispatch = s[D.NOTIFY_DISPATCH],
+                    procurement = s[D.NOTIFY_PROCUREMENT],
+                    transfer = s[D.NOTIFY_TRANSFER],
                 ),
                 dispatch = DispatchSettings(
                     maxActive = s[D.DISPATCH_MAX_ACTIVE],
@@ -168,6 +178,9 @@ data class TIHSettings(
                     courierStoreFeePerUnitLy = s[D.DISPATCH_COURIER_STORE_FEE].toFloat(),
                     courierFreighterPoints = s[D.DISPATCH_COURIER_FREIGHTER_POINTS],
                     useTradingTaskGroups = s[D.DISPATCH_USE_TRADING_GROUPS],
+                ),
+                procurement = ProcurementSettings(
+                    priceTolerance = (s[D.PROCUREMENT_PRICE_TOLERANCE_PERCENT] / 100.0).toFloat(),
                 ),
                 behavior = BehaviorSettings(
                     payTariffs = s[D.PAY_TARIFFS],

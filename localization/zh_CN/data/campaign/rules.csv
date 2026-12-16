@@ -1,6 +1,6 @@
 id,trigger,conditions,script,text,options,notes
-tih_commandSF_tradeOpt,Nex_CommandSFOptions,!$entity.tih_trading,"SetTooltip tih_autoTrade_menu ""开始自动贸易（立即开始或从指定市场出发），并设置找不到贸易机会时的待命地点。""",,7:tih_autoTrade_menu:自动贸易,
-tih_commandSF_tradeOptActive,Nex_CommandSFOptions,$entity.tih_trading,"SetTooltip tih_autoTrade_menu ""停止自动贸易，或设置找不到贸易机会时的待命地点。""",,7:tih_autoTrade_menu:自动贸易,
+tih_commandSF_tradeOpt,Nex_CommandSFOptions,!$entity.tih_trading,"SetTooltip tih_autoTrade_menu ""开始自动贸易（立即开始或从指定市场出发）、设置找不到贸易机会时的待命地点、让它在全星域采购舰船、武器和货物，或搬运你某个仓库里的东西。""",,7:tih_autoTrade_menu:后勤与贸易,
+tih_commandSF_tradeOptActive,Nex_CommandSFOptions,$entity.tih_trading,"SetTooltip tih_autoTrade_menu ""停止自动贸易、设置找不到贸易机会时的待命地点、让它在全星域采购舰船、武器和货物，或搬运你某个仓库里的东西。""",,7:tih_autoTrade_menu:后勤与贸易,
 tih_commandSF_menu,DialogOptionSelected,$option == tih_autoTrade_menu,TIH_AutoTrade menu,,,
 tih_commandSF_start,DialogOptionSelected,$option == tih_autoTrade_start,TIH_AutoTrade start,,,
 tih_commandSF_startAt,DialogOptionSelected,$option == tih_autoTrade_startAt,TIH_AutoTrade startAt,,,
@@ -9,10 +9,13 @@ tih_commandSF_setIdle,DialogOptionSelected,$option == tih_autoTrade_setIdle,TIH_
 tih_commandSF_clearIdle,DialogOptionSelected,$option == tih_autoTrade_clearIdle,TIH_AutoTrade clearIdle,,,
 tih_commandSF_idle,DialogOptionSelected,$option == tih_autoTrade_idle,TIH_AutoTrade idle,,,
 tih_commandSF_back,DialogOptionSelected,$option == tih_autoTrade_back,TIH_AutoTrade back,,,
-tih_sfCommLink_dispatch,OpenCommLink,"$faction.id == ""player""
+tih_commandSF_procure,DialogOptionSelected,$option == tih_procure_menu,TIH_Procurement menu,,,
+tih_commandSF_transfer,DialogOptionSelected,$option == tih_transfer_menu,TIH_Transfer menu,,,
+tih_sfCommLink,OpenCommLink,"$faction.id == ""player""
 $entity.nex_sfIntel != null score:1000
 !$entity.nex_specialforces_npc
 !$nex_remoteCommand
 !$tih_commLinkInner
-TIH_LootDispatch carrying",TIH_LootDispatch commLink,,,
+TIH_CommLink applies",TIH_CommLink show,,,
 tih_commandSF_dispatch,DialogOptionSelected,$option == tih_dispatch_orders,TIH_LootDispatch orders,,,
+tih_commandSF_handover,DialogOptionSelected,$option == tih_handover,TIH_Handover,,,

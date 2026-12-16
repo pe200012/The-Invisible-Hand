@@ -18,12 +18,14 @@ import theinvisiblehand.autotrade.AutoTradeManager
 import theinvisiblehand.autotrade.AutoTradeManager.StartResult
 import theinvisiblehand.config.ModSettings
 import theinvisiblehand.game.Markets
+import theinvisiblehand.logistics.Logistics
 import theinvisiblehand.text.Text
 
 /**
  * `TIH_AutoTrade menu|start|startAt|stop|idle|setIdle|clearIdle|back`, used by the special task group
- * command menu in rules.csv. `menu` shows the auto-trade submenu, `idle` the idle location's submenu and
- * `back` returns from it; the other commands are their options.
+ * command menu in rules.csv. `menu` shows the logistics and trade submenu, `idle` the idle location's
+ * submenu and `back` returns from it; the other commands are their options. The submenu's procurement and
+ * transfer options go to [TIH_Procurement] and [TIH_Transfer].
  * Found through `ruleCommandPackages` in data/config/settings.json.
  */
 class TIH_AutoTrade : BaseCommandPlugin() {
@@ -81,28 +83,6 @@ class TIH_AutoTrade : BaseCommandPlugin() {
         }
     }
 
-    /** Start or stop, and the idle location. [describe] first says where the task group waits while idle. */
-    private fun showMenu(dialog: InteractionDialogAPI, fleet: CampaignFleetAPI, describe: Boolean) {
-        val manager = AutoTradeManager.get()
-        val idle = manager.idleMarket(fleet)
-        if (describe) describeIdle(dialog, idle)
-        val options = dialog.optionPanel
-        options.clearOptions()
-        if (manager.isTrading(fleet.id)) {
-            options.addOption(Text.get("command.option.stop"), OPTION_STOP, Text.get("command.option.stopTip"))
-        } else {
-            options.addOption(Text.get("command.option.start"), OPTION_START, Text.get("command.option.startTip"))
-            options.addOption(Text.get("command.option.startAt"), OPTION_START_AT, Text.get("command.option.startAtTip"))
-        }
-        if (idle == null) {
-            options.addOption(Text.get("command.option.setIdle"), OPTION_SET_IDLE, Text.get("command.option.setIdleTip"))
-        } else {
-            options.addOption(Text.format("command.option.idle", idle.name), OPTION_IDLE, Text.get("command.option.idleTip"))
-        }
-        options.addOption(Text.get("command.option.back"), NEX_COMMAND_MENU)
-        options.setShortcut(NEX_COMMAND_MENU, Keyboard.KEY_ESCAPE, false, false, false, true)
-    }
-
     /** Another idle location, or none. */
     private fun showIdleMenu(dialog: InteractionDialogAPI) {
         val options = dialog.optionPanel
@@ -113,21 +93,6 @@ class TIH_AutoTrade : BaseCommandPlugin() {
         options.setShortcut(OPTION_BACK, Keyboard.KEY_ESCAPE, false, false, false, true)
     }
 
-    private fun describeIdle(dialog: InteractionDialogAPI, idle: MarketAPI?) {
-        val text = dialog.textPanel
-        val settings = ModSettings.current.idle
-        when {
-            idle != null -> Text.para(text, "command.idleAt", idle.name)
-            settings.relocationEnabled -> Text.para(text, "command.idleNoneRelocates", Math.round(settings.relocateAfterDays))
-            else -> text.addPara(Text.get("command.idleNone"))
-        }
-    }
-
-    /** Nexerelin's task group command menu, which the submenu came from. */
-    private fun showCommands(dialog: InteractionDialogAPI, memoryMap: Map<String, MemoryAPI>) {
-        FireAll.fire(null, dialog, memoryMap, NEX_COMMAND_OPTIONS)
-    }
-
     private fun report(dialog: InteractionDialogAPI, result: StartResult, stagingName: String?) {
         val text = dialog.textPanel
         when (result) {
@@ -136,6 +101,7 @@ class TIH_AutoTrade : BaseCommandPlugin() {
                 else Text.para(text, "command.startedAt", stagingName)
             StartResult.ALREADY_TRADING -> text.addPara(Text.get("command.alreadyTrading"))
             StartResult.NOT_A_TASK_GROUP -> text.addPara(Text.get("command.notTaskGroup"), Misc.getNegativeHighlightColor())
+            StartResult.BUYING -> text.addPara(Text.get("command.option.startBuying"), Misc.getNegativeHighlightColor())
         }
     }
 
@@ -188,18 +154,68 @@ class TIH_AutoTrade : BaseCommandPlugin() {
         )
     }
 
-    private companion object {
-        /** Option ids; rules.csv routes each to one of the commands above. */
-        const val OPTION_START = "tih_autoTrade_start"
-        const val OPTION_START_AT = "tih_autoTrade_startAt"
-        const val OPTION_STOP = "tih_autoTrade_stop"
-        const val OPTION_IDLE = "tih_autoTrade_idle"
-        const val OPTION_SET_IDLE = "tih_autoTrade_setIdle"
-        const val OPTION_CLEAR_IDLE = "tih_autoTrade_clearIdle"
-        const val OPTION_BACK = "tih_autoTrade_back"
+    companion object {
+        /** Option ids; rules.csv routes each to one of the commands above, or to TIH_Procurement and TIH_Transfer. */
+        private const val OPTION_START = "tih_autoTrade_start"
+        private const val OPTION_START_AT = "tih_autoTrade_startAt"
+        private const val OPTION_STOP = "tih_autoTrade_stop"
+        private const val OPTION_IDLE = "tih_autoTrade_idle"
+        private const val OPTION_SET_IDLE = "tih_autoTrade_setIdle"
+        private const val OPTION_CLEAR_IDLE = "tih_autoTrade_clearIdle"
+        private const val OPTION_BACK = "tih_autoTrade_back"
+        private const val OPTION_PROCURE = "tih_procure_menu"
+        private const val OPTION_TRANSFER = "tih_transfer_menu"
 
         /** Nexerelin's "Give orders" option and the trigger that fills its menu. */
-        const val NEX_COMMAND_MENU = "nex_commandSF_main"
-        const val NEX_COMMAND_OPTIONS = "Nex_CommandSFOptions"
+        private const val NEX_COMMAND_MENU = "nex_commandSF_main"
+        private const val NEX_COMMAND_OPTIONS = "Nex_CommandSFOptions"
+
+        /**
+         * Start or stop auto-trading, the idle location, procurement and transfers. [describe] first says where the task
+         * group waits while idle.
+         */
+        fun showMenu(dialog: InteractionDialogAPI, fleet: CampaignFleetAPI, describe: Boolean) {
+            val manager = AutoTradeManager.get()
+            val idle = manager.idleMarket(fleet)
+            if (describe) describeIdle(dialog, idle)
+            val options = dialog.optionPanel
+            options.clearOptions()
+            if (manager.isTrading(fleet.id)) {
+                options.addOption(Text.get("command.option.stop"), OPTION_STOP, Text.get("command.option.stopTip"))
+            } else if (Logistics.holds(fleet.id)) {
+                val tip = Text.get("command.option.startBuying")
+                options.addOption(Text.get("command.option.start"), OPTION_START, tip)
+                options.addOption(Text.get("command.option.startAt"), OPTION_START_AT, tip)
+                options.setEnabled(OPTION_START, false)
+                options.setEnabled(OPTION_START_AT, false)
+            } else {
+                options.addOption(Text.get("command.option.start"), OPTION_START, Text.get("command.option.startTip"))
+                options.addOption(Text.get("command.option.startAt"), OPTION_START_AT, Text.get("command.option.startAtTip"))
+            }
+            if (idle == null) {
+                options.addOption(Text.get("command.option.setIdle"), OPTION_SET_IDLE, Text.get("command.option.setIdleTip"))
+            } else {
+                options.addOption(Text.format("command.option.idle", idle.name), OPTION_IDLE, Text.get("command.option.idleTip"))
+            }
+            options.addOption(Text.get("command.option.procure"), OPTION_PROCURE, Text.get("command.option.procureTip"))
+            options.addOption(Text.get("command.option.transfer"), OPTION_TRANSFER, Text.get("command.option.transferTip"))
+            options.addOption(Text.get("command.option.back"), NEX_COMMAND_MENU)
+            options.setShortcut(NEX_COMMAND_MENU, Keyboard.KEY_ESCAPE, false, false, false, true)
+        }
+
+        /** Nexerelin's task group command menu, which the submenu came from. */
+        fun showCommands(dialog: InteractionDialogAPI, memoryMap: Map<String, MemoryAPI>) {
+            FireAll.fire(null, dialog, memoryMap, NEX_COMMAND_OPTIONS)
+        }
+
+        private fun describeIdle(dialog: InteractionDialogAPI, idle: MarketAPI?) {
+            val text = dialog.textPanel
+            val settings = ModSettings.current.idle
+            when {
+                idle != null -> Text.para(text, "command.idleAt", idle.name)
+                settings.relocationEnabled -> Text.para(text, "command.idleNoneRelocates", Math.round(settings.relocateAfterDays))
+                else -> text.addPara(Text.get("command.idleNone"))
+            }
+        }
     }
 }

@@ -13,3 +13,18 @@ theinvisiblehand.core.dispatch.DispatchMode = SELL STORE
 theinvisiblehand.core.dispatch.CarrierKind = COURIER TASK_GROUP
 theinvisiblehand.core.dispatch.ManifestLine: kind id data quantity
 theinvisiblehand.core.dispatch.CargoKind = COMMODITY WEAPON FIGHTER SPECIAL
+theinvisiblehand.core.procurement.ProcurementOrder: id fleetId placedAt stage delivery storageMarketId lines stops manifest towedShipIds purchases spent towFuel towFeePaid lastHyperX lastHyperY trackingHyper handedUnits handedShips storedUnits storedShips storedAtName +hailed
+theinvisiblehand.core.procurement.OrderStage = WAITING_FOR_GROUP BUYING DELIVERING WITH_PLAYER
+theinvisiblehand.core.procurement.Delivery = STORAGE PLAYER
+theinvisiblehand.core.procurement.OrderLine: id kind data name wanted quotedUnitPrice itemId marketId fuelPerLy replacementName bought spent dropped shortfall
+theinvisiblehand.core.procurement.Stop: marketId purchases
+theinvisiblehand.core.procurement.Purchase: timestamp marketName lineId quantity cost
+theinvisiblehand.core.procurement.Shortfall = SOLD_OUT TOO_EXPENSIVE UNAFFORDABLE NO_ROOM CANCELLED NOT_ALLOWED
+theinvisiblehand.core.procurement.PlannedPurchase: lineId submarketId quantity unitPrice
+theinvisiblehand.core.transfer.TransferOrder: id fleetId placedAt sourceMarketId stage destination destinationMarketId lines ships trips revenue unitsSold returnedUnits manifest towedShipIds towFuel towFeePaid lastHyperX lastHyperY trackingHyper handedUnits handedShips storedUnits storedShips storedAtName +hailed
+theinvisiblehand.core.transfer.TransferStage = WAITING_FOR_GROUP PICKING_UP DELIVERING WITH_PLAYER RETURNING
+theinvisiblehand.core.transfer.TransferDestination = STORAGE PLAYER SELL
+theinvisiblehand.core.transfer.TransferLine: kind id data name wanted taken dropped shortfall
+theinvisiblehand.core.transfer.TransferShortfall = GONE NO_ROOM UNSOLD CANCELLED
+theinvisiblehand.core.transfer.TransferShip: memberId name fuelPerLy state
+theinvisiblehand.core.transfer.TransferShipState = WAITING TOWED DELIVERED GONE CANCELLED RETURNED

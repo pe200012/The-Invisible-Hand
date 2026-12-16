@@ -25,6 +25,11 @@ class AgentContext(
     val events: AgentEventSink,
     /** Receives search diagnostics when planning fails; the game layer logs them. */
     val diagnosticsLog: (TradeFleet, SearchDiagnostics) -> Unit = { _, _ -> },
+    /**
+     * Another order waits for the fleet's holds: it finishes the leg it carries and then plans, relocates
+     * and starts queued legs no more, so the holds are empty when the order looks.
+     */
+    val windDown: Boolean = false,
 )
 
 /** How an agent sees the other fleets. */
@@ -212,6 +217,10 @@ class AutoTradeAgent(
             enter(AgentPhase.OFFLOADING, target = null)
             return
         }
+        if (ctx.windDown) {
+            fleet.hold(ctx.markets.nearestAccessible(fleet), Activity.WaitingToPlan)
+            return
+        }
         if (phase == AgentPhase.IDLE && shouldRelocate(fleet, ctx)) {
             startRelocation(fleet, ctx)
             return
@@ -364,7 +373,7 @@ class AutoTradeAgent(
         costOnAccount = false
         leg = null
         val next = queued.firstOrNull()
-        if (next != null && next.sourceId == l.destId) {
+        if (next != null && next.sourceId == l.destId && !ctx.windDown) {
             queued.removeAt(0)
             leg = next
             legStartedAt = ctx.clock.now()

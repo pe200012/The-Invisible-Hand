@@ -6,6 +6,13 @@ theinvisiblehand.autotrade.AutoTradeIntel: fleetId fleetName stopReasonKey
 theinvisiblehand.AutoTradeTask: tradeActionText
 theinvisiblehand.dispatch.LootHaulTask: actionText previousTask
 theinvisiblehand.dispatch.LootDispatchIntel: recordId endKey destination +result
+theinvisiblehand.procurement.ProcurementManager: orders
+theinvisiblehand.procurement.ProcurementTask: actionText previousTask
+theinvisiblehand.procurement.ProcurementIntel: orderId fleetName endKey result
+theinvisiblehand.procurement.TowedShips: holds
+theinvisiblehand.transfer.TransferManager: orders
+theinvisiblehand.transfer.TransferTask: actionText previousTask
+theinvisiblehand.transfer.TransferIntel: orderId fleetName endKey result
 theinvisiblehand.autotrade.TradeReportLine: fleetId sales salesCost offloaded unsold
 theinvisiblehand.autotrade.TradeReportTooltip:
 theinvisiblehand.abilities.LootDispatchAbilityPlugin:

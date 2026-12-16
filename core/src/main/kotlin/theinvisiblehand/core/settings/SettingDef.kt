@@ -5,6 +5,7 @@ enum class SettingTab(val id: String) {
     GENERAL("general"),
     NOTIFICATIONS("notifications"),
     DISPATCH("dispatch"),
+    PROCUREMENT("procurement"),
     ADVANCED("advanced"),
     HIDDEN("hidden"),
 }

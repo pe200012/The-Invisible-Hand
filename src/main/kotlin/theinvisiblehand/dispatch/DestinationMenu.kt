@@ -3,6 +3,7 @@ package theinvisiblehand.dispatch
 import com.fs.starfarer.api.Global
 import com.fs.starfarer.api.campaign.BaseCampaignEntityPickerListener
 import com.fs.starfarer.api.campaign.InteractionDialogAPI
+import com.fs.starfarer.api.campaign.OptionPanelAPI
 import com.fs.starfarer.api.campaign.SectorEntityToken
 import com.fs.starfarer.api.campaign.StarSystemAPI
 import com.fs.starfarer.api.campaign.econ.MarketAPI
@@ -16,12 +17,15 @@ import theinvisiblehand.text.Text
 internal class DestinationQuote(val market: MarketAPI, val days: Float, val cost: Float, val net: Float?)
 
 /**
- * Where the cargo goes, in both dispatch dialogs: the most profitable market and the nearest storage, named
+ * Where the cargo goes, in both dispatch dialogs and the transfer dialog: the most profitable market and the nearest storage, named
  * with their figures, or either picked on the map. The dialog hands the options it does not know to [handle].
  */
 internal class DestinationMenu(private val dialog: InteractionDialogAPI, private val source: Source) {
 
     interface Source {
+        /** Adds options of the dialog's own before the menu's; [handle] leaves them to the dialog. */
+        fun leadingOptions(options: OptionPanelAPI) = Unit
+
         /** The markets the cargo can go to in [mode]. */
         fun quotes(mode: DispatchMode): List<DestinationQuote>
 
@@ -59,6 +63,7 @@ internal class DestinationMenu(private val dialog: InteractionDialogAPI, private
         nearest = storage.minByOrNull { it.days }
         val options = dialog.optionPanel
         options.clearOptions()
+        source.leadingOptions(options)
 
         val bestSale = best
         if (bestSale != null) {

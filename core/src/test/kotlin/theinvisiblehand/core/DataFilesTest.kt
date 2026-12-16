@@ -7,6 +7,11 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.Test
 import theinvisiblehand.core.autotrade.IdleReason
+import theinvisiblehand.core.procurement.CatalogSort
+import theinvisiblehand.core.procurement.CatalogTab
+import theinvisiblehand.core.procurement.Shortfall
+import theinvisiblehand.core.transfer.TransferShipState
+import theinvisiblehand.core.transfer.TransferShortfall
 import theinvisiblehand.core.settings.SettingDefs
 import theinvisiblehand.core.settings.SettingTab
 import theinvisiblehand.core.settings.SettingsSnapshot
@@ -72,13 +77,25 @@ class DataFilesTest {
 
     @Test
     fun `every key the code uses exists`() {
-        val keyLiteral = Regex("\"((?:activity|command|dispatch|intel|notify|report|settings)\\.[A-Za-z0-9_.]+|status)\"")
+        val keyLiteral = Regex("\"((?:activity|command|dispatch|intel|notify|proc|report|settings|xfer)\\.[A-Za-z0-9_.]+[A-Za-z0-9_]|status)\"")
         val used = root.resolve("src/main/kotlin").walk()
             .filter { it.extension == "kt" }
             .flatMap { file -> keyLiteral.findAll(file.readText()).map { it.groupValues[1] } }
             .toSortedSet()
         used += IdleReason.entries.flatMap { listOf("activity.idle.${it.name}", "notify.idle.${it.name}") }
         used += SettingTab.entries.filter { it != SettingTab.HIDDEN }.map { "settings.tab.${it.id}" }
+        used += CatalogTab.entries.map { "proc.tab.${it.name}" } + CatalogSort.entries.map { "proc.sort.${it.name}" }
+        used += Shortfall.entries.flatMap { listOf("proc.shortfall.${it.name}", "proc.notify.short.${it.name}") }
+        used += used.filter { it.startsWith("proc.intel.end.") }.map { "$it.desc" }
+        used += TransferShortfall.entries.map { "xfer.shortfall.${it.name}" } + TransferShipState.entries.map { "xfer.shipState.${it.name}" }
+        used += used.filter { it.startsWith("xfer.intel.end.") }.map { "$it.desc" }
+        // Words a search matches besides the game's English names; the game's enums are not on this classpath.
+        used += listOf("SMALL", "MEDIUM", "LARGE").map { "proc.weaponSize.$it" }
+        used += listOf(
+            "BALLISTIC", "ENERGY", "MISSILE", "LAUNCH_BAY", "UNIVERSAL", "HYBRID", "SYNERGY", "COMPOSITE", "BUILT_IN",
+            "DECORATIVE", "SYSTEM", "STATION_MODULE",
+        ).map { "proc.weaponType.$it" }
+        used += listOf("DEFAULT", "FIGHTER", "FRIGATE", "DESTROYER", "CRUISER", "CAPITAL_SHIP").map { "proc.hullSize.$it" }
         used += SettingDefs.ALL.filter { it.tab != SettingTab.HIDDEN }.flatMap { listOf("settings.${it.path}.name", "settings.${it.path}.desc") }
 
         assertEquals(

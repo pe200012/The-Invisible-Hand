@@ -3,6 +3,8 @@ package theinvisiblehand.game
 import com.fs.starfarer.api.Global
 import com.fs.starfarer.api.campaign.CampaignFleetAPI
 import com.fs.starfarer.api.campaign.FactionAPI
+import com.fs.starfarer.api.campaign.FleetAssignment
+import com.fs.starfarer.api.campaign.SectorEntityToken
 import com.fs.starfarer.api.campaign.econ.MarketAPI
 import com.fs.starfarer.api.impl.campaign.ids.MemFlags
 import com.fs.starfarer.api.impl.campaign.ids.Submarkets
@@ -58,6 +60,11 @@ object PlayerTreasury {
     fun deposit(amount: Float) {
         wallet().add(amount)
     }
+
+    /** Takes [amount] even when the player has less; the rest becomes debt, as with the monthly upkeep. */
+    fun charge(amount: Float) {
+        if (amount > 0f) wallet().subtract(amount)
+    }
 }
 
 object Fleets {
@@ -75,6 +82,23 @@ object Fleets {
     }
 
     private const val SAFETY_REASON = "tih_auto_trade_safety"
+    private const val ORDER_DAYS = 999f
+
+    /** Sends [fleet] to [target], or only updates the text when it is already on its way there. */
+    fun goTo(fleet: CampaignFleetAPI, target: SectorEntityToken, text: String) {
+        val current = fleet.currentAssignment
+        if (current != null && current.assignment == FleetAssignment.GO_TO_LOCATION && current.target === target) {
+            current.actionText = text
+        } else {
+            fleet.clearAssignments()
+            fleet.addAssignment(FleetAssignment.GO_TO_LOCATION, target, ORDER_DAYS, text)
+        }
+    }
+
+    /** Measured from the target's edge: a fleet sent to a gas giant stops farther from its centre than [distance]. */
+    fun arrived(fleet: CampaignFleetAPI, target: SectorEntityToken, distance: Float): Boolean =
+        fleet.containingLocation === target.containingLocation &&
+            Misc.getDistance(fleet.location, target.location) <= target.radius + distance
 
     /**
      * Keeps trade and dispatch fleets out of fights: they neither pursue nor get pursued.

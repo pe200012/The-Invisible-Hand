@@ -4,6 +4,7 @@ import theinvisiblehand.core.settings.SettingTab.ADVANCED
 import theinvisiblehand.core.settings.SettingTab.DISPATCH
 import theinvisiblehand.core.settings.SettingTab.GENERAL
 import theinvisiblehand.core.settings.SettingTab.NOTIFICATIONS
+import theinvisiblehand.core.settings.SettingTab.PROCUREMENT
 
 /**
  * Every setting the mod reads. The JSON file, the LunaLib menu, validation and the
@@ -25,6 +26,8 @@ object SettingDefs {
     val NOTIFY_IDLE = BooleanSetting("notifications.idle", true, NOTIFICATIONS, "tih_notifyIdle")
     val NOTIFY_RELOCATION = BooleanSetting("notifications.relocation", true, NOTIFICATIONS, "tih_notifyRelocation")
     val NOTIFY_DISPATCH = BooleanSetting("notifications.dispatch", true, NOTIFICATIONS, "tih_notifyDispatch")
+    val NOTIFY_PROCUREMENT = BooleanSetting("notifications.procurement", true, NOTIFICATIONS)
+    val NOTIFY_TRANSFER = BooleanSetting("notifications.transfer", true, NOTIFICATIONS)
     val NOTIFY_FIRST_PURCHASE = BooleanSetting("notifications.firstPurchase", true, NOTIFICATIONS, "tih_notifyFirstPurchase")
     val SUMMARY_DAYS = DoubleSetting("notifications.summaryDays", 7.0, 0.0, 90.0, NOTIFICATIONS, "tih_notifySummaryDays")
 
@@ -48,6 +51,9 @@ object SettingDefs {
     val DISPATCH_COURIER_STORE_FEE = DoubleSetting("dispatch.courierStoreFeePerUnitLy", 0.25, 0.0, 100.0, DISPATCH)
     val DISPATCH_COURIER_FREIGHTER_POINTS = IntSetting("dispatch.courierFreighterPoints", 40, 5, 300, DISPATCH)
     val DISPATCH_USE_TRADING_GROUPS = BooleanSetting("dispatch.useTradingTaskGroups", true, DISPATCH)
+
+    // --- Procurement ---------------------------------------------------------------------------
+    val PROCUREMENT_PRICE_TOLERANCE_PERCENT = DoubleSetting("procurement.priceTolerancePercent", 10.0, 0.0, 1000.0, PROCUREMENT)
 
     // --- Advanced: route search ----------------------------------------------------------------
     val CACHE_REFRESH_DAYS = DoubleSetting("cacheRefreshDays", 1.0, 0.05, 30.0, ADVANCED)
@@ -90,12 +96,13 @@ object SettingDefs {
         MIN_PROFIT_PER_DAY, MAX_CREDITS_USAGE_PERCENT, COORDINATION_ENABLED, PAY_TARIFFS, RELOCATION_ENABLED,
         RELOCATE_AFTER_DAYS,
         NOTIFY_BUY, NOTIFY_SELL, NOTIFY_OFFLOAD, NOTIFY_IDLE, NOTIFY_RELOCATION, NOTIFY_DISPATCH,
-        NOTIFY_FIRST_PURCHASE, SUMMARY_DAYS,
+        NOTIFY_PROCUREMENT, NOTIFY_TRANSFER, NOTIFY_FIRST_PURCHASE, SUMMARY_DAYS,
         DISPATCH_MAX_ACTIVE, DISPATCH_PROTECTED_COMMODITIES, DISPATCH_COOLDOWN_DAYS,
         DISPATCH_REQUIRE_CACHE_SITE, DISPATCH_REQUIRE_UNSEEN, DISPATCH_CACHE_MACHINERY, DISPATCH_CACHE_SUPPLIES,
         DISPATCH_CACHE_MACHINERY_PER_100, DISPATCH_CACHE_METALS_PER_100, DISPATCH_CACHE_LIFETIME_DAYS,
         DISPATCH_COURIER_FEE_PERCENT, DISPATCH_COURIER_STORE_FEE, DISPATCH_COURIER_FREIGHTER_POINTS,
         DISPATCH_USE_TRADING_GROUPS,
+        PROCUREMENT_PRICE_TOLERANCE_PERCENT,
         CACHE_REFRESH_DAYS, ROUTE_MAX_SOURCES, ROUTE_MAX_DESTS, TRAVEL_CACHE_MAX_ENTRIES,
         COMMODITY_BLACKLIST, MARKET_BLACKLIST, TRADE_FUEL, IMBALANCES_ONLY, PRICE_TRADE_MIN_MARGIN, RELOCATION_RADIUS_LY,
         LOOKAHEAD_DEPTH, BEAM_WIDTH, CANDIDATES_PER_HOP, FUTURE_DISCOUNT_PER_HOP, UNCERTAINTY_PENALTY_PER_DAY,

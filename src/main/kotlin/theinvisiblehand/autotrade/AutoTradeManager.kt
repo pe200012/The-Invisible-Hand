@@ -21,6 +21,7 @@ import theinvisiblehand.game.Markets
 import theinvisiblehand.game.NexBridge
 import theinvisiblehand.game.StarsectorTradeFleet
 import theinvisiblehand.game.StarsectorTradeMarkets
+import theinvisiblehand.logistics.Logistics
 import java.io.Serializable
 
 /**
@@ -29,7 +30,7 @@ import java.io.Serializable
  */
 class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
 
-    enum class StartResult { STARTED, ALREADY_TRADING, NOT_A_TASK_GROUP }
+    enum class StartResult { STARTED, ALREADY_TRADING, NOT_A_TASK_GROUP, BUYING }
 
     enum class StopReason(val textKey: String, val playerOrdered: Boolean) {
         PLAYER("intel.stopped.player", true),
@@ -62,6 +63,8 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
 
     fun start(fleet: CampaignFleetAPI, stagingMarketId: String?): StartResult {
         if (isTrading(fleet.id)) return StartResult.ALREADY_TRADING
+        // Its new agent would sell the purchases aboard as leftover cargo.
+        if (Logistics.holds(fleet.id)) return StartResult.BUYING
         val phase = if (stagingMarketId != null) AgentPhase.STAGING else AgentPhase.OFFLOADING
         val agent = AutoTradeAgent(fleet.id, phase, CampaignClock.now(), stagingMarketId)
         val status = ActivityText.status(Activity.WaitingToPlan)
@@ -110,11 +113,16 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
         val fleet = Fleets.byId(fleetId)
         if (fleet != null) {
             fleet.memoryWithoutUpdate.unset(MEM_TRADING)
-            Fleets.clearSafetyFlags(fleet)
-            // A group away carrying a loot dispatch keeps that task; the dispatch releases it afterwards.
+            // A group away carrying a loot dispatch or buying keeps that task and its safety; the dispatch or
+            // order releases it afterwards.
+            val busy = LootDispatchManager.get().isCarrying(fleet.id) || Logistics.holds(fleet.id)
+            if (!busy) Fleets.clearSafetyFlags(fleet)
             if (reason.playerOrdered && NexBridge.holdsAutoTradeTask(fleet)) {
                 fleet.clearAssignments()
-                NexBridge.releaseToOrbit(fleet, (idleMarket(fleet) ?: Markets.nearest(fleet))?.primaryEntity)
+                // A procurement or transfer waiting for the group's holds sets off now instead.
+                if (!Logistics.takeOverWaiting(fleet)) {
+                    NexBridge.releaseToOrbit(fleet, (idleMarket(fleet) ?: Markets.nearest(fleet))?.primaryEntity)
+                }
             }
         }
         intels.remove(fleetId)?.markStopped(reason.textKey)
@@ -133,8 +141,8 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
                 stop(agent.fleetId, StopReason.FLEET_LOST)
                 continue
             }
-            // Away carrying a loot dispatch; the dispatch hands the group back through resume().
-            if (LootDispatchManager.get().isCarrying(fleet.id)) continue
+            // Away carrying a loot dispatch or on a procurement or transfer order, which hands the group back through resume().
+            if (LootDispatchManager.get().isCarrying(fleet.id) || Logistics.holds(fleet.id)) continue
             if (!NexBridge.holdsAutoTradeTask(fleet)) {
                 stop(agent.fleetId, StopReason.TASK_REPLACED)
                 continue
@@ -148,6 +156,7 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
                 coordinator = rt.coordinator,
                 events = rt.notifications,
                 diagnosticsLog = { f, d -> log.info("${f.name}: no route; $d") },
+                windDown = Logistics.waitsFor(fleet.id),
             )
             val started = System.nanoTime()
             try {

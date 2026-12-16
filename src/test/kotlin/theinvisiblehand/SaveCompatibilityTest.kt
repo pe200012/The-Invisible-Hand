@@ -11,6 +11,21 @@ import theinvisiblehand.core.autotrade.AutoTradeAgent
 import theinvisiblehand.core.autotrade.PlannedLeg
 import theinvisiblehand.core.autotrade.PlannedLot
 import theinvisiblehand.core.dispatch.CarrierKind
+import theinvisiblehand.core.dispatch.CargoKey
+import theinvisiblehand.core.dispatch.CargoKind
+import theinvisiblehand.core.dispatch.CargoRoom
+import theinvisiblehand.core.procurement.Delivery
+import theinvisiblehand.core.procurement.OrderLine
+import theinvisiblehand.core.procurement.OrderStage
+import theinvisiblehand.core.procurement.PlannedPurchase
+import theinvisiblehand.core.procurement.ProcurementOrder
+import theinvisiblehand.core.procurement.Shortfall
+import theinvisiblehand.core.procurement.Stop
+import theinvisiblehand.core.transfer.TransferDestination
+import theinvisiblehand.core.transfer.TransferLine
+import theinvisiblehand.core.transfer.TransferOrder
+import theinvisiblehand.core.transfer.TransferShip
+import theinvisiblehand.core.transfer.TransferStage
 import theinvisiblehand.core.dispatch.DispatchRecord
 import theinvisiblehand.core.dispatch.DispatchStage
 import theinvisiblehand.abilities.LootDispatchAbilityPlugin
@@ -21,6 +36,13 @@ import theinvisiblehand.autotrade.TradeReportTooltip
 import theinvisiblehand.dispatch.LootDispatchIntel
 import theinvisiblehand.dispatch.LootDispatchManager
 import theinvisiblehand.dispatch.LootHaulTask
+import theinvisiblehand.procurement.ProcurementIntel
+import theinvisiblehand.procurement.ProcurementManager
+import theinvisiblehand.procurement.ProcurementTask
+import theinvisiblehand.procurement.TowedShips
+import theinvisiblehand.transfer.TransferIntel
+import theinvisiblehand.transfer.TransferManager
+import theinvisiblehand.transfer.TransferTask
 import theinvisiblehand.testing.PersistenceContract
 import theinvisiblehand.AutoTradeIntel as LegacyIntel
 
@@ -183,6 +205,66 @@ class SaveCompatibilityTest {
     }
 
     @Test
+    fun `a procurement order in the middle of its run survives a save and load`() {
+        val xs = gameLikeXStream()
+        val gun = CargoKey(CargoKind.WEAPON, "gauss")
+        val gunLine = OrderLine(OrderLine.goodsLineId(gun), gun.kind, gun.id, null, "Gauss Cannon", 3, 21_000f, null, 0f)
+        val shipLine = OrderLine(OrderLine.shipLineId("m1"), null, "m1", "eagle", "Eagle", 1, 90_000f, "jangala", 4f)
+        val order = ProcurementOrder("o", "fleet", 5L, listOf(gunLine, shipLine)).apply {
+            stage = OrderStage.DELIVERING
+            delivery = Delivery.STORAGE
+            storageMarketId = "culann"
+            recordPurchase(gunLine, 2, 42_000f, "Sindria", 6L)
+            recordPurchase(shipLine, 1, 90_000f, "Jangala", 7L)
+            drop(gunLine, 1, Shortfall.TOO_EXPENSIVE)
+            stops += Stop("asharu", listOf(PlannedPurchase(gunLine.id, "open_market", 1, 21_000f)))
+            towFuel = 12.5f
+        }
+
+        val copy = xs.fromXML(xs.toXML(order)) as ProcurementOrder
+
+        assertEquals(OrderStage.DELIVERING, copy.stage)
+        assertEquals("culann", copy.storageMarketId)
+        assertEquals(listOf(2, 1), copy.lines.map { it.bought })
+        assertEquals(Shortfall.TOO_EXPENSIVE, copy.line(gunLine.id)!!.shortfall)
+        assertEquals(0, copy.line(gunLine.id)!!.open)
+        assertEquals(2, copy.manifestUnits())
+        assertEquals(listOf("m1"), copy.towedShipIds)
+        assertEquals(4f, copy.towedFuelPerLy())
+        assertEquals("asharu", copy.stops.single().marketId)
+        assertEquals(132_000f, copy.spent)
+        assertEquals(12.5f, copy.towFuel)
+    }
+
+    @Test
+    fun `a transfer between trips survives a save and load`() {
+        val xs = gameLikeXStream()
+        val metals = CargoKey(CargoKind.COMMODITY, "metals")
+        val order = TransferOrder(
+            "t", "fleet", 5L, "culann",
+            listOf(TransferLine(metals.kind, metals.id, null, "Metals", 3000f)), listOf(TransferShip("m1", "Eagle", 4f)),
+        ).apply {
+            destination = TransferDestination.STORAGE
+            destinationMarketId = "eochu_bres"
+            stage = TransferStage.DELIVERING
+            loadTrip({ 3000f }, CargoRoom(1000f, 0f, 0f)) { CargoRoom(1f, 0f, 0f) }
+            shipTowed("m1")
+            trips = 1
+            towFuel = 6f
+        }
+
+        val copy = xs.fromXML(xs.toXML(order)) as TransferOrder
+
+        assertEquals(TransferStage.DELIVERING, copy.stage)
+        assertEquals("eochu_bres", copy.destinationMarketId)
+        assertEquals(1000f, copy.lines.single().taken)
+        assertEquals(1000, copy.manifestUnits())
+        assertEquals(4f, copy.towedFuelPerLy())
+        assertTrue(copy.hasMoreToMove())
+        assertEquals(6f, copy.towFuel)
+    }
+
+    @Test
     fun `a v2_0_0 dispatch on its way to market loads as a courier delivery`() {
         val xml = """
             <theinvisiblehand.core.dispatch.DispatchRecord>
@@ -220,13 +302,16 @@ class SaveCompatibilityTest {
                 AutoTradeManager::class.java, LootDispatchManager::class.java, AutoTradeIntel::class.java,
                 AutoTradeTask::class.java, LootDispatchAbilityPlugin::class.java,
                 LootHaulTask::class.java, LootDispatchIntel::class.java,
+                ProcurementManager::class.java, ProcurementTask::class.java, ProcurementIntel::class.java, TowedShips::class.java,
+                TransferManager::class.java, TransferTask::class.java, TransferIntel::class.java,
                 TIHTradeCoordinator::class.java, TradeRecord::class.java,
                 // The month's income report, which the game saves, holds these.
                 TradeReportLine::class.java, TradeReportTooltip::class.java,
             ) + legacy,
             owns = { !it.name.startsWith("theinvisiblehand.core.") },
             snapshot = java.io.File(root, "src/test/resources/persisted-classes.txt"),
-            mayHoldGameObjects = { it in legacy },
+            // Towed ships belong to the player and have to be saved as they are.
+            mayHoldGameObjects = { it in legacy || it == TowedShips::class.java },
         )
         val problems = contract.problems().toMutableList()
         val coreSnapshot = java.io.File(root, "core/src/test/resources/persisted-classes.txt").readText()

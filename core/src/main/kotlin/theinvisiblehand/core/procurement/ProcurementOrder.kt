@@ -1,0 +1,233 @@
+package theinvisiblehand.core.procurement
+
+import theinvisiblehand.core.dispatch.CargoKey
+import theinvisiblehand.core.dispatch.CargoKind
+import theinvisiblehand.core.dispatch.ManifestLine
+import theinvisiblehand.core.logistics.Haul
+import java.io.Serializable
+
+// Classes in this file are written into saves; PersistenceContractTest guards them.
+
+enum class OrderStage {
+    /** The task group is auto-trading with cargo aboard; it takes the order once that cargo is sold. */
+    WAITING_FOR_GROUP,
+
+    /** Flying to the first of [ProcurementOrder.stops] to buy there. */
+    BUYING,
+
+    /** Taking what was bought to the storage at [ProcurementOrder.storageMarketId], or to the player. */
+    DELIVERING,
+
+    /** Next to the player and following them until they take everything or let the group go. */
+    WITH_PLAYER,
+}
+
+enum class Delivery {
+    /** Into the player's storage at [ProcurementOrder.storageMarketId]. */
+    STORAGE,
+
+    /** To the player's fleet, wherever it is. */
+    PLAYER,
+}
+
+/** Why part of a line was not bought. */
+enum class Shortfall {
+    SOLD_OUT,
+    TOO_EXPENSIVE,
+    UNAFFORDABLE,
+    NO_ROOM,
+    CANCELLED,
+
+    /** The player's standing or commission no longer allows buying it there. */
+    NOT_ALLOWED,
+}
+
+/**
+ * Goods of one kind the player ordered, bought at whichever markets sell them, or one ship ([kind] null):
+ * the one the player picked, or, once that one is sold, the cheapest of the same base hull anywhere.
+ */
+class OrderLine(
+    /** Unique within the order; see [goodsLineId] and [shipLineId]. */
+    val id: String,
+    /** Null for a ship. */
+    val kind: CargoKind?,
+    /** Commodity, weapon, wing or special item ID; for a ship, the fleet member ID of the ship to buy. */
+    itemId: String,
+    /** Special item data, e.g. the hullmod of a modspec; for a ship, its base hull ID. */
+    val data: String?,
+    /** The name shown when the order was placed. */
+    val name: String,
+    val wanted: Int,
+    /** The highest planned price per unit, tariff included, when the order was placed. */
+    val quotedUnitPrice: Float,
+    /** Where the ship to buy is listed; null for goods. */
+    marketId: String?,
+    /** Fuel per light-year the ship to buy uses while towed; 0 for goods. */
+    fuelPerLy: Float,
+) : Serializable {
+    var itemId: String = itemId
+        private set
+    var marketId: String? = marketId
+        private set
+    var fuelPerLy: Float = fuelPerLy
+        private set
+
+    /** The name of the ship bought in place of the one picked, which had been sold; null otherwise. */
+    var replacementName: String? = null
+        private set
+
+    var bought: Int = 0
+    var spent: Float = 0f
+
+    /** Units given up on, for the reason in [shortfall]. */
+    var dropped: Int = 0
+
+    /** Why [dropped] units were given up on; the latest reason when there were several. */
+    var shortfall: Shortfall? = null
+
+    val isShip: Boolean get() = kind == null
+
+    val key: CargoKey? get() = kind?.let { CargoKey(it, itemId, data) }
+
+    /** Units still to buy. */
+    val open: Int get() = (wanted - bought - dropped).coerceAtLeast(0)
+
+    /** The ship picked was sold: [memberId] at [marketId], a ship of the same base hull, is bought instead. */
+    fun replaceShip(memberId: String, marketId: String, fuelPerLy: Float, name: String) {
+        itemId = memberId
+        this.marketId = marketId
+        this.fuelPerLy = fuelPerLy
+        replacementName = name
+    }
+
+    companion object {
+        private const val serialVersionUID = 1L
+
+        fun goodsLineId(key: CargoKey): String = "g:${key.kind}:${key.id}:${key.data.orEmpty()}"
+
+        fun shipLineId(memberId: String): String = "s:$memberId"
+    }
+}
+
+/** Units of a line to buy at one submarket, at the price per unit expected when planning. */
+class PlannedPurchase(
+    val lineId: String,
+    val submarketId: String,
+    val quantity: Int,
+    val unitPrice: Float,
+) : Serializable {
+    companion object {
+        private const val serialVersionUID = 1L
+    }
+}
+
+class Stop(
+    val marketId: String,
+    val purchases: List<PlannedPurchase>,
+) : Serializable {
+    companion object {
+        private const val serialVersionUID = 1L
+    }
+}
+
+/** What was bought of one line at one market. */
+class Purchase(
+    val timestamp: Long,
+    val marketName: String,
+    val lineId: String,
+    val quantity: Int,
+    val cost: Float,
+) : Serializable {
+    companion object {
+        private const val serialVersionUID = 1L
+    }
+}
+
+/** One procurement order of one task group. */
+class ProcurementOrder(
+    override val id: String,
+    override val fleetId: String,
+    val placedAt: Long,
+    lines: List<OrderLine>,
+) : Haul, Serializable {
+    var stage: OrderStage = OrderStage.WAITING_FOR_GROUP
+    var delivery: Delivery = Delivery.PLAYER
+    var storageMarketId: String? = null
+
+    var lines: MutableList<OrderLine> = ArrayList(lines)
+
+    /** Markets still to visit, in order. */
+    var stops: MutableList<Stop> = ArrayList()
+
+    /** Goods bought and still aboard the task group. */
+    override var manifest: MutableList<ManifestLine> = ArrayList()
+
+    /** Fleet member IDs of the ships bought and still towed. */
+    override var towedShipIds: MutableList<String> = ArrayList()
+
+    var purchases: MutableList<Purchase> = ArrayList()
+
+    /** Credits paid for goods and ships, tariffs included. */
+    var spent: Float = 0f
+
+    override var towFuel: Float = 0f
+    override var towFeePaid: Float = 0f
+    override var lastHyperX: Float = 0f
+    override var lastHyperY: Float = 0f
+    override var trackingHyper: Boolean = false
+    override var handedUnits: Int = 0
+    override var handedShips: Int = 0
+    override var storedUnits: Int = 0
+    override var storedShips: Int = 0
+    override var storedAtName: String? = null
+
+    /** The group hailed the player with the handover on arriving; it does not again. */
+    var hailed: Boolean = false
+
+    fun line(id: String): OrderLine? = lines.firstOrNull { it.id == id }
+
+    fun hasOpenLines(): Boolean = lines.any { it.open > 0 }
+
+    /** Adds a purchase of [quantity] units of [line] and the goods to the manifest. */
+    fun recordPurchase(line: OrderLine, quantity: Int, cost: Float, marketName: String, now: Long) {
+        if (quantity <= 0) return
+        line.bought += quantity
+        line.spent += cost
+        spent += cost
+        purchases += Purchase(now, marketName, line.id, quantity, cost)
+        val key = line.key
+        if (key == null) towedShipIds += line.itemId else loadGoods(key, quantity.toFloat())
+    }
+
+    /** Gives up on up to [units] of what is still to buy of [line], for [why]. */
+    fun drop(line: OrderLine, units: Int, why: Shortfall) {
+        val n = minOf(units, line.open)
+        if (n <= 0) return
+        line.dropped += n
+        line.shortfall = why
+    }
+
+    /** Gives up on everything still to buy, e.g. when the player calls the purchases off. */
+    fun closeAll(why: Shortfall) {
+        for (line in lines) drop(line, line.open, why)
+        stops.clear()
+    }
+
+    override fun towedFuelPerLy(): Float = lines.filter { it.isShip && it.itemId in towedShipIds }.sumOf { it.fuelPerLy.toDouble() }.toFloat()
+
+    @Suppress("SENSELESS_COMPARISON")
+    private fun readResolve(): Any {
+        if (stage == null) stage = OrderStage.DELIVERING
+        if (delivery == null) delivery = Delivery.PLAYER
+        if (lines == null) lines = ArrayList()
+        if (stops == null) stops = ArrayList()
+        if (manifest == null) manifest = ArrayList()
+        if (towedShipIds == null) towedShipIds = ArrayList()
+        if (purchases == null) purchases = ArrayList()
+        return this
+    }
+
+    companion object {
+        private const val serialVersionUID = 1L
+    }
+}

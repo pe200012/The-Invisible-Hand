@@ -1,0 +1,710 @@
+package theinvisiblehand.procurement
+
+import com.fs.starfarer.api.EveryFrameScript
+import com.fs.starfarer.api.Global
+import com.fs.starfarer.api.campaign.CampaignFleetAPI
+import com.fs.starfarer.api.campaign.CampaignUIAPI.CoreUITradeMode
+import com.fs.starfarer.api.campaign.CargoAPI
+import com.fs.starfarer.api.campaign.FleetAssignment
+import com.fs.starfarer.api.campaign.PlayerMarketTransaction
+import com.fs.starfarer.api.campaign.PlayerMarketTransaction.ShipSaleInfo
+import com.fs.starfarer.api.campaign.SectorEntityToken
+import com.fs.starfarer.api.campaign.SubmarketPlugin
+import com.fs.starfarer.api.campaign.econ.MarketAPI
+import com.fs.starfarer.api.campaign.econ.SubmarketAPI
+import com.fs.starfarer.api.fleet.FleetMemberAPI
+import com.fs.starfarer.api.impl.campaign.fleets.RouteLocationCalculator
+import com.fs.starfarer.api.impl.campaign.intel.MessageIntel
+import com.fs.starfarer.api.util.IntervalUtil
+import com.fs.starfarer.api.util.Misc
+import theinvisiblehand.autotrade.AutoTradeManager
+import theinvisiblehand.config.ModSettings
+import theinvisiblehand.core.dispatch.CargoKey
+import theinvisiblehand.core.dispatch.CargoRoom
+import theinvisiblehand.core.procurement.Delivery
+import theinvisiblehand.core.procurement.OrderLine
+import theinvisiblehand.core.procurement.OrderStage
+import theinvisiblehand.core.procurement.PlannedRoute
+import theinvisiblehand.core.procurement.ProcurementOrder
+import theinvisiblehand.core.procurement.PurchasePlanner
+import theinvisiblehand.core.procurement.Shortfall
+import theinvisiblehand.core.procurement.Stop
+import theinvisiblehand.core.procurement.TravelTimes
+import theinvisiblehand.core.procurement.Want
+import theinvisiblehand.dispatch.DispatchPricing
+import theinvisiblehand.game.CampaignClock
+import theinvisiblehand.game.CargoRules
+import theinvisiblehand.game.Fleets
+import theinvisiblehand.game.Markets
+import theinvisiblehand.game.NexBridge
+import theinvisiblehand.game.PlayerTreasury
+import theinvisiblehand.game.StarsectorTradeMarkets
+import theinvisiblehand.game.TravelCache
+import theinvisiblehand.logistics.Handover
+import theinvisiblehand.logistics.Hauls
+import theinvisiblehand.logistics.Logistics
+import theinvisiblehand.text.Text
+import java.io.Serializable
+
+/**
+ * Runs procurement orders: a task group buys what the player picked across the sector and brings it to
+ * a storage or to the player. One instance lives in the sector's persistent data and runs as a sector
+ * script. Saved: never rename or move this class.
+ */
+class ProcurementManager private constructor() : EveryFrameScript, Serializable {
+
+    private var orders: LinkedHashMap<String, ProcurementOrder> = LinkedHashMap()
+
+    @Transient
+    private var interval: IntervalUtil? = null
+
+    fun order(id: String?): ProcurementOrder? = id?.let { orders[it] }
+
+    fun orderOf(fleetId: String): ProcurementOrder? = orders.values.firstOrNull { it.fleetId == fleetId }
+
+    /** True while [fleetId] works on an order instead of auto-trading; a group still selling its trade cargo does not. */
+    fun holds(fleetId: String): Boolean = orderOf(fleetId)?.let { it.stage != OrderStage.WAITING_FOR_GROUP } == true
+
+    /** True while an order waits for auto-trading [fleetId] to sell its trade cargo. */
+    fun waitsFor(fleetId: String): Boolean = orderOf(fleetId)?.stage == OrderStage.WAITING_FOR_GROUP
+
+    /**
+     * Plans what [fleet] would buy of [lines] and where, from where it is now, at today's prices. Lines with
+     * nothing for sale or no room left are reported in the route's shortfalls.
+     */
+    fun plan(fleet: CampaignFleetAPI, lines: List<OrderLine>, delivery: Delivery, storageMarketId: String?): PlannedRoute {
+        val tolerance = ModSettings.current.procurement.priceTolerance
+        val open = lines.filter { it.open > 0 }
+        val quoted = open.associateBy { it.id }
+        val room = Logistics.roomFor(fleet)
+        val (offers, dearer) = Stock.offers(open, room).partition { offer ->
+            val line = quoted.getValue(offer.lineId)
+            line.quotedUnitPrice <= 0f || offer.unitPrice <= line.quotedUnitPrice * (1f + tolerance) + PRICE_EPSILON
+        }
+        // A ship still listed is bought where it is; a sold one may be replaced at any market.
+        val wants = open.sortedBy { !it.isShip }.map { line ->
+            val market = if (line.isShip && Stock.listedShip(line) != null) line.marketId else null
+            Want(line.id, line.open, unitRoom(line), market)
+        }
+        val end = if (delivery == Delivery.STORAGE) storageMarketId else PLAYER_END
+        val route = planner(fleet).plan(wants, offers, room, end)
+        return route.withPricedOut(dearer.map { it.lineId }.toSet())
+    }
+
+    /**
+     * Places an order for [fleet]. [lines] carry the prices per unit the player confirmed; what [route] could
+     * not plan is dropped at once. A group selling trade cargo first finishes that sale.
+     */
+    fun place(fleet: CampaignFleetAPI, lines: List<OrderLine>, route: PlannedRoute, delivery: Delivery, storageMarketId: String?): ProcurementOrder {
+        val order = ProcurementOrder("tih_procurement_${Misc.genUID()}", fleet.id, CampaignClock.now(), lines)
+        order.delivery = delivery
+        order.storageMarketId = storageMarketId
+        orders[order.id] = order
+        ProcurementIntel.add(order.id)
+        if (Logistics.sellingTradeCargo(fleet)) {
+            // Planned again, with the room it really has, once the sale is done.
+            order.stage = OrderStage.WAITING_FOR_GROUP
+        } else {
+            dropUnplanned(order, route)
+            start(order, fleet, route)
+        }
+        return order
+    }
+
+    /**
+     * Stops buying. Whatever was bought is still delivered; with nothing bought the order ends and the group
+     * goes back to what it did before.
+     */
+    fun cancel(orderId: String) {
+        val order = orders[orderId] ?: return
+        order.closeAll(Shortfall.CANCELLED)
+        val fleet = Fleets.byId(order.fleetId)
+        when {
+            order.stage == OrderStage.WAITING_FOR_GROUP -> end(order, END_CANCELLED)
+            !order.hasGoodsAboard() -> {
+                fleet?.let { release(it) }
+                end(order, END_CANCELLED)
+            }
+            order.stage == OrderStage.BUYING -> order.stage = OrderStage.DELIVERING
+        }
+    }
+
+    /**
+     * The player stopped auto-trading [fleet] while an order waited for it: the order sets off now.
+     * Returns false when no order waited.
+     */
+    fun takeOverWaiting(fleet: CampaignFleetAPI): Boolean {
+        val order = orderOf(fleet.id)?.takeIf { it.stage == OrderStage.WAITING_FOR_GROUP } ?: return false
+        start(order, fleet, null)
+        return true
+    }
+
+    /** Sends what is still aboard to the storage at [market] instead of the player. */
+    fun deliverToStorage(orderId: String, market: MarketAPI) {
+        val order = orders[orderId] ?: return
+        order.delivery = Delivery.STORAGE
+        order.storageMarketId = market.id
+        if (order.stage == OrderStage.WITH_PLAYER) order.stage = OrderStage.DELIVERING
+    }
+
+    /** The handover of [orderId]'s purchases, for the dialog the group's comm link opens. */
+    fun handover(orderId: String): Handover = object : Handover {
+        override val introKey = "proc.handover.intro"
+        override val arrivalKey = "proc.handover.arrival"
+
+        override fun haul() = orders[orderId]?.takeIf { it.stage == OrderStage.WITH_PLAYER && Hauls.nextToPlayer(Fleets.byId(it.fleetId)) }
+
+        override fun fleet() = orders[orderId]?.let { Fleets.byId(it.fleetId) }
+
+        override fun takeGoods(items: Map<CargoKey, Float>): Int {
+            val order = haul() as? ProcurementOrder ?: return 0
+            val fleet = fleet() ?: return 0
+            val units = Hauls.handOverGoods(order, fleet, items)
+            finishIfEmpty(order, fleet)
+            return units
+        }
+
+        override fun takeShips(members: List<FleetMemberAPI>): Int {
+            val order = haul() as? ProcurementOrder ?: return 0
+            val fleet = fleet() ?: return 0
+            val joined = Hauls.handOverShips(order, members, readyShips = true)
+            finishIfEmpty(order, fleet)
+            return joined
+        }
+
+        override fun sendRestToStorage(market: MarketAPI) = deliverToStorage(orderId, market)
+    }
+
+    /** Lets a group with nothing left aboard go. */
+    fun dismiss(orderId: String) {
+        val order = orders[orderId]?.takeIf { !it.hasGoodsAboard() } ?: return
+        Fleets.byId(order.fleetId)?.let { release(it) }
+        end(order, END_DELIVERED)
+    }
+
+    // --- the order's run -----------------------------------------------------------------------
+
+    override fun advance(amount: Float) {
+        val tick = interval ?: IntervalUtil(TICK_MIN_DAYS, TICK_MAX_DAYS).also { interval = it }
+        tick.advance(Misc.getDays(amount))
+        if (!tick.intervalElapsed()) return
+        for (order in orders.values.toList()) {
+            try {
+                step(order)
+            } catch (e: RuntimeException) {
+                log.error("Procurement order ${order.id} failed in ${order.stage}", e)
+                recover(order)
+            }
+        }
+    }
+
+    override fun isDone(): Boolean = false
+
+    override fun runWhilePaused(): Boolean = false
+
+    private fun step(order: ProcurementOrder) {
+        val fleet = Fleets.byId(order.fleetId) ?: return groupGone(order)
+        if (order.stage == OrderStage.WAITING_FOR_GROUP) {
+            when {
+                Logistics.sellingTradeCargo(fleet) -> Unit
+                // The player stopped auto-trading or gave the group other orders while it was still selling.
+                !AutoTradeManager.get().isTrading(fleet.id) || !NexBridge.holdsAutoTradeTask(fleet) -> {
+                    notify(order, "proc.notify.reassignedTitle") { Text.line(this, "proc.notify.droppedWaiting", listOf(fleet.name to hl())) }
+                    end(order, END_DROPPED)
+                }
+                else -> start(order, fleet, null)
+            }
+            return
+        }
+        if (!NexBridge.holdsProcurementTask(fleet)) return reassigned(order, fleet)
+        Fleets.applySafetyFlags(fleet)
+        trackTow(order, fleet)
+        when (order.stage) {
+            OrderStage.WAITING_FOR_GROUP -> Unit
+            OrderStage.BUYING -> buying(order, fleet)
+            OrderStage.DELIVERING -> delivering(order, fleet)
+            OrderStage.WITH_PLAYER -> withPlayer(order, fleet)
+        }
+    }
+
+    private fun start(order: ProcurementOrder, fleet: CampaignFleetAPI, route: PlannedRoute?) {
+        if (!NexBridge.assignProcurementTask(fleet, taskTimeLimit(), Text.get("proc.activity.starting"))) return groupGone(order)
+        Fleets.applySafetyFlags(fleet)
+        fleet.clearAssignments()
+        order.stage = OrderStage.BUYING
+        val planned = route ?: plan(fleet, order.lines, order.delivery, order.storageMarketId).also { dropUnplanned(order, it) }
+        order.stops = ArrayList(planned.stops)
+        if (order.stops.isEmpty()) toDelivery(order, fleet)
+    }
+
+    private fun buying(order: ProcurementOrder, fleet: CampaignFleetAPI) {
+        val stop = order.stops.firstOrNull() ?: return toDelivery(order, fleet)
+        val market = Markets.byId(stop.marketId)?.takeIf { Markets.isTradeable(it, Global.getSector().playerFaction) }
+        if (market == null) {
+            order.stops.removeAt(0)
+            return replan(order, fleet)
+        }
+        val entity = market.primaryEntity
+        go(fleet, entity, Text.format("proc.activity.buying", market.name))
+        if (!Fleets.arrived(fleet, entity, ARRIVAL_DISTANCE)) return
+        order.stops.removeAt(0)
+        // One entry per line: the planner may split a line over a market's open and military markets.
+        val planned = stop.purchases.groupBy { it.lineId }.map { (lineId, p) -> lineId to p.sumOf { it.quantity } }
+        buyAt(order, fleet, market, planned)
+        // Lines closed here, for want of room or credits, are bought nowhere else.
+        order.stops = order.stops.mapNotNull { next ->
+            val kept = next.purchases.filter { (order.line(it.lineId)?.open ?: 0) > 0 }
+            if (kept.isEmpty()) null else Stop(next.marketId, kept)
+        }.toMutableList()
+        val stillPlanned = order.stops.flatMap { it.purchases }.groupBy { it.lineId }.mapValues { (_, p) -> p.sumOf { it.quantity } }
+        if (order.lines.any { it.open > (stillPlanned[it.id] ?: 0) }) replan(order, fleet)
+        if (order.stops.isEmpty()) toDelivery(order, fleet)
+    }
+
+    /** Re-plans the open lines from where the group is; what no market offers any more is dropped. */
+    private fun replan(order: ProcurementOrder, fleet: CampaignFleetAPI) {
+        val route = plan(fleet, order.lines, order.delivery, order.storageMarketId)
+        dropUnplanned(order, route)
+        order.stops = ArrayList(route.stops)
+    }
+
+    private fun dropUnplanned(order: ProcurementOrder, route: PlannedRoute) {
+        for ((lineId, units) in route.unsold) {
+            val why = if (lineId in route.pricedOut) Shortfall.TOO_EXPENSIVE else Shortfall.SOLD_OUT
+            order.line(lineId)?.let { order.drop(it, units, why) }
+        }
+        for ((lineId, units) in route.noRoom) order.line(lineId)?.let { order.drop(it, units, Shortfall.NO_ROOM) }
+    }
+
+    private fun toDelivery(order: ProcurementOrder, fleet: CampaignFleetAPI) {
+        order.stops.clear()
+        if (!order.hasGoodsAboard()) {
+            release(fleet)
+            notify(order, "proc.notify.nothingTitle") { Text.line(this, "proc.notify.nothing", listOf(fleet.name to hl())) }
+            return end(order, END_NOTHING)
+        }
+        order.stage = OrderStage.DELIVERING
+    }
+
+    private fun delivering(order: ProcurementOrder, fleet: CampaignFleetAPI) {
+        if (order.delivery == Delivery.PLAYER) return toPlayer(order, fleet)
+        val market = Markets.byId(order.storageMarketId)?.takeIf { it.primaryEntity != null && Misc.playerHasStorageAccess(it) }
+        if (market == null) {
+            val other = DispatchPricing.nearestStorage(fleet)
+            if (other == null) {
+                order.delivery = Delivery.PLAYER
+            } else {
+                order.storageMarketId = other.id
+                notify(order, "proc.notify.reroutedTitle") { Text.line(this, "proc.notify.rerouted", listOf(other.name to hl())) }
+            }
+            return
+        }
+        val entity = market.primaryEntity
+        go(fleet, entity, Text.format("proc.activity.delivering", market.name))
+        if (!Fleets.arrived(fleet, entity, ARRIVAL_DISTANCE)) return
+        val fee = Hauls.chargeTow(order)
+        val unloaded = Hauls.unload(order, fleet, market, readyShips = true)
+        val stored = unloaded.units
+        val ships = unloaded.ships
+        notify(order, "proc.notify.storedTitle") {
+            Text.line(this, "proc.notify.stored", listOf(market.name to (market.textColorForFactionOrPlanet ?: hl())))
+            if (stored > 0) Text.line(this, "proc.notify.storedGoods", listOf(Counts.units(stored) to hl()))
+            if (ships.isNotEmpty()) Text.line(this, "proc.notify.storedShips", listOf(Counts.ships(ships.size) to hl()))
+            if (fee > 0f) Text.line(this, "proc.notify.towFee", listOf(Text.credits(fee) to hl()))
+        }
+        release(fleet)
+        end(order, END_DELIVERED)
+    }
+
+    private fun toPlayer(order: ProcurementOrder, fleet: CampaignFleetAPI) {
+        val player = Global.getSector().playerFleet ?: return
+        go(fleet, player, Text.get("proc.activity.toPlayer"))
+        if (!Fleets.arrived(fleet, player, MEET_DISTANCE)) return
+        order.stage = OrderStage.WITH_PLAYER
+        val fee = Hauls.chargeTow(order)
+        notify(order, "proc.notify.arrivedTitle") {
+            Text.line(this, "proc.notify.arrived", listOf(fleet.name to hl()))
+            if (fee > 0f) Text.line(this, "proc.notify.towFee", listOf(Text.credits(fee) to hl()))
+        }
+    }
+
+    /**
+     * Hails the player once with the handover, then keeps close to the player until everything is taken;
+     * catches up when the player moves on.
+     */
+    private fun withPlayer(order: ProcurementOrder, fleet: CampaignFleetAPI) {
+        Hauls.reconcile(order, fleet)
+        if (!order.hasGoodsAboard()) return dismiss(order.id)
+        if (!order.hailed && Hauls.hail(handover(order.id))) order.hailed = true
+        val player = Global.getSector().playerFleet ?: return
+        val text = Text.get("proc.activity.withPlayer")
+        if (Fleets.arrived(fleet, player, FOLLOW_DISTANCE)) {
+            val current = fleet.currentAssignment
+            if (current == null || current.assignment != FleetAssignment.ORBIT_PASSIVE || current.target !== player) {
+                fleet.clearAssignments()
+                fleet.addAssignment(FleetAssignment.ORBIT_PASSIVE, player, FOLLOW_DAYS, text)
+            }
+            NexBridge.showActivity(fleet, text, null, player, taskTimeLimit())
+        } else {
+            go(fleet, player, text)
+        }
+    }
+
+    private fun finishIfEmpty(order: ProcurementOrder, fleet: CampaignFleetAPI) {
+        if (order.hasGoodsAboard()) return
+        release(fleet)
+        end(order, END_DELIVERED)
+    }
+
+    // --- buying --------------------------------------------------------------------------------
+
+    /** One submarket's purchases, reported to the game as one transaction. */
+    private class Receipt(val sub: SubmarketAPI) {
+        val bought: CargoAPI = Global.getFactory().createCargo(true)
+        val ships = ArrayList<ShipSaleInfo>()
+        var total = 0f
+    }
+
+    private fun buyAt(order: ProcurementOrder, fleet: CampaignFleetAPI, market: MarketAPI, planned: List<Pair<String, Int>>) {
+        Stock.refresh(market)
+        val receipts = LinkedHashMap<String, Receipt>()
+        val before = order.purchases.size
+        val failed = LinkedHashMap<String, Shortfall>()
+        for ((lineId, quantity) in planned) {
+            val line = order.line(lineId) ?: continue
+            if (line.open <= 0) continue
+            val why = if (line.isShip) buyShip(order, market, line, receipts) else buyGoods(order, fleet, market, line, minOf(quantity, line.open), receipts)
+            if (why != null) failed[line.name] = why
+        }
+        for (receipt in receipts.values) report(market, receipt)
+        val bought = order.purchases.subList(before, order.purchases.size).toList()
+        if (bought.isEmpty() && failed.isEmpty()) return
+        notify(order, "proc.notify.boughtTitle") {
+            Text.line(this, "proc.notify.market", listOf(market.name to (market.textColorForFactionOrPlanet ?: hl())))
+            for (purchase in bought.take(NOTIFY_LINES)) {
+                val line = order.line(purchase.lineId)
+                val replaced = line?.replacementName
+                if (line != null && replaced != null) {
+                    Text.line(this, "proc.notify.boughtInstead", listOf(replaced to hl(), Text.credits(purchase.cost) to hl()))
+                } else {
+                    val name = line?.name ?: purchase.lineId
+                    Text.line(this, "proc.notify.bought", listOf(purchase.quantity to hl(), name to hl(), Text.credits(purchase.cost) to hl()))
+                }
+            }
+            if (bought.size > NOTIFY_LINES) Text.line(this, "proc.notify.boughtMore", listOf(bought.size - NOTIFY_LINES to hl()))
+            for ((name, why) in failed) Text.line(this, "proc.notify.short.${why.name}", listOf(name to Misc.getNegativeHighlightColor()))
+        }
+    }
+
+    /**
+     * Buys up to [wanted] units of [line] at [market], from the planned submarket or any other there that
+     * sells it. Returns why it bought less, or null.
+     */
+    private fun buyGoods(
+        order: ProcurementOrder,
+        fleet: CampaignFleetAPI,
+        market: MarketAPI,
+        line: OrderLine,
+        wanted: Int,
+        receipts: MutableMap<String, Receipt>,
+    ): Shortfall? {
+        val key = line.key ?: return null
+        val limitPerUnit = line.quotedUnitPrice * (1f + ModSettings.current.procurement.priceTolerance) + PRICE_EPSILON
+        var left = wanted
+        var why: Shortfall? = Shortfall.SOLD_OUT
+        val sellers = Stock.submarkets(market)
+            .mapNotNull { sub -> Stock.stack(sub.cargo, key)?.takeIf { it.size >= 1f && Stock.mayBuy(sub, it) }?.let { sub to it } }
+            .sortedBy { (sub, stack) -> Stock.price(market, sub, stack, 1) }
+        for ((sub, stack) in sellers) {
+            if (left <= 0) break
+            val fits = PurchasePlanner.unitsFitting(CargoRules.room(fleet.cargo), Stock.unitRoom(key))
+            var quantity = minOf(left, stack.size.toInt(), fits)
+            if (quantity <= 0) {
+                why = Shortfall.NO_ROOM
+                break
+            }
+            val price = { n: Int -> Stock.price(market, sub, stack, n) }
+            quantity = largestWhere(quantity) { price(it) <= limitPerUnit * it }
+            if (quantity <= 0) {
+                why = Shortfall.TOO_EXPENSIVE
+                continue
+            }
+            val credits = PlayerTreasury.credits()
+            quantity = largestWhere(quantity) { price(it) <= credits }
+            if (quantity <= 0) {
+                why = Shortfall.UNAFFORDABLE
+                break
+            }
+            val cost = price(quantity)
+            if (!PlayerTreasury.withdraw(cost)) {
+                why = Shortfall.UNAFFORDABLE
+                break
+            }
+            val type = CargoRules.itemType(key.kind)
+            val data = CargoRules.itemData(key)
+            sub.cargo.removeItems(type, data, quantity.toFloat())
+            sub.cargo.removeEmptyStacks()
+            fleet.cargo.addItems(type, data, quantity.toFloat())
+            val receipt = receipts.getOrPut(sub.specId) { Receipt(sub) }
+            receipt.bought.addItems(type, data, quantity.toFloat())
+            receipt.total += cost
+            order.recordPurchase(line, quantity, cost, market.name, CampaignClock.now())
+            left -= quantity
+        }
+        if (left <= 0) return null
+        // Too little room or money now will not be better at the next market; a sold-out or dearer market may be.
+        if (why == Shortfall.NO_ROOM || why == Shortfall.UNAFFORDABLE) order.drop(line, line.open, why)
+        return why
+    }
+
+    /**
+     * Buys the ship [line] names, or, when that one was sold, the cheapest of the same base hull at [market]
+     * within the price limit. Without either here, a sold ship's line stays open, so the replan looks for a
+     * replacement elsewhere. A picked ship still listed but dearer or forbidden is the player's limit: its
+     * line is dropped. Returns why nothing was bought, or null.
+     */
+    private fun buyShip(order: ProcurementOrder, market: MarketAPI, line: OrderLine, receipts: MutableMap<String, Receipt>): Shortfall? {
+        val limit = line.quotedUnitPrice * (1f + ModSettings.current.procurement.priceTolerance) + PRICE_EPSILON
+        val listedHere = Stock.submarkets(market).firstNotNullOfOrNull { sub -> Stock.ship(sub, line.itemId)?.let { sub to it } }
+        val listedWhy = when {
+            listedHere == null -> Shortfall.SOLD_OUT
+            listedHere.first.plugin.isIllegalOnSubmarket(listedHere.second, SubmarketPlugin.TransferAction.PLAYER_BUY) -> Shortfall.NOT_ALLOWED
+            Stock.shipPrice(listedHere.second, listedHere.first) > limit -> Shortfall.TOO_EXPENSIVE
+            else -> null
+        }
+        val pick = if (listedWhy == null) {
+            listedHere
+        } else if (listedWhy == Shortfall.SOLD_OUT) {
+            val picked = order.lines.filter { it.isShip && it !== line }.map { it.itemId }.toSet()
+            Stock.submarkets(market)
+                .mapNotNull { sub -> Stock.replacement(market, sub, line, picked)?.let { (member, price) -> Triple(sub, member, price) } }
+                .filter { it.third <= limit }
+                .minByOrNull { it.third }
+                ?.let { it.first to it.second }
+        } else {
+            null
+        }
+        if (pick == null) {
+            // Sold here: the replan may still find a replacement elsewhere. Dearer or forbidden: the player's limits.
+            if (listedWhy != Shortfall.SOLD_OUT) order.drop(line, line.open, listedWhy!!)
+            return listedWhy
+        }
+        val (sub, member) = pick
+        val price = Stock.shipPrice(member, sub)
+        if (!PlayerTreasury.withdraw(price)) {
+            order.drop(line, line.open, Shortfall.UNAFFORDABLE)
+            return Shortfall.UNAFFORDABLE
+        }
+        if (member.id != line.itemId) line.replaceShip(member.id, market.id, member.fuelUse, Stock.shipName(member))
+        sub.cargo.mothballedShips.removeFleetMember(member)
+        TowedShips.get().add(order.id, member)
+        receipts.getOrPut(sub.specId) { Receipt(sub) }.let {
+            it.ships += ShipSaleInfo(member, price)
+            it.total += price
+        }
+        order.recordPurchase(line, 1, price, market.name, CampaignClock.now())
+        return null
+    }
+
+    /** Tells the market and the sector's listeners, as the game's trade screen does after the player buys. */
+    private fun report(market: MarketAPI, receipt: Receipt) {
+        val transaction = PlayerMarketTransaction(market, receipt.sub, CoreUITradeMode.OPEN)
+        transaction.creditValue = -receipt.total
+        transaction.bought = receipt.bought
+        transaction.shipsBought.addAll(receipt.ships)
+        // The purchase is done; a listener failing on it must not undo the order's bookkeeping.
+        try {
+            receipt.sub.plugin.reportPlayerMarketTransaction(transaction)
+            Global.getSector().reportPlayerMarketTransaction(transaction)
+        } catch (e: RuntimeException) {
+            log.warn("A listener failed on the procurement purchase at ${market.id}", e)
+        }
+    }
+
+    // --- towing --------------------------------------------------------------------------------
+
+    /** Adds the fuel the towed ships burn for the hyperspace distance flown since the last update. */
+    private fun trackTow(order: ProcurementOrder, fleet: CampaignFleetAPI) {
+        // Delivered once the group reaches the player: following them costs nothing more.
+        if (order.stage == OrderStage.WITH_PLAYER) order.trackingHyper = false else Hauls.trackTow(order, fleet)
+    }
+
+    // --- endings -------------------------------------------------------------------------------
+
+    /** The player gave the group other orders: what it carries goes into the storage nearest to it. */
+    private fun reassigned(order: ProcurementOrder, fleet: CampaignFleetAPI) {
+        Fleets.clearSafetyFlags(fleet)
+        val put = Hauls.putAway(order, fleet, readyShips = true)
+        notify(order, "proc.notify.reassignedTitle") {
+            Text.line(this, "proc.notify.reassigned", listOf(fleet.name to hl()))
+            put?.let { putAway(it) }
+        }
+        end(order, END_REASSIGNED)
+    }
+
+    private fun groupGone(order: ProcurementOrder) {
+        val put = Hauls.putAway(order, null, readyShips = true)
+        notify(order, "proc.notify.groupGoneTitle") {
+            Text.line(this, "proc.notify.groupGone", emptyList())
+            put?.let { putAway(it) }
+        }
+        end(order, END_GROUP_GONE)
+    }
+
+    private fun MessageIntel.putAway(put: Hauls.PutAway) {
+        Text.line(this, "proc.notify.shipsStoredAt", listOf((put.storage ?: Text.get("proc.intel.toYou")) to hl()))
+        if (put.fee > 0f) Text.line(this, "proc.notify.putAwayFee", listOf(Text.credits(put.fee) to hl()))
+    }
+
+    /**
+     * After an error: a group still buying stops and delivers what it has. A delivery that failed ends the
+     * order, with the towed ships in storage and the goods left aboard the group.
+     */
+    private fun recover(order: ProcurementOrder) {
+        val fleet = Fleets.byId(order.fleetId)
+        try {
+            order.closeAll(Shortfall.CANCELLED)
+            if (fleet != null && order.hasGoodsAboard() && order.stage == OrderStage.BUYING) {
+                order.stage = OrderStage.DELIVERING
+                return
+            }
+            Hauls.putAway(order, fleet, readyShips = true)
+            // A group still selling its trade cargo never left auto-trade.
+            if (order.stage != OrderStage.WAITING_FOR_GROUP) fleet?.let { release(it) }
+            end(order, END_FAILED)
+        } catch (e: RuntimeException) {
+            log.error("Procurement order ${order.id} could not be recovered", e)
+            orders.remove(order.id)
+            runCatching { Hauls.putAway(order, fleet, readyShips = true) }
+            if (order.stage != OrderStage.WAITING_FOR_GROUP) runCatching { fleet?.let { release(it) } }
+            runCatching { ProcurementIntel.end(order, END_FAILED) }
+        }
+    }
+
+    private fun end(order: ProcurementOrder, key: String) {
+        orders.remove(order.id)
+        ProcurementIntel.end(order, key)
+    }
+
+    /** The group's work is done: it resumes auto-trading, or its previous order, or waits at a market. */
+    private fun release(fleet: CampaignFleetAPI) {
+        if (!NexBridge.holdsProcurementTask(fleet)) return Fleets.clearSafetyFlags(fleet)
+        fleet.clearAssignments()
+        if (AutoTradeManager.get().resume(fleet)) return
+        Fleets.clearSafetyFlags(fleet)
+        NexBridge.endHaul(fleet, (AutoTradeManager.get().idleMarket(fleet) ?: Markets.nearest(fleet))?.primaryEntity)
+    }
+
+    // --- helpers -------------------------------------------------------------------------------
+
+    private fun go(fleet: CampaignFleetAPI, target: SectorEntityToken, text: String) {
+        Fleets.goTo(fleet, target, text)
+        NexBridge.showActivity(fleet, text, null, target, taskTimeLimit())
+    }
+
+    private fun planner(fleet: CampaignFleetAPI): PurchasePlanner {
+        val costs = StarsectorTradeMarkets.forFaction(Global.getSector().playerFaction).unitCosts()
+        return PurchasePlanner(
+            FleetTravel(fleet),
+            costPerDay = fleet.logistics.totalSuppliesPerDay * costs.supplies,
+            costPerLy = fleet.logistics.fuelCostPerLightYear * costs.fuel,
+        )
+    }
+
+    /** Travel from [fleet] and between markets. */
+    private class FleetTravel(private val fleet: CampaignFleetAPI) : TravelTimes {
+        private fun place(id: String?): SectorEntityToken? = when (id) {
+            null -> fleet
+            PLAYER_END -> Global.getSector().playerFleet
+            else -> Stock.entity(id)
+        }
+
+        override fun days(from: String?, to: String): Float {
+            if (from != null && from != PLAYER_END && to != PLAYER_END) return TravelCache.days(from, to)
+            val a = place(from) ?: return UNREACHABLE
+            val b = place(to) ?: return UNREACHABLE
+            return RouteLocationCalculator.getTravelDays(a, b)
+        }
+
+        override fun ly(from: String?, to: String): Float {
+            if (from != null && from != PLAYER_END && to != PLAYER_END) return TravelCache.ly(from, to)
+            val a = place(from) ?: return UNREACHABLE
+            val b = place(to) ?: return UNREACHABLE
+            return Misc.getDistanceLY(a, b)
+        }
+    }
+
+    private fun taskTimeLimit() = ModSettings.current.behavior.taskTimeLimitDays
+
+    /** Shows a message about [order]; clicking it opens the order's intel entry. */
+    private fun notify(order: ProcurementOrder, titleKey: String, lines: MessageIntel.() -> Unit) {
+        if (!ModSettings.current.notifications.procurement) return
+        val message = MessageIntel(Text.get(titleKey), Misc.getBasePlayerColor())
+        message.lines()
+        message.icon = ICON
+        message.sound = "ui_intel_log_update"
+        Text.notify(message, ProcurementIntel.of(order.id))
+    }
+
+    private fun hl() = Misc.getHighlightColor()
+
+    @Suppress("SENSELESS_COMPARISON")
+    private fun readResolve(): Any {
+        if (orders == null) orders = LinkedHashMap()
+        return this
+    }
+
+    companion object {
+        private const val serialVersionUID = 1L
+        private const val PERSIST_KEY = "tih_procurement_manager"
+        const val ICON = "graphics/icons/intel/production_report.png"
+
+        const val END_DELIVERED = "proc.intel.end.delivered"
+        const val END_CANCELLED = "proc.intel.end.cancelled"
+        const val END_NOTHING = "proc.intel.end.nothing"
+        const val END_REASSIGNED = "proc.intel.end.reassigned"
+        const val END_DROPPED = "proc.intel.end.dropped"
+        const val END_GROUP_GONE = "proc.intel.end.groupGone"
+        const val END_FAILED = "proc.intel.end.failed"
+
+        private const val TICK_MIN_DAYS = 0.05f
+        private const val TICK_MAX_DAYS = 0.1f
+        private const val ARRIVAL_DISTANCE = 300f
+        private const val MEET_DISTANCE = 200f
+        private const val FOLLOW_DISTANCE = 600f
+        private const val FOLLOW_DAYS = 1f
+        private const val NOTIFY_LINES = 6
+        private const val PRICE_EPSILON = 0.5f
+        private const val UNREACHABLE = 1e6f
+
+        /** Stands for the player's position as the end of a delivery to the player. */
+        private const val PLAYER_END = "tih_procurement_player"
+        private val log = Global.getLogger(ProcurementManager::class.java)
+
+        /** The room one unit of [line] takes aboard; towed ships take none. */
+        fun unitRoom(line: OrderLine): CargoRoom = line.key?.let { Stock.unitRoom(it) } ?: CargoRoom(0f, 0f, 0f)
+
+        /** The largest n in 1..[max] for which [ok] holds, assuming it holds for every smaller n too; 0 if none. */
+        fun largestWhere(max: Int, ok: (Int) -> Boolean): Int {
+            if (max <= 0 || !ok(1)) return 0
+            var lo = 1
+            var hi = max
+            while (lo < hi) {
+                val mid = lo + (hi - lo + 1) / 2
+                if (ok(mid)) lo = mid else hi = mid - 1
+            }
+            return lo
+        }
+
+        fun get(): ProcurementManager {
+            val data = Global.getSector().persistentData
+            return data[PERSIST_KEY] as? ProcurementManager ?: ProcurementManager().also { data[PERSIST_KEY] = it }
+        }
+
+        /** Makes sure the manager runs; call once per game load. */
+        fun install() {
+            val sector = Global.getSector()
+            if (!sector.hasScript(ProcurementManager::class.java)) sector.addScript(get())
+        }
+    }
+}

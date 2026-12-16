@@ -11,6 +11,8 @@ import exerelin.campaign.intel.specialforces.SpecialForcesRouteAI.SpecialForcesT
 import exerelin.campaign.intel.specialforces.SpecialForcesRouteAI.TaskType
 import theinvisiblehand.AutoTradeTask
 import theinvisiblehand.dispatch.LootHaulTask
+import theinvisiblehand.procurement.ProcurementTask
+import theinvisiblehand.transfer.TransferTask
 
 /** Everything that touches Nexerelin's special task group internals. */
 object NexBridge {
@@ -44,6 +46,12 @@ object NexBridge {
     /** True while the group carries a loot dispatch and the player has not given it another order. */
     fun holdsHaulTask(fleet: CampaignFleetAPI): Boolean = currentTask(fleet) is LootHaulTask
 
+    /** True while the group works on a procurement order and the player has not given it another order. */
+    fun holdsProcurementTask(fleet: CampaignFleetAPI): Boolean = currentTask(fleet) is ProcurementTask
+
+    /** True while the group works on a storage transfer and the player has not given it another order. */
+    fun holdsTransferTask(fleet: CampaignFleetAPI): Boolean = currentTask(fleet) is TransferTask
+
     /**
      * Gives the group a task that Nexerelin never expires or replaces on its own (v1 behaviour: a
      * WAIT_ORBIT task with a very long time). Returns false when the fleet is not a task group.
@@ -57,19 +65,35 @@ object NexBridge {
     }
 
     /** Like [assignAutoTradeTask], for carrying a loot dispatch; the group's current order is kept for [endHaul]. */
-    fun assignHaulTask(fleet: CampaignFleetAPI, timeLimitDays: Float, statusText: String): Boolean {
-        val previous = currentTask(fleet)?.takeIf { it !is AutoTradeTask && it !is LootHaulTask }
-        return assign(fleet, LootHaulTask(100f).apply { actionText = statusText; previousTask = previous }, timeLimitDays)
-    }
+    fun assignHaulTask(fleet: CampaignFleetAPI, timeLimitDays: Float, statusText: String): Boolean =
+        assign(fleet, LootHaulTask(100f).apply { actionText = statusText; previousTask = previousOrder(fleet) }, timeLimitDays)
+
+    /** Like [assignHaulTask], for a procurement order. */
+    fun assignProcurementTask(fleet: CampaignFleetAPI, timeLimitDays: Float, statusText: String): Boolean =
+        assign(fleet, ProcurementTask(100f).apply { actionText = statusText; previousTask = previousOrder(fleet) }, timeLimitDays)
+
+    /** Like [assignHaulTask], for a storage transfer. */
+    fun assignTransferTask(fleet: CampaignFleetAPI, timeLimitDays: Float, statusText: String): Boolean =
+        assign(fleet, TransferTask(100f).apply { actionText = statusText; previousTask = previousOrder(fleet) }, timeLimitDays)
+
+    private fun isOurs(task: SpecialForcesTask?): Boolean =
+        task is AutoTradeTask || task is LootHaulTask || task is ProcurementTask || task is TransferTask
+
+    /** The group's current order, unless it is one of ours. */
+    private fun previousOrder(fleet: CampaignFleetAPI): SpecialForcesTask? = currentTask(fleet)?.takeIf { !isOurs(it) }
 
     /**
-     * Ends a haul: the group gets back the order it had before, if that order can be repeated; otherwise
-     * it waits at [orbitTarget].
+     * Ends a haul, a procurement order or a storage transfer: the group gets back the order it had before, if
+     * that order can be repeated; otherwise it waits at [orbitTarget].
      */
     fun endHaul(fleet: CampaignFleetAPI, orbitTarget: SectorEntityToken?) {
         val sf = intel(fleet) ?: return
-        val haul = sf.routeAI?.currentTask as? LootHaulTask ?: return
-        val previous = haul.previousTask
+        val previous = when (val task = sf.routeAI?.currentTask) {
+            is LootHaulTask -> task.previousTask
+            is ProcurementTask -> task.previousTask
+            is TransferTask -> task.previousTask
+            else -> return
+        }
         if (previous != null && previous.raid == null && previous.type in REPEATABLE_TASKS) {
             sf.routeAI.assignTask(previous)
         } else {
@@ -101,7 +125,7 @@ object NexBridge {
     fun releaseToOrbit(fleet: CampaignFleetAPI, orbitTarget: SectorEntityToken?) {
         val sf = intel(fleet) ?: return
         val current = sf.routeAI?.currentTask
-        if (current !is AutoTradeTask && current !is LootHaulTask) return
+        if (!isOurs(current)) return
         val target = orbitTarget ?: fleet.starSystem?.center ?: return
         val task = SpecialForcesTask("wait_orbit", 100f).apply {
             playerIssued = true
@@ -118,6 +142,8 @@ object NexBridge {
         when (task) {
             is AutoTradeTask -> task.tradeActionText = text
             is LootHaulTask -> task.actionText = text
+            is ProcurementTask -> task.actionText = text
+            is TransferTask -> task.actionText = text
             else -> return
         }
         if (task.time < timeLimitDays * 0.1f) task.time = timeLimitDays

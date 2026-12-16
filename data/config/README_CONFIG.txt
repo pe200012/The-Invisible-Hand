@@ -40,6 +40,12 @@ notifications.relocation  (default: true)
 notifications.dispatch  (default: true)
   Loot Dispatch Notifications: Show messages about loot dispatches.
 
+notifications.procurement  (default: true)
+  Procurement Notifications: Show messages about procurement orders: purchases, deliveries and problems.
+
+notifications.transfer  (default: true)
+  Transfer Notifications: Show messages about storage transfers: pickups, deliveries, sales and problems.
+
 notifications.firstPurchase  (default: true)
   First Purchase Notification: Announce each fleet's first purchase after auto-trade starts, even when purchase notifications are off.
 
@@ -87,6 +93,9 @@ dispatch.courierFreighterPoints  (default: 40)
 
 dispatch.useTradingTaskGroups  (default: true)
   Allow Auto-Trading Task Groups: Allow auto-trading task groups to accept dispatch runs. They suspend trading for the run and resume upon completion.
+
+procurement.priceTolerancePercent  (default: 10)
+  Price Tolerance (percent): A task group skips goods whose price rose more than this far above the price you confirmed, e.g. after other buyers emptied the cheap stock.
 
 cacheRefreshDays  (default: 1)
   Market Data Refresh (days): How often market prices and supply are re-read for route planning. Lower values are more accurate and use more CPU.

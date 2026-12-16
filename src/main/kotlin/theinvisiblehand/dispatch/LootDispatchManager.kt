@@ -533,20 +533,11 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
     }
 
     private fun go(record: DispatchRecord, fleet: CampaignFleetAPI, target: SectorEntityToken, text: String) {
-        val current = fleet.currentAssignment
-        if (current != null && current.assignment == FleetAssignment.GO_TO_LOCATION && current.target === target) {
-            current.actionText = text
-        } else {
-            fleet.clearAssignments()
-            fleet.addAssignment(FleetAssignment.GO_TO_LOCATION, target, ORDER_DAYS, text)
-        }
+        Fleets.goTo(fleet, target, text)
         if (record.carrier == CarrierKind.TASK_GROUP) NexBridge.showActivity(fleet, text, null, target, taskTimeLimit())
     }
 
-    /** Measured from the target's edge: a fleet sent to a gas giant stops farther from its centre than [ARRIVAL_DISTANCE]. */
-    private fun arrived(fleet: CampaignFleetAPI, target: SectorEntityToken): Boolean =
-        fleet.containingLocation === target.containingLocation &&
-            Misc.getDistance(fleet.location, target.location) <= target.radius + ARRIVAL_DISTANCE
+    private fun arrived(fleet: CampaignFleetAPI, target: SectorEntityToken): Boolean = Fleets.arrived(fleet, target, ARRIVAL_DISTANCE)
 
     // --- helpers -------------------------------------------------------------------------------
 

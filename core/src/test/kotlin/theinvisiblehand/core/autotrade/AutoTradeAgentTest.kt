@@ -477,6 +477,29 @@ class AutoTradeAgentTest {
     }
 
     @Test
+    fun `a fleet winding down sells what it carries and starts no further leg`() {
+        val world = foodRun().apply {
+            market("c", x = 4f)
+            quote("b", "metals", buy = 20f, sell = 15f, excess = 300)
+            quote("c", "metals", buy = 60f, sell = 50f, deficit = 300)
+        }
+        val sim = Simulation(world)
+        val fleet = FakeFleet("f1", world, x = 0f)
+        val agent = sim.add(fleet)
+        sim.step() // plans food a->b with metals b->c queued, buys the food
+        assertEquals(AgentPhase.TO_DEST, agent.phase)
+
+        sim.windingDown += "f1"
+        sim.run(4)
+
+        assertEquals(1, sim.eventsOf<AgentEvent.Sold>().size)
+        assertEquals(1, sim.eventsOf<AgentEvent.Bought>().size)
+        assertEquals(AgentPhase.EVALUATING, agent.phase)
+        assertNull(agent.leg)
+        assertEquals(0f, fleet.quantityOf("metals"))
+    }
+
+    @Test
     fun `planning slots are granted one fleet at a time`() {
         val world = foodRun()
         val sim = Simulation(world)

@@ -13,6 +13,10 @@ import theinvisiblehand.dispatch.LootDispatchManager
 import theinvisiblehand.game.IntelEnding
 import theinvisiblehand.game.StarsectorTradeMarkets
 import theinvisiblehand.migration.SaveMigrationV1
+import theinvisiblehand.procurement.ProcurementIntel
+import theinvisiblehand.procurement.ProcurementManager
+import theinvisiblehand.transfer.TransferIntel
+import theinvisiblehand.transfer.TransferManager
 
 class InvisibleHandModPlugin : BaseModPlugin() {
 
@@ -27,9 +31,13 @@ class InvisibleHandModPlugin : BaseModPlugin() {
         StarsectorTradeMarkets.resetCaches()
         AutoTradeManager.install()
         LootDispatchManager.install()
+        ProcurementManager.install()
+        TransferManager.install()
         Global.getSector().registerPlugin(LootDispatchCampaignPlugin())
         IntelEnding.resume(AutoTradeIntel::class.java)
         IntelEnding.resume(LootDispatchIntel::class.java)
+        IntelEnding.resume(ProcurementIntel::class.java)
+        IntelEnding.resume(TransferIntel::class.java)
         SaveMigrationV1.run()
         grantLootDispatchAbility()
     }

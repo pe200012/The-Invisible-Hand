@@ -1,0 +1,560 @@
+package theinvisiblehand.transfer
+
+import com.fs.starfarer.api.EveryFrameScript
+import com.fs.starfarer.api.Global
+import com.fs.starfarer.api.campaign.CampaignFleetAPI
+import com.fs.starfarer.api.campaign.FleetAssignment
+import com.fs.starfarer.api.campaign.SectorEntityToken
+import com.fs.starfarer.api.campaign.econ.MarketAPI
+import com.fs.starfarer.api.fleet.FleetMemberAPI
+import com.fs.starfarer.api.impl.campaign.intel.MessageIntel
+import com.fs.starfarer.api.util.IntervalUtil
+import com.fs.starfarer.api.util.Misc
+import theinvisiblehand.autotrade.AutoTradeManager
+import theinvisiblehand.config.ModSettings
+import theinvisiblehand.core.dispatch.CargoKey
+import theinvisiblehand.core.transfer.TransferDestination
+import theinvisiblehand.core.transfer.TransferLine
+import theinvisiblehand.core.transfer.TransferOrder
+import theinvisiblehand.core.transfer.TransferShip
+import theinvisiblehand.core.transfer.TransferShipState
+import theinvisiblehand.core.transfer.TransferShortfall
+import theinvisiblehand.core.transfer.TransferStage
+import theinvisiblehand.dispatch.DispatchPricing
+import theinvisiblehand.game.CampaignClock
+import theinvisiblehand.game.CargoRules
+import theinvisiblehand.game.Fleets
+import theinvisiblehand.game.Markets
+import theinvisiblehand.game.NexBridge
+import theinvisiblehand.logistics.Handover
+import theinvisiblehand.logistics.Hauls
+import theinvisiblehand.logistics.Logistics
+import theinvisiblehand.procurement.Counts
+import theinvisiblehand.procurement.TowedShips
+import theinvisiblehand.text.Text
+import java.io.Serializable
+
+/**
+ * Runs storage transfers: a task group fetches goods and ships from one of the player's storages and takes
+ * them to another storage, to the player, or sells the goods at a market. To a storage or a market it
+ * keeps making trips until everything is moved. One instance lives in the sector's persistent data and
+ * runs as a sector script. Saved: never rename or move this class.
+ */
+class TransferManager private constructor() : EveryFrameScript, Serializable {
+
+    private var orders: LinkedHashMap<String, TransferOrder> = LinkedHashMap()
+
+    @Transient
+    private var interval: IntervalUtil? = null
+
+    fun order(id: String?): TransferOrder? = id?.let { orders[it] }
+
+    fun orderOf(fleetId: String): TransferOrder? = orders.values.firstOrNull { it.fleetId == fleetId }
+
+    /** True while [fleetId] works on a transfer instead of auto-trading; a group still selling its trade cargo does not. */
+    fun holds(fleetId: String): Boolean = orderOf(fleetId)?.let { it.stage != TransferStage.WAITING_FOR_GROUP } == true
+
+    /** True while a transfer waits for auto-trading [fleetId] to sell its trade cargo. */
+    fun waitsFor(fleetId: String): Boolean = orderOf(fleetId)?.stage == TransferStage.WAITING_FOR_GROUP
+
+    /** Places a transfer for [fleet]. A group selling trade cargo first finishes that sale. */
+    fun place(
+        fleet: CampaignFleetAPI,
+        source: MarketAPI,
+        lines: List<TransferLine>,
+        ships: List<TransferShip>,
+        destination: TransferDestination,
+        destinationMarketId: String?,
+    ): TransferOrder {
+        val order = TransferOrder("tih_transfer_${Misc.genUID()}", fleet.id, CampaignClock.now(), source.id, lines, ships)
+        order.destination = destination
+        order.destinationMarketId = destinationMarketId
+        orders[order.id] = order
+        TransferIntel.add(order.id)
+        if (Logistics.sellingTradeCargo(fleet)) order.stage = TransferStage.WAITING_FOR_GROUP else start(order, fleet)
+        return order
+    }
+
+    /**
+     * Calls the transfer off: nothing more is fetched, and what the group carries goes back to the source
+     * storage. A group with the player hands over or stores the rest through the handover instead.
+     */
+    fun cancel(orderId: String) {
+        val order = orders[orderId] ?: return
+        order.closeAll(TransferShortfall.CANCELLED)
+        // Picking up, all the group may carry is goods a sale left behind, already given up as unsold.
+        if (order.stage == TransferStage.DELIVERING) order.returnAboard(TransferShortfall.CANCELLED)
+        when {
+            order.stage == TransferStage.WAITING_FOR_GROUP -> end(order, END_CANCELLED)
+            order.stage == TransferStage.WITH_PLAYER -> Unit
+            !order.hasGoodsAboard() -> {
+                Fleets.byId(order.fleetId)?.let { release(it) }
+                end(order, END_CANCELLED)
+            }
+            else -> order.stage = TransferStage.RETURNING
+        }
+    }
+
+    /** The player stopped auto-trading [fleet] while a transfer waited for it: the transfer starts now. */
+    fun takeOverWaiting(fleet: CampaignFleetAPI): Boolean {
+        val order = orderOf(fleet.id)?.takeIf { it.stage == TransferStage.WAITING_FOR_GROUP } ?: return false
+        start(order, fleet)
+        return true
+    }
+
+    /** Sends what is still aboard to the storage at [market] instead of the player. */
+    fun deliverToStorage(orderId: String, market: MarketAPI) {
+        val order = orders[orderId] ?: return
+        order.destination = TransferDestination.STORAGE
+        order.destinationMarketId = market.id
+        if (order.stage == TransferStage.WITH_PLAYER) order.stage = TransferStage.DELIVERING
+    }
+
+    /** The handover of [orderId]'s cargo, for the dialog the group's comm link opens. */
+    fun handover(orderId: String): Handover = object : Handover {
+        override val introKey = "xfer.handover.intro"
+        override val arrivalKey = "xfer.handover.arrival"
+
+        override fun haul() = orders[orderId]?.takeIf { it.stage == TransferStage.WITH_PLAYER && Hauls.nextToPlayer(Fleets.byId(it.fleetId)) }
+
+        override fun fleet() = orders[orderId]?.let { Fleets.byId(it.fleetId) }
+
+        override fun takeGoods(items: Map<CargoKey, Float>): Int {
+            val order = haul() ?: return 0
+            val fleet = fleet() ?: return 0
+            val units = Hauls.handOverGoods(order, fleet, items)
+            finishIfEmpty(order, fleet)
+            return units
+        }
+
+        override fun takeShips(members: List<FleetMemberAPI>): Int {
+            val order = haul() ?: return 0
+            val fleet = fleet() ?: return 0
+            val joined = Hauls.handOverShips(order, members, readyShips = false) { order.shipDelivered(it.id) }
+            finishIfEmpty(order, fleet)
+            return joined
+        }
+
+        override fun sendRestToStorage(market: MarketAPI) = deliverToStorage(orderId, market)
+    }
+
+    // --- the order's run -----------------------------------------------------------------------
+
+    override fun advance(amount: Float) {
+        val tick = interval ?: IntervalUtil(TICK_MIN_DAYS, TICK_MAX_DAYS).also { interval = it }
+        tick.advance(Misc.getDays(amount))
+        if (!tick.intervalElapsed()) return
+        for (order in orders.values.toList()) {
+            try {
+                step(order)
+            } catch (e: RuntimeException) {
+                log.error("Transfer ${order.id} failed in ${order.stage}", e)
+                recover(order)
+            }
+        }
+    }
+
+    override fun isDone(): Boolean = false
+
+    override fun runWhilePaused(): Boolean = false
+
+    private fun step(order: TransferOrder) {
+        val fleet = Fleets.byId(order.fleetId) ?: return groupGone(order)
+        if (order.stage == TransferStage.WAITING_FOR_GROUP) {
+            when {
+                Logistics.sellingTradeCargo(fleet) -> Unit
+                // The player stopped auto-trading or gave the group other orders while it was still selling.
+                !AutoTradeManager.get().isTrading(fleet.id) || !NexBridge.holdsAutoTradeTask(fleet) -> {
+                    notify(order, "xfer.notify.stoppedTitle") { Text.line(this, "xfer.notify.droppedWaiting", listOf(fleet.name to hl())) }
+                    end(order, END_DROPPED)
+                }
+                else -> start(order, fleet)
+            }
+            return
+        }
+        if (!NexBridge.holdsTransferTask(fleet)) return reassigned(order, fleet)
+        Fleets.applySafetyFlags(fleet)
+        // Delivered once the group reaches the player: following them costs nothing more.
+        if (order.stage == TransferStage.WITH_PLAYER) order.trackingHyper = false else Hauls.trackTow(order, fleet)
+        when (order.stage) {
+            TransferStage.WAITING_FOR_GROUP -> Unit
+            TransferStage.PICKING_UP -> pickingUp(order, fleet)
+            TransferStage.DELIVERING -> delivering(order, fleet)
+            TransferStage.WITH_PLAYER -> withPlayer(order, fleet)
+            TransferStage.RETURNING -> returning(order, fleet)
+        }
+    }
+
+    private fun start(order: TransferOrder, fleet: CampaignFleetAPI) {
+        if (!NexBridge.assignTransferTask(fleet, taskTimeLimit(), Text.get("xfer.activity.starting"))) return groupGone(order)
+        Fleets.applySafetyFlags(fleet)
+        fleet.clearAssignments()
+        order.stage = TransferStage.PICKING_UP
+    }
+
+    /** The source storage while the player may still use it. */
+    private fun source(order: TransferOrder): MarketAPI? = storage(order.sourceMarketId)
+
+    private fun storage(marketId: String?): MarketAPI? =
+        Markets.byId(marketId)?.takeIf { it.primaryEntity != null && Misc.playerHasStorageAccess(it) }
+
+    // --- picking up ----------------------------------------------------------------------------
+
+    private fun pickingUp(order: TransferOrder, fleet: CampaignFleetAPI) {
+        val market = source(order)
+        if (market == null) {
+            order.closeAll(TransferShortfall.GONE)
+            notify(order, "xfer.notify.sourceGoneTitle") { Text.line(this, "xfer.notify.sourceGone", emptyList()) }
+            return if (order.hasGoodsAboard()) afterTrip(order, fleet) else finish(order, fleet, END_NOTHING)
+        }
+        go(fleet, market.primaryEntity, Text.format("xfer.activity.pickingUp", market.name))
+        if (!Fleets.arrived(fleet, market.primaryEntity, ARRIVAL_DISTANCE)) return
+        val storage = Misc.getStorageCargo(market)
+        // Goods the last sale left behind go back first.
+        val returned = putBack(order, fleet, market)
+        val before = order.lines.associate { it.key to it.dropped }
+        val loaded = order.loadTrip({ CargoRules.quantity(storage, it) }, CargoRules.room(fleet.cargo)) { CargoRules.load(mapOf(it to 1f)) }
+        for ((key, quantity) in loaded) {
+            val moved = CargoRules.move(storage, fleet.cargo, key, quantity)
+            // The storage held less than it reported: the rest is gone.
+            if (moved < quantity) shrink(order, key, quantity - moved)
+        }
+        storage.removeEmptyStacks()
+        val towed = ArrayList<String>()
+        for (ship in order.ships.filter { it.state == TransferShipState.WAITING }) {
+            val member = storage.mothballedShips?.membersListCopy?.firstOrNull { it.id == ship.memberId }
+            if (member == null) {
+                order.shipGone(ship.memberId)
+                continue
+            }
+            storage.mothballedShips.removeFleetMember(member)
+            TowedShips.get().add(order.id, member)
+            order.shipTowed(member.id)
+            towed += ship.name
+        }
+        order.trips++
+        val units = loaded.values.sum().toInt()
+        val gone = order.lines.filter { (it.dropped - (before[it.key] ?: 0f)) > 0f && it.shortfall == TransferShortfall.GONE }
+        val left = order.lines.filter { (it.dropped - (before[it.key] ?: 0f)) > 0f && it.shortfall == TransferShortfall.NO_ROOM }
+        if (units > 0 || towed.isNotEmpty() || gone.isNotEmpty() || returned > 0) {
+            notify(order, "xfer.notify.loadedTitle") {
+                Text.line(this, "xfer.notify.loadedAt", listOf(market.name to (market.textColorForFactionOrPlanet ?: hl())))
+                if (returned > 0) Text.line(this, "xfer.notify.putBack", listOf(Counts.units(returned) to hl()))
+                if (units > 0) Text.line(this, "xfer.notify.loadedGoods", listOf(Counts.units(units) to hl()))
+                if (towed.isNotEmpty()) Text.line(this, "xfer.notify.loadedShips", listOf(Counts.ships(towed.size) to hl()))
+                for (line in gone.take(NOTIFY_LINES)) Text.line(this, "xfer.notify.gone", listOf(line.name to Misc.getNegativeHighlightColor()))
+                for (line in left.take(NOTIFY_LINES)) Text.line(this, "xfer.notify.noRoom", listOf(line.name to Misc.getNegativeHighlightColor()))
+            }
+        }
+        if (!order.hasGoodsAboard()) {
+            // Nothing could be loaded: what is left is gone from the source, or does not fit at all.
+            order.giveUpRest { CargoRules.quantity(storage, it) }
+            return finish(order, fleet, if (order.trips > 1) END_DELIVERED else END_NOTHING)
+        }
+        order.stage = TransferStage.DELIVERING
+    }
+
+    /** The source storage handed over less of [key] than it held a moment ago: take the difference off. */
+    private fun shrink(order: TransferOrder, key: CargoKey, missing: Float) {
+        val line = order.line(key) ?: return
+        line.taken -= missing
+        line.drop(missing, TransferShortfall.GONE)
+        order.manifest.firstOrNull { it.key == key }?.let { it.quantity -= missing }
+        order.manifest.removeAll { it.quantity <= 0f }
+    }
+
+    /** Puts what the group carries back into the source storage; returns the units. */
+    private fun putBack(order: TransferOrder, fleet: CampaignFleetAPI, market: MarketAPI): Int {
+        Hauls.reconcile(order, fleet)
+        val storage = Misc.getStorageCargo(market)
+        val before = order.manifestUnits()
+        CargoRules.moveManifest(order.manifest, fleet.cargo, storage)
+        val units = before - order.manifestUnits()
+        order.manifest.clear()
+        val ships = Hauls.ships(order)
+        if (ships.isNotEmpty() && storage.mothballedShips == null) storage.initMothballedShips(Global.getSector().playerFaction.id)
+        for (member in ships) {
+            TowedShips.get().remove(order.id, member)
+            storage.mothballedShips.addFleetMember(member)
+            order.shipReturned(member.id)
+        }
+        order.returnedUnits += units
+        return units
+    }
+
+    // --- delivering ----------------------------------------------------------------------------
+
+    private fun delivering(order: TransferOrder, fleet: CampaignFleetAPI) {
+        when (order.destination) {
+            TransferDestination.PLAYER -> toPlayer(order, fleet)
+            TransferDestination.STORAGE -> toStorage(order, fleet)
+            TransferDestination.SELL -> toMarket(order, fleet)
+        }
+    }
+
+    private fun toStorage(order: TransferOrder, fleet: CampaignFleetAPI) {
+        val market = storage(order.destinationMarketId)
+        if (market == null) {
+            val other = DispatchPricing.storageMarkets().filter { it.id != order.sourceMarketId }
+                .minByOrNull { Misc.getDistanceLY(fleet, it.primaryEntity) }
+            if (other == null) {
+                order.destination = TransferDestination.PLAYER
+            } else {
+                order.destinationMarketId = other.id
+                notify(order, "xfer.notify.reroutedTitle") { Text.line(this, "xfer.notify.rerouted", listOf(other.name to hl())) }
+            }
+            return
+        }
+        go(fleet, market.primaryEntity, Text.format("xfer.activity.toStorage", market.name))
+        if (!Fleets.arrived(fleet, market.primaryEntity, ARRIVAL_DISTANCE)) return
+        val fee = Hauls.chargeTow(order)
+        val unloaded = Hauls.unload(order, fleet, market, readyShips = false) { order.shipDelivered(it.id) }
+        val more = order.hasMoreToMove() && source(order) != null
+        notify(order, if (more) "xfer.notify.tripTitle" else "xfer.notify.doneTitle") {
+            Text.line(this, "xfer.notify.storedAt", listOf(market.name to (market.textColorForFactionOrPlanet ?: hl())))
+            if (unloaded.units > 0) Text.line(this, "xfer.notify.storedGoods", listOf(Counts.units(unloaded.units) to hl()))
+            if (unloaded.ships.isNotEmpty()) Text.line(this, "xfer.notify.storedShips", listOf(Counts.ships(unloaded.ships.size) to hl()))
+            if (fee > 0f) Text.line(this, "xfer.notify.towFee", listOf(Text.credits(fee) to hl()))
+            if (more) Text.line(this, "xfer.notify.nextTrip", emptyList())
+        }
+        afterTrip(order, fleet)
+    }
+
+    private fun toMarket(order: TransferOrder, fleet: CampaignFleetAPI) {
+        var market = Markets.byId(order.destinationMarketId)?.takeIf { Markets.isTradeable(it, Global.getSector().playerFaction) }
+        if (market == null) {
+            market = DispatchPricing.bestBuyer(fleet, DispatchPricing.sellable(order.manifest))
+            if (market == null) {
+                order.markUnsold()
+                order.closeAll(TransferShortfall.UNSOLD)
+                order.stage = TransferStage.RETURNING
+                return
+            }
+            order.destinationMarketId = market.id
+            notify(order, "xfer.notify.reroutedTitle") { Text.line(this, "xfer.notify.reroutedSale", listOf(market.name to hl())) }
+            return
+        }
+        go(fleet, market.primaryEntity, Text.format("xfer.activity.toMarket", market.name))
+        if (!Fleets.arrived(fleet, market.primaryEntity, ARRIVAL_DISTANCE)) return
+        Hauls.reconcile(order, fleet)
+        val sale = DispatchPricing.sell(fleet, market, order.manifest, 0f)
+        order.manifest.removeAll { it.quantity <= 0f }
+        order.revenue += sale.revenue
+        order.unitsSold += sale.units
+        if (order.manifest.isNotEmpty()) order.markUnsold()
+        val more = order.hasMoreToMove() && source(order) != null
+        notify(order, if (more) "xfer.notify.soldTripTitle" else "xfer.notify.soldTitle") {
+            Text.line(this, "xfer.notify.soldAt", listOf(market.name to (market.textColorForFactionOrPlanet ?: hl())))
+            Text.line(this, "xfer.notify.sold", listOf(Counts.units(sale.units) to hl(), Text.credits(sale.revenue) to Misc.getPositiveHighlightColor()))
+            if (order.manifest.isNotEmpty()) Text.line(this, "xfer.notify.unsold", listOf(Counts.units(order.manifestUnits()) to Misc.getNegativeHighlightColor()))
+            if (more) Text.line(this, "xfer.notify.nextTrip", emptyList())
+        }
+        afterTrip(order, fleet)
+    }
+
+    /** After a delivery or sale: the next trip, the unsold goods back to the source, or done. */
+    private fun afterTrip(order: TransferOrder, fleet: CampaignFleetAPI) {
+        when {
+            order.hasMoreToMove() && source(order) != null -> order.stage = TransferStage.PICKING_UP
+            order.hasGoodsAboard() -> order.stage = TransferStage.RETURNING
+            else -> finish(order, fleet, END_DELIVERED)
+        }
+    }
+
+    private fun toPlayer(order: TransferOrder, fleet: CampaignFleetAPI) {
+        val player = Global.getSector().playerFleet ?: return
+        go(fleet, player, Text.get("xfer.activity.toPlayer"))
+        if (!Fleets.arrived(fleet, player, MEET_DISTANCE)) return
+        order.stage = TransferStage.WITH_PLAYER
+        val fee = Hauls.chargeTow(order)
+        notify(order, "xfer.notify.arrivedTitle") {
+            Text.line(this, "xfer.notify.arrived", listOf(fleet.name to hl()))
+            if (fee > 0f) Text.line(this, "xfer.notify.towFee", listOf(Text.credits(fee) to hl()))
+        }
+    }
+
+    /**
+     * Hails the player once with the handover, then keeps close to the player until everything is taken;
+     * catches up when the player moves on.
+     */
+    private fun withPlayer(order: TransferOrder, fleet: CampaignFleetAPI) {
+        Hauls.reconcile(order, fleet)
+        if (!order.hasGoodsAboard()) return finish(order, fleet, END_DELIVERED)
+        if (!order.hailed && Hauls.hail(handover(order.id))) order.hailed = true
+        val player = Global.getSector().playerFleet ?: return
+        val text = Text.get("xfer.activity.withPlayer")
+        if (Fleets.arrived(fleet, player, FOLLOW_DISTANCE)) {
+            val current = fleet.currentAssignment
+            if (current == null || current.assignment != FleetAssignment.ORBIT_PASSIVE || current.target !== player) {
+                fleet.clearAssignments()
+                fleet.addAssignment(FleetAssignment.ORBIT_PASSIVE, player, FOLLOW_DAYS, text)
+            }
+            NexBridge.showActivity(fleet, text, null, player, taskTimeLimit())
+        } else {
+            go(fleet, player, text)
+        }
+    }
+
+    private fun finishIfEmpty(order: TransferOrder, fleet: CampaignFleetAPI) {
+        if (!order.hasGoodsAboard()) finish(order, fleet, END_DELIVERED)
+    }
+
+    // --- bringing it back ----------------------------------------------------------------------
+
+    private fun returning(order: TransferOrder, fleet: CampaignFleetAPI) {
+        val market = source(order) ?: DispatchPricing.nearestStorage(fleet)
+        if (market == null) {
+            val put = Hauls.putAway(order, fleet, readyShips = false) { order.shipReturned(it.id) }
+            notify(order, "xfer.notify.returnedTitle") { put?.let { putAway(it) } }
+            return finish(order, fleet, END_RETURNED)
+        }
+        go(fleet, market.primaryEntity, Text.format("xfer.activity.returning", market.name))
+        if (!Fleets.arrived(fleet, market.primaryEntity, ARRIVAL_DISTANCE)) return
+        val fee = Hauls.chargeTow(order)
+        val ships = Hauls.ships(order).size
+        val units = putBack(order, fleet, market)
+        notify(order, "xfer.notify.returnedTitle") {
+            Text.line(this, "xfer.notify.returnedTo", listOf(market.name to (market.textColorForFactionOrPlanet ?: hl())))
+            if (units > 0) Text.line(this, "xfer.notify.storedGoods", listOf(Counts.units(units) to hl()))
+            if (ships > 0) Text.line(this, "xfer.notify.storedShips", listOf(Counts.ships(ships) to hl()))
+            if (fee > 0f) Text.line(this, "xfer.notify.towFee", listOf(Text.credits(fee) to hl()))
+        }
+        finish(order, fleet, END_RETURNED)
+    }
+
+    // --- endings -------------------------------------------------------------------------------
+
+    /** The player gave the group other orders: what it carries goes into the storage nearest to it. */
+    private fun reassigned(order: TransferOrder, fleet: CampaignFleetAPI) {
+        Fleets.clearSafetyFlags(fleet)
+        order.closeAll(TransferShortfall.CANCELLED)
+        val put = Hauls.putAway(order, fleet, readyShips = false) { order.shipDelivered(it.id) }
+        notify(order, "xfer.notify.stoppedTitle") {
+            Text.line(this, "xfer.notify.reassigned", listOf(fleet.name to hl()))
+            put?.let { putAway(it) }
+        }
+        end(order, END_REASSIGNED)
+    }
+
+    private fun groupGone(order: TransferOrder) {
+        order.closeAll(TransferShortfall.CANCELLED)
+        val put = Hauls.putAway(order, null, readyShips = false) { order.shipDelivered(it.id) }
+        notify(order, "xfer.notify.stoppedTitle") {
+            Text.line(this, "xfer.notify.groupGone", emptyList())
+            put?.let { putAway(it) }
+        }
+        end(order, END_GROUP_GONE)
+    }
+
+    private fun MessageIntel.putAway(put: Hauls.PutAway) {
+        Text.line(this, "xfer.notify.putAwayAt", listOf((put.storage ?: Text.get("proc.intel.toYou")) to hl()))
+        if (put.fee > 0f) Text.line(this, "proc.notify.putAwayFee", listOf(Text.credits(put.fee) to hl()))
+    }
+
+    /**
+     * After an error: a group carrying something brings it back to the source; otherwise the transfer ends,
+     * with anything aboard put away as for a reassigned group.
+     */
+    private fun recover(order: TransferOrder) {
+        val fleet = Fleets.byId(order.fleetId)
+        try {
+            order.closeAll(TransferShortfall.CANCELLED)
+            if (order.stage == TransferStage.DELIVERING) order.returnAboard(TransferShortfall.CANCELLED)
+            if (fleet != null && order.hasGoodsAboard() && order.stage != TransferStage.RETURNING) {
+                order.stage = TransferStage.RETURNING
+                return
+            }
+            Hauls.putAway(order, fleet, readyShips = false) { order.shipDelivered(it.id) }
+            // A group still selling its trade cargo never left auto-trade.
+            if (order.stage != TransferStage.WAITING_FOR_GROUP) fleet?.let { release(it) }
+            end(order, END_FAILED)
+        } catch (e: RuntimeException) {
+            log.error("Transfer ${order.id} could not be recovered", e)
+            orders.remove(order.id)
+            runCatching { Hauls.putAway(order, fleet, readyShips = false) }
+            if (order.stage != TransferStage.WAITING_FOR_GROUP) runCatching { fleet?.let { release(it) } }
+            runCatching { TransferIntel.end(order, END_FAILED) }
+        }
+    }
+
+    private fun finish(order: TransferOrder, fleet: CampaignFleetAPI, key: String) {
+        release(fleet)
+        end(order, key)
+    }
+
+    private fun end(order: TransferOrder, key: String) {
+        orders.remove(order.id)
+        TransferIntel.end(order, key)
+    }
+
+    /** The group's work is done: it resumes auto-trading, or its previous order, or waits at a market. */
+    private fun release(fleet: CampaignFleetAPI) {
+        if (!NexBridge.holdsTransferTask(fleet)) return Fleets.clearSafetyFlags(fleet)
+        fleet.clearAssignments()
+        if (AutoTradeManager.get().resume(fleet)) return
+        Fleets.clearSafetyFlags(fleet)
+        NexBridge.endHaul(fleet, (AutoTradeManager.get().idleMarket(fleet) ?: Markets.nearest(fleet))?.primaryEntity)
+    }
+
+    // --- helpers -------------------------------------------------------------------------------
+
+    private fun go(fleet: CampaignFleetAPI, target: SectorEntityToken, text: String) {
+        Fleets.goTo(fleet, target, text)
+        NexBridge.showActivity(fleet, text, null, target, taskTimeLimit())
+    }
+
+    private fun taskTimeLimit() = ModSettings.current.behavior.taskTimeLimitDays
+
+    /** Shows a message about [order]; clicking it opens the order's intel entry. */
+    private fun notify(order: TransferOrder, titleKey: String, lines: MessageIntel.() -> Unit) {
+        if (!ModSettings.current.notifications.transfer) return
+        val message = MessageIntel(Text.get(titleKey), Misc.getBasePlayerColor())
+        message.lines()
+        message.icon = ICON
+        message.sound = "ui_intel_log_update"
+        Text.notify(message, TransferIntel.of(order.id))
+    }
+
+    private fun hl() = Misc.getHighlightColor()
+
+    @Suppress("SENSELESS_COMPARISON")
+    private fun readResolve(): Any {
+        if (orders == null) orders = LinkedHashMap()
+        return this
+    }
+
+    companion object {
+        private const val serialVersionUID = 1L
+        private const val PERSIST_KEY = "tih_transfer_manager"
+        const val ICON = "graphics/icons/intel/tradefleet_other.png"
+
+        const val END_DELIVERED = "xfer.intel.end.delivered"
+        const val END_CANCELLED = "xfer.intel.end.cancelled"
+        const val END_RETURNED = "xfer.intel.end.returned"
+        const val END_NOTHING = "xfer.intel.end.nothing"
+        const val END_REASSIGNED = "xfer.intel.end.reassigned"
+        const val END_DROPPED = "xfer.intel.end.dropped"
+        const val END_GROUP_GONE = "xfer.intel.end.groupGone"
+        const val END_FAILED = "xfer.intel.end.failed"
+
+        private const val TICK_MIN_DAYS = 0.05f
+        private const val TICK_MAX_DAYS = 0.1f
+        private const val ARRIVAL_DISTANCE = 300f
+        private const val MEET_DISTANCE = 200f
+        private const val FOLLOW_DISTANCE = 600f
+        private const val FOLLOW_DAYS = 1f
+        private const val NOTIFY_LINES = 6
+        private val log = Global.getLogger(TransferManager::class.java)
+
+        fun get(): TransferManager {
+            val data = Global.getSector().persistentData
+            return data[PERSIST_KEY] as? TransferManager ?: TransferManager().also { data[PERSIST_KEY] = it }
+        }
+
+        /** Makes sure the manager runs; call once per game load. */
+        fun install() {
+            val sector = Global.getSector()
+            if (!sector.hasScript(TransferManager::class.java)) sector.addScript(get())
+        }
+    }
+}

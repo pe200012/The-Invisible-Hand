@@ -249,8 +249,13 @@ class Simulation(val world: FakeWorld) {
     val agents = LinkedHashMap<String, Pair<AutoTradeAgent, FakeFleet>>()
     val events = ArrayList<Pair<String, AgentEvent>>()
     val coordinator = TradeCoordinator({ agents.values.map { it.first } }, world, { world.settings }, world)
-    private val context
-        get() = AgentContext(world, world.settings, world, world, coordinator, { f, e -> events += f.id to e })
+
+    /** Fleets whose agents are told to wind down, as when a procurement order waits for them. */
+    val windingDown = HashSet<String>()
+
+    private fun context(fleetId: String) = AgentContext(
+        world, world.settings, world, world, coordinator, { f, e -> events += f.id to e }, windDown = fleetId in windingDown,
+    )
 
     fun add(fleet: FakeFleet, phase: AgentPhase = AgentPhase.EVALUATING, staging: String? = null): AutoTradeAgent =
         add(fleet, AutoTradeAgent(fleet.id, phase, world.now(), staging))
@@ -265,7 +270,7 @@ class Simulation(val world: FakeWorld) {
         agents.values.forEach { it.second.arrive() }
         world.advanceDays(days)
         for (agent in coordinator.inPlanningOrder()) {
-            agent.tick(agents.getValue(agent.fleetId).second, context)
+            agent.tick(agents.getValue(agent.fleetId).second, context(agent.fleetId))
         }
     }
 

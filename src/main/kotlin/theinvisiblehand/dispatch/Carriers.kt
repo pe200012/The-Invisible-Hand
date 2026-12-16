@@ -20,6 +20,7 @@ import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.NexBridge
 import theinvisiblehand.game.StarsectorTradeMarkets
+import theinvisiblehand.logistics.Logistics
 import theinvisiblehand.text.Text
 
 /** Who can collect a dispatch from its site and deliver it. */
@@ -90,7 +91,7 @@ sealed class Carrier {
         val trading: Boolean get() = AutoTradeManager.get().isTrading(fleet.id)
 
         override fun isAvailable(): Boolean =
-            fleet.isAlive && NexBridge.intel(fleet) != null && !LootDispatchManager.get().isCarrying(fleet.id)
+            fleet.isAlive && Logistics.isFree(fleet)
 
         override fun daysTo(pickup: SectorEntityToken): Float = RouteLocationCalculator.getTravelDays(fleet, pickup)
 
@@ -102,10 +103,9 @@ sealed class Carrier {
         fun available(pickup: SectorEntityToken): List<Carrier> {
             val out = ArrayList<Carrier>()
             courier(pickup)?.let { out += it }
-            val manager = LootDispatchManager.get()
             val useTrading = ModSettings.current.dispatch.useTradingTaskGroups
             for (fleet in NexBridge.playerTaskGroups()) {
-                if (manager.isCarrying(fleet.id)) continue
+                if (Logistics.busy(fleet.id)) continue
                 if (!useTrading && AutoTradeManager.get().isTrading(fleet.id)) continue
                 out += TaskGroup(fleet)
             }
