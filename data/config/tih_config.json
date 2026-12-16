@@ -1,6 +1,6 @@
 {
   # The Invisible Hand settings. With LunaLib installed, change them in-game instead
-  # (Settings in the campaign menu, or F2); LunaLib values take precedence over this file.
+  # (F3 in the campaign, or Shift+F2); LunaLib values take precedence over this file.
   # See README_CONFIG.txt for what each value does. Missing or invalid values use the defaults.
 
   # --- General ---
