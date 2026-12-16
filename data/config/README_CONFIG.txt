@@ -5,7 +5,7 @@ appear in its in-game menu, and values saved there take precedence over the file
 Changes in LunaLib apply immediately; changes to the file apply after restarting the game.
 
 minProfitPerDay  (default: 100)
-  Minimum Profit per Day: Routes earning less than this many credits per day, after travel costs, are ignored. Lower it if fleets idle in sparse or very large sectors.
+  Minimum Profit per Day: Routes earning less than this many credits per day, after the fuel Nexerelin charges for the trip, are ignored. Lower it if fleets idle in sparse or very large sectors.
 
 maxCreditsUsagePercent  (default: 100)
   Credit Usage Cap (percent): Share of your credits auto-trading may tie up in cargo. These credits include this month's trade results, settled on the 1st, less any debt from last month. With multi-fleet coordination, cargo already aboard counts toward the cap.
@@ -113,7 +113,7 @@ tradeOnlyImbalances  (default: false)
   Trade Only Imbalances: Only buy where a market has excess and only sell where a market has a shortage, as v1 did. Off: fleets also trade on plain price differences, which finds far more routes in stable sectors.
 
 priceTradeMinMargin  (default: 0.1)
-  Price Trade Safety Margin: A trade that goes beyond a market's excess or shortage must earn at least this share of its purchase cost after travel costs, because prices can shift before the cargo arrives. 0.1 means 10 percent.
+  Price Trade Safety Margin: Buying beyond a market's excess, or selling beyond its shortage, must earn at least this share of the purchase cost, because prices can shift before the cargo arrives. 0.1 means 10 percent.
 
 idle.relocationRadiusLy  (default: 10)
   Relocation Radius (light-years): Markets within this distance of each other count as one trading region when choosing where to relocate.

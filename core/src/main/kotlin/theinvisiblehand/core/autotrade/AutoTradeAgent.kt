@@ -323,7 +323,7 @@ class AutoTradeAgent(
         travel = ctx.markets.travelFor(fleet),
         prices = ctx.markets.prices(),
         logistics = fleet.logistics(),
-        unitCosts = ctx.markets.unitCosts(),
+        fuelUnitCost = ctx.markets.unitCosts().fuel,
         settings = ctx.settings.search,
     )
 

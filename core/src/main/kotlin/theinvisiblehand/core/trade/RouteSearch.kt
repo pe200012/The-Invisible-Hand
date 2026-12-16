@@ -13,7 +13,7 @@ data class TradeLeg(
     val quantity: Int,
     val buyCost: Float,
     val sellRevenue: Float,
-    /** Trade margin minus the supplies and fuel the trip consumes. */
+    /** Trade margin minus the fuel Nexerelin charges for the trip. */
     val netProfit: Float,
     val days: Float,
 ) {
@@ -61,11 +61,15 @@ class SearchDiagnostics {
  * A source sells up to its excess; unless [SearchSettings.imbalancesOnly] is set, a source that has the
  * commodity at all may also sell up to its market-size cap. Destinations work the same way with
  * shortage and demand. What other legs already claimed (the [FlowUsage] passed to each query) is
- * subtracted from both. Prices for the actual quantity decide whether a leg pays off.
+ * subtracted from both. Within those limits a leg trades the quantity with the largest margin: buying more
+ * raises the price paid and selling more lowers the price received, so a full hold can earn less than part of one.
  *
  * Trading beyond excess or shortage relies on prices that only the game's next economy update corrects,
  * so it is allowed only on a market side nobody has claimed (claims include recent trades), and only
- * when the leg's net profit clears [SearchSettings.priceTradeMinMargin] of its cost.
+ * when the trade margin clears [SearchSettings.priceTradeMinMargin] of the purchase cost.
+ *
+ * The only trip cost is fuel: Nexerelin charges a task group for the fuel it burns in hyperspace, while its
+ * maintenance is charged every month whether it trades or not.
  */
 class RouteSearch(
     markets: List<MarketView>,
@@ -73,7 +77,7 @@ class RouteSearch(
     private val travel: TravelModel,
     private val prices: PriceModel,
     private val logistics: FleetLogistics,
-    private val unitCosts: UnitCosts,
+    private val fuelUnitCost: Float,
     private val settings: SearchSettings,
 ) {
     private val markets: List<MarketView> = markets.filter { it.id !in settings.marketBlacklist }
@@ -167,7 +171,7 @@ class RouteSearch(
         val revenue = prices.sellTotal(market.id, commodityId, quantity)
         if (revenue <= 0f) return null
         val days = travel.daysFromFleet(market.id)
-        val net = revenue - cargoCost - travelCost(days, travel.lyFromFleet(market.id))
+        val net = revenue - cargoCost - travelCost(travel.lyFromFleet(market.id))
         return SaleCandidate(market.id, revenue, net, net / max(days, 1f), max(days, 1f))
     }
 
@@ -194,21 +198,33 @@ class RouteSearch(
         if (destQuote.unitSellPrice - sourceQuote.unitBuyPrice <= 0f) return reject("no_margin")
 
         val maxByCapacity = logistics.unitsFor(commodity)
+        // An upper bound: the price per unit only rises with the quantity bought.
         val maxByBudget = (budget / sourceQuote.unitBuyPrice).toInt()
         val maxForMarketSize = sizeCap(min(source.size, dest.size))
-        val quantity = minOf(maxByCapacity, maxByBudget, maxForMarketSize, sourceLeft(source, c, flow), destLeft(dest, c, flow))
-        if (quantity <= 0) return reject("no_quantity")
+        val maxQuantity = minOf(maxByCapacity, maxByBudget, maxForMarketSize, sourceLeft(source, c, flow), destLeft(dest, c, flow))
+        if (maxQuantity <= 0) return reject("no_quantity")
 
-        val buyCost = prices.buyTotal(source.id, c, quantity)
+        fun buy(q: Int) = prices.buyTotal(source.id, c, q)
+        fun margin(q: Int) = prices.sellTotal(dest.id, c, q) - buy(q)
+        fun clearsPriceMargin(q: Int) = margin(q) >= buy(q) * settings.priceTradeMinMargin
+
+        var quantity = QuantitySearch.peak(maxQuantity, ::margin)
+        if (margin(quantity) <= 0f) return reject("no_trade_margin")
+        // Below the peak the margin falls with the quantity, so the largest affordable quantity earns most.
+        if (buy(quantity) > budget) quantity = QuantitySearch.largest(quantity) { buy(it) <= budget }
+        if (quantity <= 0) return reject("over_budget")
+        val imbalance = min(excessLeft(source, c, flow), deficitLeft(dest, c, flow))
+        if (quantity > imbalance && !clearsPriceMargin(quantity)) {
+            val priceTraded = QuantitySearch.largest(quantity, ::clearsPriceMargin)
+            quantity = max(priceTraded, min(quantity, imbalance))
+            if (quantity <= 0) return reject("thin_price_margin")
+        }
+
+        val buyCost = buy(quantity)
         val sellRevenue = prices.sellTotal(dest.id, c, quantity)
-        if (sellRevenue - buyCost <= 0f) return reject("no_trade_margin")
-        if (buyCost > budget) return reject("over_budget")
-
         val days = max(toSourceDays + travel.days(source.id, dest.id), 1f)
-        val net = sellRevenue - buyCost - travelCost(days, toSourceLy + travel.ly(source.id, dest.id))
+        val net = sellRevenue - buyCost - travelCost(toSourceLy + travel.ly(source.id, dest.id))
         if (net <= 0f) return reject("negative_net_profit")
-        val beyondImbalance = quantity > excessLeft(source, c, flow) || quantity > deficitLeft(dest, c, flow)
-        if (beyondImbalance && net < buyCost * settings.priceTradeMinMargin) return reject("thin_price_margin")
 
         var economyMultiplier = 1f
         economyMultiplier += settings.excessBonusMax * (excessLeft(source, c, flow) / 10f).coerceIn(0f, 1f)
@@ -225,8 +241,8 @@ class RouteSearch(
         )
     }
 
-    private fun travelCost(days: Float, ly: Float): Float =
-        logistics.suppliesPerDay * days * unitCosts.supplies + logistics.fuelPerLy * ly * unitCosts.fuel
+    /** The fuel Nexerelin charges for flying [ly] light-years through hyperspace. */
+    private fun travelCost(ly: Float): Float = logistics.fuelPerLy * ly * fuelUnitCost
 
     private fun riskMultiplier(days: Float, disrupted: Boolean): Float {
         val perDay = settings.uncertaintyPenaltyPerDay

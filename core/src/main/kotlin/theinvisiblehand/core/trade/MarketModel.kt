@@ -46,11 +46,10 @@ data class CommodityInfo(
     val storedAsFuel: Boolean,
 )
 
-/** Free capacity and running costs of a fleet. */
+/** Free capacity of a fleet, and the fuel it burns per light-year of hyperspace. */
 data class FleetLogistics(
     val cargoSpaceLeft: Float,
     val fuelSpaceLeft: Float,
-    val suppliesPerDay: Float,
     val fuelPerLy: Float,
 ) {
     /** Units of [commodity] the fleet still has room for; a unit of fuel takes a unit of tank space. */

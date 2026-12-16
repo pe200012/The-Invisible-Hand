@@ -21,7 +21,6 @@ class StarsectorTradeFleet(val fleet: CampaignFleetAPI) : TradeFleet {
         return FleetLogistics(
             cargoSpaceLeft = cargo.spaceLeft,
             fuelSpaceLeft = (cargo.maxFuel - cargo.fuel).coerceAtLeast(0f),
-            suppliesPerDay = fleet.logistics.totalSuppliesPerDay,
             fuelPerLy = fleet.logistics.fuelCostPerLightYear,
         )
     }

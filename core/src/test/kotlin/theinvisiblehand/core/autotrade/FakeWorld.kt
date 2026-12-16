@@ -196,7 +196,7 @@ class FakeFleet(
     override fun logistics(): FleetLogistics {
         val used = cargo.filterKeys { world.commodityInfo[it]?.storedAsFuel != true }.values.sum() + looseCargo
         val fuel = cargo.filterKeys { world.commodityInfo[it]?.storedAsFuel == true }.values.sum()
-        return FleetLogistics(cargoCapacity - used, fuelCapacity - fuel, suppliesPerDay = 1f, fuelPerLy = 2f)
+        return FleetLogistics(cargoCapacity - used, fuelCapacity - fuel, fuelPerLy = 2f)
     }
 
     override fun quantityOf(commodityId: String): Float = cargo[commodityId] ?: 0f

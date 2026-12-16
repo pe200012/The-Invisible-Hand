@@ -33,7 +33,7 @@ class TradePlannerTest {
         val search = RouteSearch(
             markets,
             listOf(CommodityInfo("food", 1f, false), CommodityInfo("metals", 1f, false)),
-            travel, prices, FleetLogistics(1_000f, 0f, 1f, 2f), UnitCosts(100f, 25f), settings.search,
+            travel, prices, FleetLogistics(1_000f, 0f, 2f), 25f, settings.search,
         )
 
         val plan = TradePlanner(settings.planning).plan(search, 1e6f, 1f, 1e6f, FlowUsage())!!
