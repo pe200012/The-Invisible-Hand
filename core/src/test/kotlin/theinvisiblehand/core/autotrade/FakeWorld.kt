@@ -12,7 +12,7 @@ import theinvisiblehand.core.trade.UnitCosts
 import kotlin.math.sqrt
 
 /** A small deterministic sector for driving agents without the game. Prices are linear in quantity. */
-class FakeWorld(var settings: TIHSettings = TIHSettings.DEFAULTS) : GameClock, TradeMarkets, Treasury {
+class FakeWorld(var settings: TIHSettings = TIHSettings.DEFAULTS) : GameClock, TradeMarkets, Ledger {
 
     class Market(
         val id: String,
@@ -37,19 +37,29 @@ class FakeWorld(var settings: TIHSettings = TIHSettings.DEFAULTS) : GameClock, T
         nowMs += (days * DAY_MS).toLong()
     }
 
-    // --- treasury ------------------------------------------------------------------------------
-    var credits: Float = 1_000_000f
+    // --- ledger: one month that never ends ----------------------------------------------------
+    var wallet: Float = 1_000_000f
+    val booked = ArrayList<Booking>()
 
-    override fun credits(): Float = credits
+    /** [net]: what the booking adds to the month's result. */
+    data class Booking(val fleetId: String, val kind: String, val net: Float)
 
-    override fun withdraw(amount: Float): Boolean {
-        if (amount > credits) return false
-        credits -= amount
-        return true
+    override fun credits(): Float = wallet + booked.sumOf { it.net.toDouble() }.toFloat()
+
+    override fun bookSale(fleetId: String, revenue: Float, cost: Float) {
+        booked += Booking(fleetId, "sale", revenue - cost)
+    }
+
+    override fun bookOffload(fleetId: String, revenue: Float) {
+        booked += Booking(fleetId, "offload", revenue)
+    }
+
+    override fun bookUnsold(fleetId: String, cost: Float) {
+        booked += Booking(fleetId, "unsold", -cost)
     }
 
     override fun deposit(amount: Float) {
-        credits += amount
+        wallet += amount
     }
 
     // --- markets -------------------------------------------------------------------------------
@@ -143,15 +153,7 @@ class FakeWorld(var settings: TIHSettings = TIHSettings.DEFAULTS) : GameClock, T
         val f = fleet as FakeFleet
         val units = f.looseCargo
         f.looseCargo = 0f
-        val revenue = units * markets.getValue(marketId).offloadRevenuePerUnit
-        credits += revenue
-        return revenue
-    }
-
-    val resupplies = ArrayList<String>()
-
-    override fun resupply(fleet: TradeFleet, marketId: String, lifetimeProfit: Double) {
-        resupplies += marketId
+        return units * markets.getValue(marketId).offloadRevenuePerUnit
     }
 
     private fun ly(x: Float, y: Float, m: Market): Float {
@@ -246,12 +248,14 @@ class FakeFleet(
 class Simulation(val world: FakeWorld) {
     val agents = LinkedHashMap<String, Pair<AutoTradeAgent, FakeFleet>>()
     val events = ArrayList<Pair<String, AgentEvent>>()
-    private val coordinator = TradeCoordinator({ agents.values.map { it.first } }, world, { world.settings }, world)
+    val coordinator = TradeCoordinator({ agents.values.map { it.first } }, world, { world.settings }, world)
     private val context
         get() = AgentContext(world, world.settings, world, world, coordinator, { f, e -> events += f.id to e })
 
-    fun add(fleet: FakeFleet, phase: AgentPhase = AgentPhase.EVALUATING, staging: String? = null): AutoTradeAgent {
-        val agent = AutoTradeAgent(fleet.id, phase, world.now(), staging)
+    fun add(fleet: FakeFleet, phase: AgentPhase = AgentPhase.EVALUATING, staging: String? = null): AutoTradeAgent =
+        add(fleet, AutoTradeAgent(fleet.id, phase, world.now(), staging))
+
+    fun add(fleet: FakeFleet, agent: AutoTradeAgent): AutoTradeAgent {
         agents[fleet.id] = agent to fleet
         return agent
     }

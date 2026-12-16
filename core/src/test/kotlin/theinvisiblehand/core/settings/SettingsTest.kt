@@ -38,12 +38,11 @@ class SettingsTest {
     @Test
     fun `cross-field rules hold in the typed view`() {
         val s = SettingsSnapshot.resolve(
-            source("resupply.fuelThreshold" to 0.6, "resupply.fuelTarget" to 0.2, "history.maxSize" to 5, "history.displayCount" to 20),
+            source("history.maxSize" to 5, "history.displayCount" to 20),
         )
 
         val typed = TIHSettings.from(s)
 
-        assertEquals(0.6f, typed.resupply.fuelTarget)
         assertEquals(5, typed.behavior.historyDisplayCount)
         assertEquals(0.5f, TIHSettings.from(SettingsSnapshot.resolve(source("maxCreditsUsagePercent" to 50))).search.creditsUsageFraction)
     }
@@ -66,8 +65,8 @@ class SettingsTest {
             "tih_multiFleetPlanningSlotSpacingDays", "tih_routeSearchMaxSourcesPerCommodity",
             "tih_routeSearchMaxDestsPerCommodity", "tih_travelCacheMaxEntries", "tih_quantityScalingQuadratic",
             "tih_quantityScalingLinear", "tih_excessBonusMax", "tih_deficitBonusMax", "tih_disruptionBonus",
-            "tih_resupplyMinProfitBuffer", "tih_resupplySuppliesThreshold", "tih_resupplySuppliesTarget",
-            "tih_resupplyFuelThreshold", "tih_resupplyFuelTarget", "tih_maxHistorySize", "tih_displayHistoryCount",
+            // The tih_resupply* settings went in v2.1.0 with the feature: task groups use no supplies or fuel.
+            "tih_maxHistorySize", "tih_displayHistoryCount",
             "tih_tradeModDuration", "tih_arrivalDistance", "tih_taskTimeLimit",
         )
         assertEquals(emptyList<String>(), v1.filter { it !in ids })

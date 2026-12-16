@@ -26,7 +26,8 @@ import java.awt.Color
  */
 class AutoTradeIntel(val fleetId: String, fleetName: String) : BaseIntelPlugin() {
 
-    private var fleetName: String = fleetName
+    var fleetName: String = fleetName
+        private set
 
     /** Text key of the reason trading ended; null while trading. */
     private var stopReasonKey: String? = null
@@ -86,10 +87,15 @@ class AutoTradeIntel(val fleetId: String, fleetName: String) : BaseIntelPlugin()
 
         heading(info, "intel.section.status")
         info.addPara(ActivityText.forAgent(a), opad)
+        if (a.unsettledCost > 0f) Text.para(info, pad, "intel.onAccount", Text.credits(a.unsettledCost))
         Text.para(info, pad, "intel.minProfit", Text.credits(ModSettings.current.search.minProfitPerDay))
 
         heading(info, "intel.section.statistics")
         Text.para(info, opad, "intel.totalProfit", Text.credits(a.totalProfit.toFloat()))
+        TradeReport.pending(fleetId)?.let {
+            val color = if (it >= 0f) Misc.getPositiveHighlightColor() else Misc.getNegativeHighlightColor()
+            Text.para(info, pad, "intel.month", listOf(Text.credits(it) to color))
+        }
         Text.para(info, pad, "intel.tradesCompleted", a.tradesCompleted)
         a.bestTrade?.let {
             Text.para(info, pad, "intel.bestTrade", Text.commodityName(it.commodityId), it.sourceName, it.destName, Text.credits(it.profit))

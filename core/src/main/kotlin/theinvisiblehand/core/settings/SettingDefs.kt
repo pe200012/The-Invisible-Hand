@@ -80,23 +80,6 @@ object SettingDefs {
     val DEFICIT_BONUS_MAX = DoubleSetting("economyScoring.deficitBonusMax", 0.075, 0.0, 2.0, ADVANCED)
     val DISRUPTION_BONUS = DoubleSetting("economyScoring.disruptionBonus", 0.2, 0.0, 2.0, ADVANCED)
 
-    // --- Advanced: resupply --------------------------------------------------------------------
-    val RESUPPLY_MIN_PROFIT_BUFFER = DoubleSetting(
-        "resupply.minProfitBuffer", 5000.0, 0.0, 10_000_000.0, ADVANCED, "tih_resupplyMinProfitBuffer",
-    )
-    val RESUPPLY_SUPPLIES_THRESHOLD = DoubleSetting(
-        "resupply.suppliesThreshold", 0.5, 0.0, 1.0, ADVANCED, "tih_resupplySuppliesThreshold",
-    )
-    val RESUPPLY_SUPPLIES_TARGET = DoubleSetting(
-        "resupply.suppliesTarget", 1.2, 0.0, 10.0, ADVANCED, "tih_resupplySuppliesTarget",
-    )
-    val RESUPPLY_FUEL_THRESHOLD = DoubleSetting(
-        "resupply.fuelThreshold", 0.5, 0.0, 1.0, ADVANCED, "tih_resupplyFuelThreshold",
-    )
-    val RESUPPLY_FUEL_TARGET = DoubleSetting(
-        "resupply.fuelTarget", 0.75, 0.0, 1.0, ADVANCED, "tih_resupplyFuelTarget",
-    )
-
     // --- Advanced: history and fleet behaviour -------------------------------------------------
     val HISTORY_MAX_SIZE = IntSetting("history.maxSize", 50, 1, 1000, ADVANCED, "tih_maxHistorySize")
     val HISTORY_DISPLAY_COUNT = IntSetting("history.displayCount", 10, 1, 100, ADVANCED, "tih_displayHistoryCount")
@@ -119,8 +102,6 @@ object SettingDefs {
         LOOKAHEAD_DEPTH, BEAM_WIDTH, CANDIDATES_PER_HOP, FUTURE_DISCOUNT_PER_HOP, UNCERTAINTY_PENALTY_PER_DAY,
         REPLAN_COOLDOWN_DAYS, PLANNING_SLOT_SPACING_DAYS,
         QUANTITY_QUADRATIC, QUANTITY_LINEAR, EXCESS_BONUS_MAX, DEFICIT_BONUS_MAX, DISRUPTION_BONUS,
-        RESUPPLY_MIN_PROFIT_BUFFER, RESUPPLY_SUPPLIES_THRESHOLD, RESUPPLY_SUPPLIES_TARGET,
-        RESUPPLY_FUEL_THRESHOLD, RESUPPLY_FUEL_TARGET,
         HISTORY_MAX_SIZE, HISTORY_DISPLAY_COUNT, TRADE_MOD_DURATION, ARRIVAL_DISTANCE, TASK_TIME_LIMIT,
     )
 }

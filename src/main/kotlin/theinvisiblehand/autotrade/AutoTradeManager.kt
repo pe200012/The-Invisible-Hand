@@ -19,7 +19,6 @@ import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.Fleets
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.NexBridge
-import theinvisiblehand.game.PlayerTreasury
 import theinvisiblehand.game.StarsectorTradeFleet
 import theinvisiblehand.game.StarsectorTradeMarkets
 import java.io.Serializable
@@ -50,7 +49,8 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
     /** Objects rebuilt after loading; nothing in here is saved. */
     private inner class Runtime {
         val interval = IntervalUtil(TICK_MIN_DAYS, TICK_MAX_DAYS)
-        val coordinator = TradeCoordinator({ agents.values }, CampaignClock, { ModSettings.current }, PlayerTreasury)
+        val ledger = TradeLedger { intels[it]?.fleetName }
+        val coordinator = TradeCoordinator({ agents.values }, CampaignClock, { ModSettings.current }, ledger)
         val notifications = TradeNotifications { intels[it] }
     }
 
@@ -105,7 +105,8 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
     }
 
     fun stop(fleetId: String, reason: StopReason) {
-        agents.remove(fleetId) ?: return
+        val agent = agents.remove(fleetId) ?: return
+        agent.stop(runtime().ledger)
         val fleet = Fleets.byId(fleetId)
         if (fleet != null) {
             fleet.memoryWithoutUpdate.unset(MEM_TRADING)
@@ -143,7 +144,7 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
                 clock = CampaignClock,
                 settings = settings,
                 markets = StarsectorTradeMarkets.forFaction(fleet.faction),
-                treasury = PlayerTreasury,
+                ledger = rt.ledger,
                 coordinator = rt.coordinator,
                 events = rt.notifications,
                 diagnosticsLog = { f, d -> log.info("${f.name}: no route; $d") },

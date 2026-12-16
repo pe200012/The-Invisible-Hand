@@ -57,7 +57,7 @@ object ModSettings {
         SettingsSource { null }
     }
 
-    /** Follows a dotted path such as `resupply.fuelTarget`; JSON arrays become lists. */
+    /** Follows a dotted path such as `history.maxSize`; JSON arrays become lists. */
     private fun lookup(root: JSONObject, path: String): Any? {
         var node: JSONObject = root
         val parts = path.split('.')

@@ -23,7 +23,7 @@ class AutoTradeAgentTest {
         val sim = Simulation(world)
         val fleet = FakeFleet("f1", world, x = 10f)
         val agent = sim.add(fleet, AgentPhase.STAGING, staging = "a")
-        val startCredits = world.credits
+        val startWallet = world.wallet
 
         sim.run(4)
 
@@ -33,7 +33,8 @@ class AutoTradeAgentTest {
         assertEquals("b", sold.marketId)
         assertEquals(12_500f, sold.revenue)
         assertEquals(7_500f, sold.profit)
-        assertEquals(startCredits + 7_500f, world.credits)
+        assertEquals(startWallet, world.wallet)
+        assertEquals(listOf(FakeWorld.Booking("f1", "sale", 7_500f)), world.booked)
         assertEquals(1, agent.tradesCompleted)
         assertEquals("A", agent.tradeHistory.single().sourceName)
         assertEquals(listOf("a" to 500f), world.buyImpacts)
@@ -152,7 +153,77 @@ class AutoTradeAgentTest {
         sim.step()
 
         assertEquals(AgentEvent.Offloaded("a", 500f), sim.eventsOf<AgentEvent.Offloaded>().single())
+        assertEquals(listOf(FakeWorld.Booking("f1", "offload", 500f)), world.booked)
         assertEquals(0f, fleet.looseCargo)
+    }
+
+    @Test
+    fun `cargo bought on account counts against the credits fleets plan with until it sells`() {
+        val world = foodRun()
+        val sim = Simulation(world)
+        sim.add(FakeFleet("f1", world, x = 0f))
+
+        sim.step() // buys 500 food for 5,000
+        assertEquals(world.wallet - 5_000f, sim.coordinator.credits())
+        sim.step() // sells it for 12,500
+        assertEquals(world.wallet + 7_500f, sim.coordinator.credits())
+    }
+
+    @Test
+    fun `stopping with cargo aboard charges the cargo at its price`() {
+        val world = foodRun()
+        val sim = Simulation(world)
+        val agent = sim.add(FakeFleet("f1", world, x = 0f))
+        sim.step()
+
+        agent.stop(world)
+
+        assertEquals(listOf(FakeWorld.Booking("f1", "unsold", -5_000f)), world.booked)
+        assertEquals(0f, agent.unsettledCost)
+    }
+
+    @Test
+    fun `cargo missing from the hold is charged at its price`() {
+        val world = foodRun()
+        val sim = Simulation(world)
+        val fleet = FakeFleet("f1", world, x = 0f)
+        sim.add(fleet)
+        sim.step()
+
+        fleet.removeCargo("food", 500f)
+        sim.step()
+
+        assertEquals(listOf(FakeWorld.Booking("f1", "unsold", -5_000f)), world.booked)
+    }
+
+    @Test
+    fun `cargo paid for when it was bought sells straight into the player's credits`() {
+        val world = foodRun()
+        val sim = Simulation(world)
+        val fleet = FakeFleet("f1", world, x = 0f).apply { addCargo("food", 500f) }
+        sim.add(fleet, legacyFoodLeg())
+        val startWallet = world.wallet
+
+        sim.run(2) // travels to b, sells
+
+        assertEquals(startWallet + 12_500f, world.wallet)
+        assertEquals(emptyList<FakeWorld.Booking>(), world.booked)
+        assertFalse(sim.eventsOf<AgentEvent.Sold>().single().booked)
+    }
+
+    @Test
+    fun `stopping with cargo paid for when it was bought charges nothing`() {
+        val world = foodRun()
+        val agent = legacyFoodLeg()
+
+        agent.stop(world)
+
+        assertEquals(emptyList<FakeWorld.Booking>(), world.booked)
+    }
+
+    /** An agent carrying 500 food from a to b, bought for 5,000 under v1, which paid at purchase. */
+    private fun legacyFoodLeg() = AutoTradeAgent("f1", AgentPhase.TO_DEST, startedAt = 0L).apply {
+        restoreFromLegacy(PlannedLeg("a", "b", "food", 500, 5_000f, 12_500f, 7_500f, 4f), 5_000f, 0.0, 0, emptyList())
     }
 
     @Test
@@ -306,7 +377,7 @@ class AutoTradeAgentTest {
 
     @Test
     fun `second fleet waits when the first holds the market flow and budget`() {
-        val world = foodRun().apply { credits = 6_000f }
+        val world = foodRun().apply { wallet = 6_000f }
         val sim = Simulation(world)
         val first = sim.add(FakeFleet("f1", world, x = 4f)) // plans first, buys at "a" one step later
         val second = sim.add(FakeFleet("f2", world, x = 0f))

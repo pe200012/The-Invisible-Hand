@@ -79,15 +79,6 @@
     "disruptionBonus": 0.2
   },
 
-  # --- Resupply of the trade fleet itself ---
-  "resupply": {
-    "minProfitBuffer": 5000,
-    "suppliesThreshold": 0.5,
-    "suppliesTarget": 1.2,
-    "fuelThreshold": 0.5,
-    "fuelTarget": 0.75
-  },
-
   # --- History and fleet behaviour ---
   "history": {
     "maxSize": 50,

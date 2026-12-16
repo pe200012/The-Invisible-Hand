@@ -14,6 +14,8 @@ import theinvisiblehand.core.dispatch.DispatchStage
 import theinvisiblehand.abilities.LootDispatchAbilityPlugin
 import theinvisiblehand.autotrade.AutoTradeIntel
 import theinvisiblehand.autotrade.AutoTradeManager
+import theinvisiblehand.autotrade.TradeReportLine
+import theinvisiblehand.autotrade.TradeReportTooltip
 import theinvisiblehand.dispatch.LootDispatchIntel
 import theinvisiblehand.dispatch.LootDispatchManager
 import theinvisiblehand.dispatch.LootHaulTask
@@ -183,6 +185,8 @@ class SaveCompatibilityTest {
                 AutoTradeTask::class.java, LootDispatchAbilityPlugin::class.java,
                 LootHaulTask::class.java, LootDispatchIntel::class.java,
                 TIHTradeCoordinator::class.java, TradeRecord::class.java,
+                // The month's income report, which the game saves, holds these.
+                TradeReportLine::class.java, TradeReportTooltip::class.java,
             ) + legacy,
             owns = { !it.name.startsWith("theinvisiblehand.core.") },
             snapshot = java.io.File(root, "src/test/resources/persisted-classes.txt"),

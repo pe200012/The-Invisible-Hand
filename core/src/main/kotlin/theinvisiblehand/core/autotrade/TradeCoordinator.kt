@@ -17,17 +17,19 @@ class TradeCoordinator(
     private val agents: () -> Collection<AutoTradeAgent>,
     private val clock: GameClock,
     private val settings: () -> TIHSettings,
-    private val treasury: Treasury,
+    private val ledger: Ledger,
 ) : CoordinatorView {
 
     private val gate = PlanningGate()
 
     fun commitments(): List<Commitment> = agents().mapNotNull { it.commitment() }
 
+    override fun credits(): Float = ledger.credits() - agents().sumOf { it.unsettledCost.toDouble() }.toFloat()
+
     override fun budgetFor(fleetId: String): Float {
         val s = settings()
         return Coordination.availableBudget(
-            credits = treasury.credits(),
+            credits = credits(),
             fraction = s.search.creditsUsageFraction,
             coordinated = s.coordination.enabled,
             commitments = commitments(),

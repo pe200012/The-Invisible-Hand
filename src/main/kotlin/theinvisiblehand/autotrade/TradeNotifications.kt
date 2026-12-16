@@ -43,7 +43,8 @@ class TradeNotifications(private val intelFor: (String) -> AutoTradeIntel?) : Ag
     private fun sold(fleet: TradeFleet, e: AgentEvent.Sold) = titled(fleet).apply {
         marketLine(e.marketId)
         Text.line(this, "notify.sold", listOf(e.quantity to hl(), Text.commodityName(e.commodityId) to hl()))
-        Text.line(this, "notify.revenue", listOf(Text.credits(e.revenue) to hl(), Text.credits(e.profit) to profitColor(e.profit)))
+        val key = if (e.booked) "notify.revenueBooked" else "notify.revenue"
+        Text.line(this, key, listOf(Text.credits(e.revenue) to hl(), Text.credits(e.profit) to profitColor(e.profit)))
     }
 
     private fun offloaded(fleet: TradeFleet, e: AgentEvent.Offloaded) = titled(fleet).apply {

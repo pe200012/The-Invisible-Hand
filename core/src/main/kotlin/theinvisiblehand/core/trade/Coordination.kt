@@ -8,8 +8,8 @@ import kotlin.math.min
 
 /**
  * What one fleet's current leg ties up. Before the purchase the leg reserves [plannedCost] of the budget
- * and the source's excess; after it, the credits are spent ([paidCost]) and only the destination's
- * deficit stays claimed.
+ * and the source's excess; after it, the cargo's price ([paidCost]) is spent or owed and only the
+ * destination's deficit stays claimed.
  */
 data class Commitment(
     val fleetId: String,
@@ -32,9 +32,10 @@ object Coordination {
     /**
      * Credits a fleet may spend on its next purchase.
      *
-     * Without coordination this is `credits * fraction`. With it, `fraction` applies to the player's
-     * wealth including credits already spent on cargo in transit, minus what other fleets have spent
-     * or reserved; the result never exceeds the credits on hand.
+     * [credits] excludes the price of cargo in transit. Without coordination this is
+     * `credits * fraction`. With it, `fraction` applies to the player's wealth including cargo in
+     * transit at its price, minus what other fleets have spent or reserved; the result never exceeds
+     * [credits].
      */
     fun availableBudget(
         credits: Float,

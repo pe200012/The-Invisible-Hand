@@ -72,7 +72,7 @@ class DataFilesTest {
 
     @Test
     fun `every key the code uses exists`() {
-        val keyLiteral = Regex("\"((?:activity|command|dispatch|intel|notify|settings)\\.[A-Za-z0-9_.]+|status)\"")
+        val keyLiteral = Regex("\"((?:activity|command|dispatch|intel|notify|report|settings)\\.[A-Za-z0-9_.]+|status)\"")
         val used = root.resolve("src/main/kotlin").walk()
             .filter { it.extension == "kt" }
             .flatMap { file -> keyLiteral.findAll(file.readText()).map { it.groupValues[1] } }

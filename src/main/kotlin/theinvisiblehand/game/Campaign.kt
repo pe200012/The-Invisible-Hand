@@ -8,7 +8,6 @@ import com.fs.starfarer.api.impl.campaign.ids.MemFlags
 import com.fs.starfarer.api.impl.campaign.ids.Submarkets
 import com.fs.starfarer.api.impl.campaign.intel.BaseIntelPlugin
 import com.fs.starfarer.api.util.Misc
-import theinvisiblehand.core.autotrade.Treasury
 import theinvisiblehand.core.time.GameClock
 
 /** The campaign clock. */
@@ -43,19 +42,20 @@ object IntelEnding {
 }
 
 /** The player fleet's credits. */
-object PlayerTreasury : Treasury {
+object PlayerTreasury {
     private fun wallet() = Global.getSector().playerFleet.cargo.credits
 
-    override fun credits(): Float = wallet().get()
+    fun credits(): Float = wallet().get()
 
-    override fun withdraw(amount: Float): Boolean {
+    /** Returns false, and changes nothing, when the player cannot pay [amount]. */
+    fun withdraw(amount: Float): Boolean {
         val wallet = wallet()
         if (amount > wallet.get()) return false
         wallet.subtract(amount)
         return true
     }
 
-    override fun deposit(amount: Float) {
+    fun deposit(amount: Float) {
         wallet().add(amount)
     }
 }

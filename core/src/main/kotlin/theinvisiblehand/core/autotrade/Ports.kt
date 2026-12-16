@@ -88,20 +88,29 @@ interface TradeMarkets {
 
     fun applySellImpact(marketId: String, commodityId: String, quantity: Float)
 
-    /** Sells or stores everything [TradeFleet.hasCargoToOffload] counts; returns credits earned. */
+    /** Sells or stores everything [TradeFleet.hasCargoToOffload] counts; returns the proceeds, which nobody has been paid yet. */
     fun offload(fleet: TradeFleet, marketId: String): Float
-
-    /** Tops up supplies and fuel at [marketId] when [lifetimeProfit] covers the configured buffer. */
-    fun resupply(fleet: TradeFleet, marketId: String, lifetimeProfit: Double)
 }
 
-/** The player's credits. */
-interface Treasury {
+/**
+ * Auto-trade's money. Each booking goes on the fleet's line of the month's income report, which the
+ * game settles into the player's credits on the 1st. A purchase is booked only when its cargo sells,
+ * together with the sale.
+ */
+interface Ledger {
+    /** The player's credits once this month's booked results settle, less the debt last month left. */
     fun credits(): Float
 
-    /** Returns false, and changes nothing, when the player cannot pay [amount]. */
-    fun withdraw(amount: Float): Boolean
+    /** A leg's cargo sold for [revenue], bought for [cost]. */
+    fun bookSale(fleetId: String, revenue: Float, cost: Float)
 
+    /** Cargo the player already owned, sold from the hold for [revenue]. */
+    fun bookOffload(fleetId: String, revenue: Float)
+
+    /** A leg's cargo given up unsold, charged at its purchase [cost]: kept aboard when trading stops, or lost. */
+    fun bookUnsold(fleetId: String, cost: Float)
+
+    /** Pays [amount] into the player's credits now. */
     fun deposit(amount: Float)
 }
 
@@ -115,12 +124,14 @@ sealed interface AgentEvent {
         val cost: Float,
         val firstOfRun: Boolean,
     ) : AgentEvent
+    /** [booked]: the profit went into the month's report; otherwise the revenue was paid at once, see [AutoTradeAgent.unsettledCost]. */
     data class Sold(
         val marketId: String,
         val commodityId: String,
         val quantity: Int,
         val revenue: Float,
         val profit: Float,
+        val booked: Boolean,
     ) : AgentEvent
     data class Offloaded(val marketId: String, val revenue: Float) : AgentEvent
     data class Idle(val reason: IdleReason, val minProfitPerDay: Float, val credits: Float, val budget: Float) : AgentEvent

@@ -22,7 +22,6 @@ import theinvisiblehand.core.trade.MarketView
 import theinvisiblehand.core.trade.PriceModel
 import theinvisiblehand.core.trade.TravelModel
 import theinvisiblehand.core.trade.UnitCosts
-import kotlin.math.min
 
 /**
  * [TradeMarkets] for fleets of one faction. Keeps a market snapshot that is rebuilt every
@@ -117,29 +116,9 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
             revenue += price
             applySellImpact(marketId, id, quantity)
         }
-        if (revenue > 0f) PlayerTreasury.deposit(revenue)
         CargoRules.moveItems(cargo, storageNear(campaignFleet, market) ?: Global.getSector().playerFleet.cargo)
         cargo.removeEmptyStacks()
         return revenue
-    }
-
-    override fun resupply(fleet: TradeFleet, marketId: String, lifetimeProfit: Double) {
-        val settings = ModSettings.current.resupply
-        if (lifetimeProfit < settings.minProfitBuffer) return
-        val market = Markets.byId(marketId) ?: return
-        val cargo = (fleet as StarsectorTradeFleet).fleet.cargo
-
-        val suppliesThreshold = min(MAX_SUPPLIES_THRESHOLD, cargo.maxCapacity * settings.suppliesThreshold)
-        if (cargo.supplies < suppliesThreshold) {
-            val amount = suppliesThreshold * settings.suppliesTarget
-            val price = Markets.buyPrice(market, Commodities.SUPPLIES, amount, payTariffs())
-            if (amount > 0f && PlayerTreasury.withdraw(price)) cargo.addSupplies(amount)
-        }
-        if (cargo.fuel < cargo.maxFuel * settings.fuelThreshold) {
-            val amount = (cargo.maxFuel * settings.fuelTarget - cargo.fuel).coerceAtLeast(0f)
-            val price = Markets.buyPrice(market, Commodities.FUEL, amount, payTariffs())
-            if (amount > 0f && PlayerTreasury.withdraw(price)) cargo.addFuel(amount)
-        }
     }
 
     // --- snapshot ------------------------------------------------------------------------------
@@ -216,7 +195,6 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
     }
 
     companion object {
-        private const val MAX_SUPPLIES_THRESHOLD = 200f
         private const val TRADE_DISRUPTION_CONDITION = "event_trade_disruption"
         internal const val UNREACHABLE = 1e6f
         private val byFaction = HashMap<String, StarsectorTradeMarkets>()

@@ -2,6 +2,8 @@ package theinvisiblehand.game
 
 import com.fs.starfarer.api.campaign.CampaignFleetAPI
 import com.fs.starfarer.api.campaign.SectorEntityToken
+import com.fs.starfarer.api.campaign.econ.MonthlyReport
+import com.fs.starfarer.api.campaign.econ.MonthlyReport.FDNode
 import com.fs.starfarer.api.impl.campaign.fleets.RouteLocationCalculator
 import exerelin.campaign.intel.specialforces.PlayerSpecialForcesIntel
 import exerelin.campaign.intel.specialforces.SpecialForcesIntel
@@ -19,6 +21,22 @@ object NexBridge {
     /** The player's task groups whose fleets are out in the sector. */
     fun playerTaskGroups(): List<CampaignFleetAPI> =
         PlayerSpecialForcesIntel.getActiveIntelList().mapNotNull { it.route?.activeFleet?.takeIf { fleet -> fleet.isAlive } }
+
+    /**
+     * The group's entry in [report], under [fleetNode], where Nexerelin books its upkeep on each economy
+     * tick (PlayerSpecialForcesIntel.processCosts); null when [fleet] is no player task group.
+     */
+    fun reportNode(report: MonthlyReport, fleetNode: FDNode, fleet: CampaignFleetAPI): FDNode? {
+        val group = intel(fleet) as? PlayerSpecialForcesIntel ?: return null
+        val id = "nex_node_id_psf_" + group.id
+        val node = report.getNode(fleetNode, id)
+        if (node.name == null) { // Nexerelin has not booked this month yet; fill the node in as it does
+            node.name = group.name
+            node.custom = id
+            node.icon = group.faction.crest
+        }
+        return node
+    }
 
     /** True while the group's current Nexerelin task is ours, i.e. the player has not given it another order. */
     fun holdsAutoTradeTask(fleet: CampaignFleetAPI): Boolean = currentTask(fleet) is AutoTradeTask

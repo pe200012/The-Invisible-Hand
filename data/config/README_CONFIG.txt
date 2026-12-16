@@ -8,7 +8,7 @@ minProfitPerDay  (default: 100)
   Minimum Profit per Day: Routes earning less than this many credits per day, after travel costs, are ignored. Lower it if fleets idle in sparse or very large sectors.
 
 maxCreditsUsagePercent  (default: 100)
-  Credit Usage Cap (percent): Share of your credits auto-trading may spend on cargo. With multi-fleet coordination, credits already tied up in cargo count toward the cap.
+  Credit Usage Cap (percent): Share of your credits auto-trading may tie up in cargo. These credits include this month's trade results, settled on the 1st, less any debt from last month. With multi-fleet coordination, cargo already aboard counts toward the cap.
 
 multiFleetCoordinationEnabled  (default: true)
   Multi-fleet Coordination: Trade fleets share the credit cap and market supply so they do not compete for the same route.
@@ -156,21 +156,6 @@ economyScoring.deficitBonusMax  (default: 0.075)
 
 economyScoring.disruptionBonus  (default: 0.2)
   Disruption Bonus: Score bonus for selling to blockaded or trade-disrupted markets.
-
-resupply.minProfitBuffer  (default: 5000)
-  Resupply Profit Threshold: A fleet buys supplies and fuel for itself only after it has earned this much in total.
-
-resupply.suppliesThreshold  (default: 0.5)
-  Supplies Threshold: Resupply when supplies fall below this share of cargo capacity (at most 200 units).
-
-resupply.suppliesTarget  (default: 1.2)
-  Supplies Target: Refill supplies to this multiple of the threshold.
-
-resupply.fuelThreshold  (default: 0.5)
-  Fuel Threshold: Refuel when fuel falls below this share of fuel capacity.
-
-resupply.fuelTarget  (default: 0.75)
-  Fuel Target: Refuel to this share of fuel capacity.
 
 history.maxSize  (default: 50)
   Trade History Size: Number of trades remembered per fleet.

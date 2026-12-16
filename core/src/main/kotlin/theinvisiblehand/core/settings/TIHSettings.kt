@@ -56,14 +56,6 @@ data class NotificationSettings(
     val dispatch: Boolean,
 )
 
-data class ResupplySettings(
-    val minProfitBuffer: Float,
-    val suppliesThreshold: Float,
-    val suppliesTarget: Float,
-    val fuelThreshold: Float,
-    val fuelTarget: Float,
-)
-
 data class DispatchSettings(
     val maxActive: Int,
     val protectedCommodities: Set<String>,
@@ -110,7 +102,6 @@ data class TIHSettings(
     val coordination: CoordinationSettings,
     val idle: IdleSettings,
     val notifications: NotificationSettings,
-    val resupply: ResupplySettings,
     val dispatch: DispatchSettings,
     val behavior: BehaviorSettings,
 ) {
@@ -118,8 +109,6 @@ data class TIHSettings(
         val DEFAULTS: TIHSettings = from(SettingsSnapshot.DEFAULTS)
 
         fun from(s: SettingsSnapshot): TIHSettings {
-            val suppliesThreshold = s[D.RESUPPLY_SUPPLIES_THRESHOLD].toFloat()
-            val fuelThreshold = s[D.RESUPPLY_FUEL_THRESHOLD].toFloat()
             val historyMax = s[D.HISTORY_MAX_SIZE]
             return TIHSettings(
                 search = SearchSettings(
@@ -165,13 +154,6 @@ data class TIHSettings(
                     idle = s[D.NOTIFY_IDLE],
                     relocation = s[D.NOTIFY_RELOCATION],
                     dispatch = s[D.NOTIFY_DISPATCH],
-                ),
-                resupply = ResupplySettings(
-                    minProfitBuffer = s[D.RESUPPLY_MIN_PROFIT_BUFFER].toFloat(),
-                    suppliesThreshold = suppliesThreshold,
-                    suppliesTarget = maxOf(s[D.RESUPPLY_SUPPLIES_TARGET].toFloat(), suppliesThreshold),
-                    fuelThreshold = fuelThreshold,
-                    fuelTarget = maxOf(s[D.RESUPPLY_FUEL_TARGET].toFloat(), fuelThreshold),
                 ),
                 dispatch = DispatchSettings(
                     maxActive = s[D.DISPATCH_MAX_ACTIVE],

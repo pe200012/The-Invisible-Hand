@@ -6,6 +6,8 @@ theinvisiblehand.autotrade.AutoTradeIntel: fleetId fleetName stopReasonKey
 theinvisiblehand.AutoTradeTask: tradeActionText
 theinvisiblehand.dispatch.LootHaulTask: actionText previousTask
 theinvisiblehand.dispatch.LootDispatchIntel: recordId endKey destination +result
+theinvisiblehand.autotrade.TradeReportLine: fleetId sales salesCost offloaded unsold
+theinvisiblehand.autotrade.TradeReportTooltip:
 theinvisiblehand.abilities.LootDispatchAbilityPlugin:
 theinvisiblehand.TIHTradeCoordinator:
 theinvisiblehand.TradeRecord: timestamp commodityId sourceMarketName destMarketName quantity profit

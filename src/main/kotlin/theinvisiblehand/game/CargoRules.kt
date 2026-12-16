@@ -11,9 +11,12 @@ import theinvisiblehand.core.dispatch.ManifestLine
 
 /** Cargo helpers shared by auto-trade and loot dispatch. */
 object CargoRules {
-    /** A commodity a trade fleet sells before trading: not supplies, fuel or personnel, which the fleet needs. */
+    /**
+     * A commodity a trade fleet sells before trading. Supplies count: task groups use none. Fuel stays,
+     * as it takes no cargo space, and so do crew and marines.
+     */
     fun isLooseCommodity(stack: CargoStackAPI): Boolean =
-        stack.isCommodityStack && !stack.isSupplyStack && !stack.isFuelStack && !stack.isPersonnelStack && stack.size > 0f
+        stack.isCommodityStack && !stack.isFuelStack && !stack.isPersonnelStack && stack.size > 0f
 
     fun isItem(stack: CargoStackAPI): Boolean = stack.isWeaponStack || stack.isFighterWingStack || stack.isSpecialStack
 

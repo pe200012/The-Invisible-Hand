@@ -20,7 +20,7 @@ class AgentContext(
     val clock: GameClock,
     val settings: TIHSettings,
     val markets: TradeMarkets,
-    val treasury: Treasury,
+    val ledger: Ledger,
     val coordinator: CoordinatorView,
     val events: AgentEventSink,
     /** Receives search diagnostics when planning fails; the game layer logs them. */
@@ -29,6 +29,9 @@ class AgentContext(
 
 /** How an agent sees the other fleets. */
 interface CoordinatorView {
+    /** The credits fleets plan with: [Ledger.credits] less the price of cargo bought on account and not yet sold. */
+    fun credits(): Float
+
     fun budgetFor(fleetId: String): Float
 
     fun flowFor(fleetId: String): FlowUsage
@@ -58,9 +61,19 @@ class AutoTradeAgent(
     /** Planned legs after [leg]; each starts where the previous one ends. */
     private var queued: MutableList<PlannedLeg> = ArrayList()
 
-    /** Credits paid for the cargo of [leg]; zero until the purchase. */
+    /** Price of the cargo of [leg]; zero until the purchase. */
     var cargoCost: Float = 0f
         private set
+
+    /**
+     * True when [cargoCost] is still owed: the sale books only its profit or loss. False for cargo paid
+     * from the player's credits when it was bought: legs carried over from v1, and legs in saves from
+     * before v2.1.0, where the field is missing and reads as false.
+     */
+    private var costOnAccount: Boolean = false
+
+    /** The part of [cargoCost] no report has charged yet. */
+    val unsettledCost: Float get() = if (costOnAccount) cargoCost else 0f
 
     /** Destination of [AgentPhase.STAGING], [AgentPhase.OFFLOADING] or [AgentPhase.RELOCATING]. */
     var targetMarketId: String? = stagingMarketId
@@ -172,7 +185,10 @@ class AutoTradeAgent(
             return
         }
         val revenue = ctx.markets.offload(fleet, market)
-        if (revenue > 0f) ctx.events.emit(fleet, AgentEvent.Offloaded(market, revenue))
+        if (revenue > 0f) {
+            ctx.ledger.bookOffload(fleetId, revenue)
+            ctx.events.emit(fleet, AgentEvent.Offloaded(market, revenue))
+        }
         enter(AgentPhase.EVALUATING, target = null)
     }
 
@@ -206,7 +222,7 @@ class AutoTradeAgent(
             return
         }
         ctx.diagnosticsLog(fleet, diagnostics)
-        val unconstrained = ctx.treasury.credits() * ctx.settings.search.creditsUsageFraction
+        val unconstrained = ctx.coordinator.credits() * ctx.settings.search.creditsUsageFraction
         // A plan exists exactly when a first leg exists, so one search answers "would it work without the others?".
         val budgetLimited = budget < unconstrained &&
             search.candidates(SearchOrigin.Fleet, unconstrained, FlowUsage(), limit = 1).isNotEmpty()
@@ -239,14 +255,13 @@ class AutoTradeAgent(
     }
 
     private fun buy(fleet: TradeFleet, ctx: AgentContext, l: PlannedLeg, price: Float) {
-        if (!ctx.treasury.withdraw(price)) return replan(fleet, ctx, "insufficient credits")
         fleet.addCargo(l.commodityId, l.quantity.toFloat())
         ctx.markets.applyBuyImpact(l.sourceId, l.commodityId, l.quantity.toFloat())
         cargoCost = price
+        costOnAccount = true
         remember(ctx, RecentTrade(l.sourceId, l.commodityId, l.quantity, sale = false, timestamp = ctx.clock.now()))
         ctx.events.emit(fleet, AgentEvent.Bought(l.sourceId, l.commodityId, l.quantity, price, firstOfRun = !madeFirstPurchase))
         madeFirstPurchase = true
-        ctx.markets.resupply(fleet, l.sourceId, totalProfit)
         phase = AgentPhase.TO_DEST
         fleet.travelTo(l.destId, Activity.Selling(l.commodityId, l.sourceId, l.destId))
     }
@@ -274,14 +289,16 @@ class AutoTradeAgent(
     private fun sell(fleet: TradeFleet, ctx: AgentContext, l: PlannedLeg, quantity: Int) {
         val revenue = ctx.markets.prices().sellTotal(l.destId, l.commodityId, quantity)
         fleet.removeCargo(l.commodityId, quantity.toFloat())
-        ctx.treasury.deposit(revenue)
         ctx.markets.applySellImpact(l.destId, l.commodityId, quantity.toFloat())
         val profit = revenue - cargoCost
+        val booked = costOnAccount
+        if (booked) ctx.ledger.bookSale(fleetId, revenue, cargoCost) else ctx.ledger.deposit(revenue)
         remember(ctx, RecentTrade(l.destId, l.commodityId, quantity, sale = true, timestamp = ctx.clock.now()))
         record(ctx, l, quantity, revenue, profit)
-        ctx.events.emit(fleet, AgentEvent.Sold(l.destId, l.commodityId, quantity, revenue, profit))
+        ctx.events.emit(fleet, AgentEvent.Sold(l.destId, l.commodityId, quantity, revenue, profit, booked))
 
         cargoCost = 0f
+        costOnAccount = false
         leg = null
         val next = queued.firstOrNull()
         if (next != null && next.sourceId == l.destId) {
@@ -316,7 +333,7 @@ class AutoTradeAgent(
         diagnostics: SearchDiagnostics?,
     ): TradePlan? = TradePlanner(ctx.settings.planning).plan(
         search = search,
-        credits = ctx.treasury.credits(),
+        credits = ctx.coordinator.credits(),
         creditsFraction = ctx.settings.search.creditsUsageFraction,
         firstLegBudget = budget,
         flow = flow,
@@ -328,7 +345,7 @@ class AutoTradeAgent(
         leg = legs.first()
         legStartedAt = ctx.clock.now()
         queued = ArrayList(legs.drop(1))
-        cargoCost = 0f
+        giveUpCargo(ctx.ledger)
         idleReason = null
         idleSince = NEVER
         targetMarketId = null
@@ -351,7 +368,7 @@ class AutoTradeAgent(
             lastIdleNotice = now
             ctx.events.emit(
                 fleet,
-                AgentEvent.Idle(reason, ctx.settings.search.minProfitPerDay, ctx.treasury.credits(), budget),
+                AgentEvent.Idle(reason, ctx.settings.search.minProfitPerDay, ctx.coordinator.credits(), budget),
             )
         }
     }
@@ -424,7 +441,7 @@ class AutoTradeAgent(
         ctx.markets.invalidateSnapshot()
         leg = null
         queued.clear()
-        cargoCost = 0f
+        giveUpCargo(ctx.ledger)
         enter(AgentPhase.EVALUATING, target = null)
     }
 
@@ -432,8 +449,25 @@ class AutoTradeAgent(
         ctx.events.emit(fleet, AgentEvent.Replanned("cargo missing"))
         leg = null
         queued.clear()
-        cargoCost = 0f
+        giveUpCargo(ctx.ledger)
         enter(AgentPhase.EVALUATING, target = null)
+    }
+
+    /**
+     * Ends trading for good and charges the current leg's cargo at its price. The cargo stays aboard as
+     * the player's, and sells as leftover cargo if the group trades again, unless it was lost with the fleet.
+     */
+    fun stop(ledger: Ledger) {
+        leg = null
+        queued.clear()
+        giveUpCargo(ledger)
+    }
+
+    /** Forgets the current leg's cargo without selling it, charging what is still owed for it. */
+    private fun giveUpCargo(ledger: Ledger) {
+        if (costOnAccount && cargoCost > 0f) ledger.bookUnsold(fleetId, cargoCost)
+        cargoCost = 0f
+        costOnAccount = false
     }
 
     /** Whether the source still sells and the destination still buys, under the same rules the search used. */
