@@ -56,7 +56,7 @@ class CargoSiteDialog : InteractionDialogPlugin {
                 showOptions(null)
             }
             Option.CALL -> {
-                val next = LootDispatchDialog(recordId)
+                val next = LootDispatchDialog(recordId, introduced = true)
                 dialog.plugin = next
                 next.init(dialog)
             }

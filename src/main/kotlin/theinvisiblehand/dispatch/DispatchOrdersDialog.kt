@@ -205,6 +205,14 @@ class DispatchOrdersDialog(
             }
         }
 
+        override fun noneLeft(mode: DispatchMode): String? {
+            val r = record ?: return null
+            if (mode != r.mode || destinations(r, mode).isNotEmpty()) return null
+            val current = candidates(r, mode).singleOrNull { it.id == r.targetMarketId } ?: return null
+            val key = if (mode == DispatchMode.STORE) "dispatch.orders.onlyDestination.store" else "dispatch.orders.onlyDestination.sell"
+            return Text.format(key, current.name)
+        }
+
         override fun blocked(quote: DestinationQuote): String? =
             if (PlayerTreasury.credits() < quote.cost) Text.format("dispatch.orders.cannotAfford", Text.credits(PlayerTreasury.credits())) else null
 
@@ -221,14 +229,18 @@ class DispatchOrdersDialog(
         override fun back() = showOptions()
     }
 
-    /** Markets that buy some of the cargo, or the player's storages; the current destination is left out. */
-    private fun destinations(r: DispatchRecord, mode: DispatchMode): List<MarketAPI> {
+    /** Markets that buy some of the cargo, or the player's storages. */
+    private fun candidates(r: DispatchRecord, mode: DispatchMode): List<MarketAPI> {
         val store = mode == DispatchMode.STORE
         val sellable = DispatchPricing.sellable(r.manifest)
         return (if (store) DispatchPricing.storageMarkets() else Markets.tradeable(Global.getSector().playerFaction))
-            .filter { it.primaryEntity != null && !(it.id == r.targetMarketId && mode == r.mode) }
+            .filter { it.primaryEntity != null }
             .filter { store || DispatchPricing.revenue(it, sellable) > 0f }
     }
+
+    /** [candidates] other than the current destination. */
+    private fun destinations(r: DispatchRecord, mode: DispatchMode): List<MarketAPI> =
+        candidates(r, mode).filterNot { it.id == r.targetMarketId && mode == r.mode }
 
     /** What the player keeps from selling the cargo at [market], after the carrier's cut and [cost]. */
     private fun estimatedNet(r: DispatchRecord, market: MarketAPI, cost: Float): Float =

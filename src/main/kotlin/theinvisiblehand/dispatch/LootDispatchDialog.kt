@@ -38,9 +38,14 @@ import theinvisiblehand.text.Text
  * [CacheRules] find, at the cost of [CacheCost]. Opened for a cache or drop nobody is coming for
  * ([orphanId]), at the site or from the intel entry, the cargo is the site's and costs nothing more.
  * Each option of the menu shows the current choice; hovering over Confirm shows the whole order and what
- * still keeps it from going out. [onLeave] runs once the dialog has closed.
+ * still keeps it from going out. [onLeave] runs once the dialog has closed. [introduced] skips the opening
+ * lines when the dialog it replaces has already said where the cargo is and when salvagers find it.
  */
-class LootDispatchDialog(private val orphanId: String? = null, private val onLeave: (() -> Unit)? = null) : InteractionDialogPlugin {
+class LootDispatchDialog(
+    private val orphanId: String? = null,
+    private val onLeave: (() -> Unit)? = null,
+    private val introduced: Boolean = false,
+) : InteractionDialogPlugin {
 
     private enum class Option { CARRIER, CARGO, DESTINATION, DISPATCH, LEAVE, BACK }
 
@@ -70,9 +75,11 @@ class LootDispatchDialog(private val orphanId: String? = null, private val onLea
         }
         carriers = Carrier.available(pickup)
         carrier = carriers.firstOrNull()
-        val site = record?.let { CargoSites.byId(it.siteId) }
-        dialog.textPanel.addPara(site?.let { Text.format("dispatch.dialog.greetingSite", CargoSites.where(it)) } ?: Text.get("dispatch.dialog.greeting"))
-        describeSite()
+        if (!introduced) {
+            val site = record?.let { CargoSites.byId(it.siteId) }
+            dialog.textPanel.addPara(site?.let { Text.format("dispatch.dialog.greetingSite", CargoSites.where(it)) } ?: Text.get("dispatch.dialog.greeting"))
+            describeSite()
+        }
         if (carrier == null) warn("dispatch.dialog.noCarrier", refresh = false) else describeCarrier()
         showOptions()
     }
@@ -107,7 +114,7 @@ class LootDispatchDialog(private val orphanId: String? = null, private val onLea
         }
 
         val selection = state.selection?.takeUnless { it.isEmpty() }
-        val cargoLabel = if (selection == null) Text.get("dispatch.option.cargoNone") else Text.format("dispatch.option.cargo", units(selection), selection.quantities.size)
+        val cargoLabel = if (selection == null) Text.get("dispatch.option.cargoNone") else Text.format("dispatch.option.cargo", units(selection))
         if (orphan == null) {
             options.addOption(cargoLabel, Option.CARGO)
         } else {
@@ -227,7 +234,7 @@ class LootDispatchDialog(private val orphanId: String? = null, private val onLea
                         warn("dispatch.dialog.noCargoSelected")
                         return
                     }
-                    Text.para(dialog.textPanel, "dispatch.dialog.cargoSelected", units(selection), selection.quantities.size)
+                    Text.para(dialog.textPanel, "dispatch.dialog.cargoSelected", units(selection))
                     doesNotFit()?.let { dialog.textPanel.addPara(it, Misc.getNegativeHighlightColor()) }
                     showCacheCost(items(selection, state.mode))
                     showOptions()
@@ -243,10 +250,7 @@ class LootDispatchDialog(private val orphanId: String? = null, private val onLea
                     combined: CargoAPI,
                 ) {
                     panel.addPara(Text.get(if (mode == DispatchMode.STORE) "dispatch.picker.helpStore" else "dispatch.picker.help"), 0f)
-                    Text.para(
-                        panel, 10f, "dispatch.picker.selected",
-                        combined.stacksCopy.sumOf { it.size.toDouble() }.toInt(), combined.stacksCopy.size,
-                    )
+                    Text.para(panel, 10f, "dispatch.picker.selected", combined.stacksCopy.sumOf { it.size.toDouble() }.toInt())
                     if (room != null) {
                         val load = CargoRoom(combined.spaceUsed, combined.fuel, combined.totalPersonnel.toFloat())
                         Text.para(

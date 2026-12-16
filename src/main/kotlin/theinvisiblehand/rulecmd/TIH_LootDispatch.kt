@@ -67,22 +67,23 @@ class TIH_LootDispatch : BaseCommandPlugin() {
         }
     }
 
-    /** Adds the orders option before "Cut the comm link", or last when that option cannot be found. */
+    /**
+     * Adds the orders option before "Cut the comm link", which Nexerelin adds last, or last when the menu ends
+     * with something else. Saved options are put back as they were saved, since the panel may hand out a new
+     * copy of each option every time it is asked for them.
+     */
     private fun addOrdersOption(options: OptionPanelAPI) {
         val label = Text.get("dispatch.commLink.option")
         val tip = Text.get("dispatch.commLink.optionTip")
-        if (!options.hasOption(CUT_COMM_LINK)) return options.addOption(label, OPTION_ORDERS, tip)
         val before = options.savedOptionList.toList()
-        options.removeOption(CUT_COMM_LINK)
-        val remaining = options.savedOptionList.toSet()
-        val cut = before.filterNot { it in remaining }
-        options.addOption(label, OPTION_ORDERS, tip)
-        if (cut.size == 1) {
-            options.restoreSavedOptions(options.savedOptionList + cut)
-        } else {
+        if (before.isEmpty() || !options.hasOption(CUT_COMM_LINK)) return options.addOption(label, OPTION_ORDERS, tip)
+        options.restoreSavedOptions(before.dropLast(1))
+        if (options.hasOption(CUT_COMM_LINK)) {
             options.restoreSavedOptions(before)
-            options.addOption(label, OPTION_ORDERS, tip)
+            return options.addOption(label, OPTION_ORDERS, tip)
         }
+        options.addOption(label, OPTION_ORDERS, tip)
+        options.restoreSavedOptions(options.savedOptionList.toList() + before.last())
     }
 
     private companion object {

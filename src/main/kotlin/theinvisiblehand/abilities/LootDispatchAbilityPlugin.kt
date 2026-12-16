@@ -125,6 +125,7 @@ class LootDispatchAbilityPlugin : BaseDurationAbility() {
         super.createTooltip(tooltip, expanded)
         val settings = ModSettings.current.dispatch
         val bad = Misc.getNegativeHighlightColor()
+        tooltip.addTitle(spec.name)
         tooltip.addPara(Text.get("dispatch.ability.description"), 10f)
         Text.para(tooltip, 10f, "dispatch.ability.charge", Text.days(spec.activationDays))
         Text.para(

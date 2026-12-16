@@ -28,6 +28,9 @@ internal class DestinationMenu(private val dialog: InteractionDialogAPI, private
         /** Why no quote carries a sale's net yet; null when no market buys the cargo. */
         fun saleUnknown(): String? = null
 
+        /** Why there is nothing to choose for [mode] when the usual reason, no buyer or no storage, does not apply. */
+        fun noneLeft(mode: DispatchMode): String? = null
+
         /** Why [quote] cannot be chosen now, or null. */
         fun blocked(quote: DestinationQuote): String? = null
 
@@ -62,10 +65,10 @@ internal class DestinationMenu(private val dialog: InteractionDialogAPI, private
             options.addOption(Text.format("dispatch.destination.bestSale", bestSale.market.name, Text.credits(bestSale.net!!)), Option.BEST_SALE)
             describe(Option.BEST_SALE, bestSale, DispatchMode.SELL)
         } else {
-            unavailable(Option.BEST_SALE, "dispatch.destination.bestSaleNone", source.saleUnknown() ?: Text.get("dispatch.dialog.noBuyer"))
+            unavailable(Option.BEST_SALE, "dispatch.destination.bestSaleNone", source.saleUnknown() ?: noSale())
         }
         if (sale.isEmpty()) {
-            unavailable(Option.PICK_MARKET, "dispatch.destination.pickMarket", Text.get("dispatch.dialog.noBuyer"))
+            unavailable(Option.PICK_MARKET, "dispatch.destination.pickMarket", noSale())
         } else {
             add(Text.get("dispatch.destination.pickMarket"), Option.PICK_MARKET, notes(DispatchMode.SELL))
         }
@@ -78,10 +81,10 @@ internal class DestinationMenu(private val dialog: InteractionDialogAPI, private
             )
             describe(Option.NEAREST_STORAGE, nearestStorage, DispatchMode.STORE)
         } else {
-            unavailable(Option.NEAREST_STORAGE, "dispatch.destination.nearestStorageNone", Text.get("dispatch.dialog.noStorage"))
+            unavailable(Option.NEAREST_STORAGE, "dispatch.destination.nearestStorageNone", noStorage())
         }
         if (storage.isEmpty()) {
-            unavailable(Option.PICK_STORAGE, "dispatch.destination.pickStorage", Text.get("dispatch.dialog.noStorage"))
+            unavailable(Option.PICK_STORAGE, "dispatch.destination.pickStorage", noStorage())
         } else {
             add(Text.get("dispatch.destination.pickStorage"), Option.PICK_STORAGE, notes(DispatchMode.STORE))
         }
@@ -106,6 +109,10 @@ internal class DestinationMenu(private val dialog: InteractionDialogAPI, private
     private fun add(text: String, option: Option, tooltip: String?) {
         if (tooltip == null) dialog.optionPanel.addOption(text, option) else dialog.optionPanel.addOption(text, option, tooltip)
     }
+
+    private fun noSale(): String = source.noneLeft(DispatchMode.SELL) ?: Text.get("dispatch.dialog.noBuyer")
+
+    private fun noStorage(): String = source.noneLeft(DispatchMode.STORE) ?: Text.get("dispatch.dialog.noStorage")
 
     private fun unavailable(option: Option, key: String, reason: String) {
         dialog.optionPanel.addOption(Text.get(key), option, reason)
