@@ -59,8 +59,9 @@ class ProcurementDialog(
             dialog.textPanel.addPara(Text.get("proc.dialog.busy"), Misc.getNegativeHighlightColor())
             return showBackOnly()
         }
-        dialog.textPanel.addPara(Text.get("proc.dialog.intro"))
-        manager.draft(fleet.id)?.let { kept ->
+        val kept = manager.draft(fleet.id)
+        if (kept == null) dialog.textPanel.addPara(Text.get("proc.dialog.intro"))
+        if (kept != null) {
             // A day-old listing no longer shows what markets have; the cart keeps what is still on sale.
             val stock = kept.listing?.takeIf { CampaignClock.daysSince(kept.at) < 1f } ?: Stock.scan(fleet)
             val onSale = stock.entries.map { it.lineId }.toSet()
