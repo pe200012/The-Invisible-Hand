@@ -27,6 +27,7 @@ import theinvisiblehand.game.Markets
 import theinvisiblehand.game.PlayerTreasury
 import theinvisiblehand.text.Text
 import theinvisiblehand.ui.PolledButton
+import theinvisiblehand.ui.UiSounds
 import theinvisiblehand.ui.WindowKit
 import kotlin.math.roundToInt
 
@@ -82,7 +83,10 @@ class ProcurementWindow(
 
     override fun getCancelText(): String = Text.get("proc.window.cancel")
 
-    override fun customDialogConfirm() = onDone(cart)
+    override fun customDialogConfirm() {
+        UiSounds.confirm()
+        onDone(cart)
+    }
 
     override fun customDialogCancel() = onCancel()
 

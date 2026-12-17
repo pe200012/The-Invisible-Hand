@@ -27,6 +27,7 @@ import theinvisiblehand.game.Fleets
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.PlayerTreasury
 import theinvisiblehand.text.Text
+import theinvisiblehand.ui.UiSounds
 
 /**
  * New orders for a running dispatch: another market or storage, a sale instead of storage or the reverse,
@@ -162,7 +163,10 @@ class DispatchOrdersDialog(
             settings.screenHeight * 0.8f,
             offer,
             object : CargoPickerListener {
-                override fun pickedCargo(cargo: CargoAPI) = takeBack(CargoRules.quantities(cargo))
+                override fun pickedCargo(cargo: CargoAPI) {
+                    UiSounds.confirm()
+                    takeBack(CargoRules.quantities(cargo))
+                }
 
                 override fun cancelledCargoSelection() = showTakeOptions()
 

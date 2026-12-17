@@ -45,6 +45,7 @@ import theinvisiblehand.logistics.Stockpiles
 import theinvisiblehand.procurement.Counts
 import theinvisiblehand.text.Text
 import kotlin.math.ceil
+import theinvisiblehand.ui.UiSounds
 
 /**
  * The storage transfer menu of one task group: the source storage, the goods and ships to move (the game's
@@ -236,6 +237,7 @@ class TransferDialog(
             offer,
             object : CargoPickerListener {
                 override fun pickedCargo(cargo: CargoAPI) {
+                    UiSounds.confirm()
                     goods = CargoRules.quantities(cargo)
                     listGoods()
                     showMenu()
@@ -300,6 +302,7 @@ class TransferDialog(
             minOf(rows, SHIP_ROWS), columns, SHIP_ICON, true, true, pool,
             object : FleetMemberPickerListener {
                 override fun pickedFleetMembers(members: List<FleetMemberAPI>) {
+                    UiSounds.confirm()
                     ships = members.toList()
                     listShips()
                     showMenu()

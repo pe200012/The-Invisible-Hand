@@ -25,6 +25,7 @@ import theinvisiblehand.game.CargoRules
 import theinvisiblehand.procurement.Counts
 import theinvisiblehand.text.Text
 import theinvisiblehand.transfer.StorageWindow
+import theinvisiblehand.ui.UiSounds
 
 /** One order's side of a handover: what its task group carries and what the player does with it. */
 interface Handover {
@@ -182,7 +183,10 @@ class HandoverDialog(
             settings.screenHeight * 0.8f,
             offer,
             object : CargoPickerListener {
-                override fun pickedCargo(cargo: CargoAPI) = takeGoods(CargoRules.quantities(cargo))
+                override fun pickedCargo(cargo: CargoAPI) {
+                    UiSounds.confirm()
+                    takeGoods(CargoRules.quantities(cargo))
+                }
 
                 override fun cancelledCargoSelection() = showOptions()
 
@@ -224,7 +228,10 @@ class HandoverDialog(
             Text.get("proc.handover.picker.cancel"),
             minOf(rows, SHIP_ROWS), columns, SHIP_ICON, true, true, ships,
             object : FleetMemberPickerListener {
-                override fun pickedFleetMembers(members: List<FleetMemberAPI>) = takeShips(members)
+                override fun pickedFleetMembers(members: List<FleetMemberAPI>) {
+                    UiSounds.confirm()
+                    takeShips(members)
+                }
 
                 override fun cancelledFleetMemberPicking() = showOptions()
             },

@@ -27,6 +27,7 @@ import theinvisiblehand.game.CargoRules
 import theinvisiblehand.procurement.Counts
 import theinvisiblehand.text.Text
 import theinvisiblehand.ui.PolledButton
+import theinvisiblehand.ui.UiSounds
 import theinvisiblehand.ui.WindowKit
 import kotlin.math.roundToInt
 
@@ -91,6 +92,7 @@ class StorageWindow(
     override fun getCancelText(): String = Text.get("xfer.storages.back")
 
     override fun customDialogConfirm() {
+        UiSounds.confirm()
         onPickMany?.let { many -> return many(picked.mapNotNull { markets[it] }) }
         val pick = onPick ?: return onClose()
         val market = focus?.let { markets[it] } ?: return onClose()

@@ -29,6 +29,7 @@ import theinvisiblehand.game.Markets
 import theinvisiblehand.logistics.Stockpiles
 import theinvisiblehand.procurement.Counts
 import theinvisiblehand.text.Text
+import theinvisiblehand.ui.UiSounds
 
 /** A standing transfer being put together or changed; kept per task group while the player is away from it. */
 internal class StandingDraft(val kind: StandingKind, val editingId: String?) {
@@ -450,6 +451,7 @@ class StandingDialog(private val fleet: CampaignFleetAPI, private val back: () -
             offer,
             object : CargoPickerListener {
                 override fun pickedCargo(cargo: CargoAPI) {
+                    UiSounds.confirm()
                     d.picks = CargoRules.quantities(cargo)
                     listPicks(d)
                     showBuilder()

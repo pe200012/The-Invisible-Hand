@@ -31,6 +31,7 @@ import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.PlayerTreasury
 import theinvisiblehand.text.Text
+import theinvisiblehand.ui.UiSounds
 
 /**
  * Books a loot dispatch: choose a carrier, the cargo, and a market to sell at or a storage. Opened by the
@@ -231,6 +232,7 @@ class LootDispatchDialog(
             offer,
             object : CargoPickerListener {
                 override fun pickedCargo(cargo: CargoAPI) {
+                    UiSounds.confirm()
                     val selection = CargoSelection(CargoRules.quantities(cargo))
                     state.selectCargo(selection)
                     if (selection.isEmpty()) {

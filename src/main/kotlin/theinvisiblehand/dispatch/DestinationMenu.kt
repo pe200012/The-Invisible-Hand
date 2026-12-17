@@ -14,6 +14,7 @@ import theinvisiblehand.core.dispatch.DispatchMode
 import theinvisiblehand.procurement.Counts
 import theinvisiblehand.text.Text
 import theinvisiblehand.transfer.StorageWindow
+import theinvisiblehand.ui.UiSounds
 
 /** A market the cargo can go to: [days] until it arrives, what choosing it costs now, and for a sale what the player keeps. */
 internal class DestinationQuote(val market: MarketAPI, val days: Float, val cost: Float, val net: Float?)
@@ -165,6 +166,7 @@ internal class DestinationMenu(private val dialog: InteractionDialogAPI, private
             byEntity.keys.toList(),
             object : BaseCampaignEntityPickerListener() {
                 override fun pickedEntity(entity: SectorEntityToken) {
+                    UiSounds.confirm()
                     val quote = byEntity[entity] ?: return show()
                     source.chosen(mode, quote.market)
                 }

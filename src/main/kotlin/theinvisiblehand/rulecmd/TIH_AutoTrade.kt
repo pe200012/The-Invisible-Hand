@@ -23,6 +23,7 @@ import theinvisiblehand.logistics.Logistics
 import theinvisiblehand.procurement.ProcurementManager
 import theinvisiblehand.text.Text
 import theinvisiblehand.transfer.TransferManager
+import theinvisiblehand.ui.UiSounds
 
 /**
  * `TIH_AutoTrade menu|start|startAt|stop|idle|setIdle|clearIdle|back`, used by the special task group
@@ -124,6 +125,7 @@ class TIH_AutoTrade : BaseCommandPlugin() {
             entities,
             object : BaseCampaignEntityPickerListener() {
                 override fun pickedEntity(entity: SectorEntityToken) {
+                    UiSounds.confirm()
                     val market = entity.market ?: return showMenu(dialog, fleet, describe = false)
                     if (idle) {
                         AutoTradeManager.get().setIdleMarket(fleet, market)
