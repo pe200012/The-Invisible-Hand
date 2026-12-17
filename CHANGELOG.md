@@ -1,5 +1,48 @@
 # Changelog
 
+## v2.2.0
+
+### Added
+- **Procurement.** A task group buys ships, weapons, fighters, hullmods, special items and commodities at markets across the sector, and brings them to you or to one of your storages.
+  - "Procurement..." opens a window that searches what open and military markets sell. It has tabs for ships, weapons, fighters, hullmods & items, and commodities, and shows the cheapest price, the stock and the nearest market for each entry. Opening it refreshes every market's stock.
+  - The group plans its route through the markets. It buys at a cheaper market farther away only if that saves at least the new "Detour Cost per Day" setting (1,000 credits by default) for each day it adds to the trip.
+  - On arrival it pays what each market asks, but skips anything more than the new "Price Tolerance" setting (10% by default) above the price you confirmed. A ship sold to someone else before the group gets there is replaced by the cheapest ship of the same hull within that limit.
+  - Credits are taken at each purchase, and buying stops when they run out.
+  - Bought ships are towed. Towing burns fuel in hyperspace, which is charged on delivery.
+  - Delivered to a storage, goods go into it and ships are mothballed there. Delivered to you, see the handover below.
+  - Hovering over Confirm shows the markets to visit, the cost, the delivery time, and anything that is not for sale or does not fit aboard.
+  - Each order has an intel entry with its route, what it bought and what it spent. Its "Stop buying" button ends the order; anything already bought is still delivered.
+- **Storage transfer.** A task group fetches goods and ships from one of your storages. It takes them to another storage, to you, or into a colony's resource stockpile, or it sells the goods at a market.
+  - To a storage or a market, it makes trips until everything is moved or sold. Ships all go in tow on the first trip.
+  - To you, it makes one trip. Goods that do not fit stay in the storage.
+  - A sale pays market prices less tariffs. Goods the market does not buy go back to the storage. Special items and protected goods (AI cores by default) cannot be sold.
+  - Goods delivered into a stockpile cost nothing when the colony draws on them against shortages. A stockpile takes commodities only, and the colony must be set to draw on it.
+  - Each transfer has an intel entry. Its "Call off the transfer" button ends the transfer, and whatever the group carries goes back to the source storage.
+- **Standing transfers.** A task group repeats a transfer on a schedule: every 14, 30 or 90 days, whenever a load would fill half its hold, or early each month after custom production arrives.
+  - **Gather**: bring goods from several storages into one storage, along with their ships if you choose.
+  - **Clear stock**: sell what piles up in storages, keeping the amounts you pick. Special items and protected goods are never sold.
+  - **Keep stocked**: whenever a storage or a colony's stockpile holds less than the amounts you pick, bring goods from other storages.
+  - A task group takes up to 6.
+  - An auto-trading group first sells its cargo, then makes the run, then trades again. A run waits while the group is on a Nexerelin raid, rebuild or resupply run.
+  - Each standing transfer has an intel entry with buttons to run it now, pause or resume it, call off the run under way, or delete it. Change it from the task group's menu.
+  - When a storage is no longer open to you, the task group is gone or a run stops early, the standing transfer pauses and tells you once.
+- **Storage overview.** "View storages..." lists every storage you can use, with what it holds and how far away it is. You can search the storages for an item or ship by name, and pick one to start a transfer from it. Every storage choice in the mod opens this window.
+- **Handover.** A task group bringing purchases or cargo to you is marked with a "!" until you take everything, and hails you when it arrives. Take everything at once, some or all of the goods, some or all of the ships, or send the rest to a storage. If you pick "Later", the group follows you, and its comm link offers the handover again.
+- New settings: Procurement notifications, Transfer notifications, Price Tolerance, Detour Cost per Day, and Minimum Margin per Day of Travel.
+
+### Changed
+- The task group's "Auto-trade" submenu is now "Logistics & trade". Its options keep their places: an option that cannot be used right now is greyed out, and hovering over it says why.
+- An order you leave unfinished in the procurement, transfer or standing-transfer menu is still there when you open the menu again. It is not kept in saves.
+- Loot Dispatch: "Store at a storage chosen on the map..." is now "Store at another storage...", which opens the storage list.
+- Purchase notices no longer repeat that the cost is charged when the cargo sells; the intel entry says so.
+- Auto-trade: a trip must earn at least 1% of its cargo's price for each day it takes (new setting "Minimum Margin per Day of Travel"). Thin trades on long trips often ended in a loss once prices drifted.
+- A fleet that finds nothing to trade relocates to the cluster with the most markets for each of your trade fleets already working there, instead of the busiest cluster.
+- Chinese translation: uses the vanilla and Nexerelin terms 特遣队 (task group) and 资源库存 (resource stockpile).
+
+### Fixed
+- A trade fleet that was between trades when you saved, and that you kept playing without reloading, lost part of its next cargo: the game had rebuilt its empty hold with room for 1000 units, and the fleet dumped the rest. Goods that do go missing on the way now get their own message and no longer count against the sale.
+- The confirm buttons of the mod's windows and of its goods, ship and map pickers click like the game's other buttons; the game gives these no sound.
+
 ## v2.1.0
 
 ### Added
