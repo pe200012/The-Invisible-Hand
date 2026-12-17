@@ -317,6 +317,8 @@
     "settings.tab.advanced": "高级",
     "settings.minProfitPerDay.name": "每日最低利润",
     "settings.minProfitPerDay.desc": "扣除 Nexerelin 按航程收取的燃料费后，每日收益低于此值的航线会被忽略。如果舰队在市场稀疏或很大的星域里闲置，请调低此值。",
+    "settings.minMarginPerDayPercent.name": "每天航程的最低利润率（百分比）",
+    "settings.minMarginPerDayPercent.desc": "运货途中价格会变，所以航程每多一天，这趟的利润至少要多出货物进价的这个百分比。远途经常亏损就调高，舰队经常闲置就调低。",
     "settings.maxCreditsUsagePercent.name": "星币使用上限（百分比）",
     "settings.maxCreditsUsagePercent.desc": "自动贸易最多可把你多少比例的星币压在货物上。这里的星币包含本月尚未结算的贸易盈亏，并扣除上月欠款。开启多舰队协调时，已经在船上的货物也计入上限。",
     "settings.multiFleetCoordinationEnabled.name": "多舰队协调",

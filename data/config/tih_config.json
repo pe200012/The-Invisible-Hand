@@ -5,6 +5,7 @@
 
   # --- General ---
   "minProfitPerDay": 100,
+  "minMarginPerDayPercent": 1,
   "maxCreditsUsagePercent": 100,
   "multiFleetCoordinationEnabled": true,
   "payTariffs": true,

@@ -317,6 +317,8 @@
     "settings.tab.advanced": "Advanced",
     "settings.minProfitPerDay.name": "Minimum Profit per Day",
     "settings.minProfitPerDay.desc": "Routes earning less than this many credits per day, after the fuel Nexerelin charges for the trip, are ignored. Lower it if fleets idle in sparse or very large sectors.",
+    "settings.minMarginPerDayPercent.name": "Minimum Margin per Day of Travel (percent)",
+    "settings.minMarginPerDayPercent.desc": "A trip must earn at least this percentage of its cargo's price for each day it takes, because prices drift while the cargo is under way. Raise it if long trips often end in a loss; lower it if fleets sit idle.",
     "settings.maxCreditsUsagePercent.name": "Credit Usage Cap (percent)",
     "settings.maxCreditsUsagePercent.desc": "Share of your credits auto-trading may tie up in cargo. These credits include this month's trade results, not yet paid out, less any debt from last month. With multi-fleet coordination, cargo already aboard counts toward the cap.",
     "settings.multiFleetCoordinationEnabled.name": "Multi-fleet Coordination",

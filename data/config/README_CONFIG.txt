@@ -7,6 +7,9 @@ Changes in LunaLib apply immediately; changes to the file apply after restarting
 minProfitPerDay  (default: 100)
   Minimum Profit per Day: Routes earning less than this many credits per day, after the fuel Nexerelin charges for the trip, are ignored. Lower it if fleets idle in sparse or very large sectors.
 
+minMarginPerDayPercent  (default: 1)
+  Minimum Margin per Day of Travel (percent): A trip must earn at least this percentage of its cargo's price for each day it takes, because prices drift while the cargo is under way. Raise it if long trips often end in a loss; lower it if fleets sit idle.
+
 maxCreditsUsagePercent  (default: 100)
   Credit Usage Cap (percent): Share of your credits auto-trading may tie up in cargo. These credits include this month's trade results, not yet paid out, less any debt from last month. With multi-fleet coordination, cargo already aboard counts toward the cap.
 

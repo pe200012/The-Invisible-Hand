@@ -217,6 +217,17 @@ class RouteSearchTest {
     }
 
     @Test
+    fun `a trip must earn the minimum margin for every day it takes`() {
+        val source = market("a", 0f, quotes = arrayOf("food" to CommodityQuote(100f, 90f, excess = 500, deficit = 0)))
+        val far = market("far", 10f, quotes = arrayOf("food" to CommodityQuote(120f, 115f, excess = 0, deficit = 400)))
+
+        // 20 days: 6,000 of margin less 500 of fuel is 13.75 percent of the 40,000 cargo; 1 percent a day asks 20.
+        assertTrue(search(listOf(source, far)).candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5).isEmpty())
+        val lenient = defaults.copy(minMarginPerDay = 0f)
+        assertEquals("far", search(listOf(source, far), lenient).candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5).single().leg.destId)
+    }
+
+    @Test
     fun `routes below the minimum profit per day are rejected`() {
         val strict = defaults.copy(minProfitPerDay = 2_000f)
         val diagnostics = SearchDiagnostics()

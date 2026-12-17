@@ -84,6 +84,9 @@ class SearchDiagnostics {
  * so it is allowed only on a market side nobody has claimed (claims include recent trades), and only
  * when the trade margin clears [SearchSettings.priceTradeMinMargin] of the purchase cost.
  *
+ * Every leg's net profit must also reach [SearchSettings.minMarginPerDay] of its purchase cost for each day
+ * of the trip, counted from where the search started.
+ *
  * The only trip cost is fuel: Nexerelin charges a task group for the fuel it burns in hyperspace, while its
  * maintenance is charged every month whether it trades or not.
  */
@@ -236,6 +239,9 @@ class RouteSearch(
         val margin = lots.sumOf { it.margin.toDouble() }.toFloat()
         val net = margin - travelCost(trip.ly)
         if (net <= 0f) return reject("negative_net_profit")
+        // Prices drift while the cargo is under way: a thin margin on a long trip often ends in a loss.
+        val cost = lots.sumOf { it.buyCost.toDouble() }.toFloat()
+        if (net < cost * settings.minMarginPerDay * trip.days) return reject("thin_for_trip_length")
         // Each lot's bonus for easing an imbalance, weighted by what the lot earns.
         var economyMultiplier = lots.sumOf { (it.margin * economyBonus(it.commodityId, trip, flow)).toDouble() }.toFloat() / margin
         if (trip.dest.disrupted) economyMultiplier += settings.disruptionBonus

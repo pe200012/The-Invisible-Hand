@@ -5,6 +5,8 @@ import theinvisiblehand.core.settings.SettingDefs as D
 /** Route search and scoring parameters. */
 data class SearchSettings(
     val minProfitPerDay: Float,
+    /** Net profit a leg must make for each day it takes, as a share of its purchase cost: prices drift while the cargo is under way. */
+    val minMarginPerDay: Float,
     val creditsUsageFraction: Float,
     val maxSourcesPerCommodity: Int,
     val maxDestsPerCommodity: Int,
@@ -122,6 +124,7 @@ data class TIHSettings(
             return TIHSettings(
                 search = SearchSettings(
                     minProfitPerDay = s[D.MIN_PROFIT_PER_DAY].toFloat(),
+                    minMarginPerDay = (s[D.MIN_MARGIN_PER_DAY_PERCENT] / 100.0).toFloat(),
                     creditsUsageFraction = (s[D.MAX_CREDITS_USAGE_PERCENT] / 100.0).toFloat(),
                     maxSourcesPerCommodity = s[D.ROUTE_MAX_SOURCES],
                     maxDestsPerCommodity = s[D.ROUTE_MAX_DESTS],
