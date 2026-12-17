@@ -8,6 +8,7 @@ import theinvisiblehand.core.dispatch.CargoKind
 import theinvisiblehand.core.dispatch.CargoRoom
 import theinvisiblehand.dispatch.LootDispatchManager
 import theinvisiblehand.game.CargoRules
+import theinvisiblehand.game.Fleets
 import theinvisiblehand.game.NexBridge
 import theinvisiblehand.procurement.ProcurementManager
 import theinvisiblehand.transfer.TransferManager
@@ -48,20 +49,21 @@ object Logistics {
      * of the leg it carries, or the leftover commodities it is selling off.
      */
     fun roomFor(fleet: CampaignFleetAPI): CargoRoom {
-        val room = CargoRules.room(fleet.cargo)
+        val cargo = Fleets.cargo(fleet)
+        val room = CargoRules.room(cargo)
         val agent = AutoTradeManager.get().agent(fleet.id) ?: return room
         val freed: Map<CargoKey, Float> = when (agent.phase) {
             AgentPhase.TO_DEST -> agent.leg?.goods().orEmpty().map { (id, n) -> CargoKey(CargoKind.COMMODITY, id) to n.toFloat() }.toMap()
-            AgentPhase.OFFLOADING -> fleet.cargo.stacksCopy.filter { CargoRules.isLooseCommodity(it) }
+            AgentPhase.OFFLOADING -> cargo.stacksCopy.filter { CargoRules.isLooseCommodity(it) }
                 .mapNotNull { stack -> CargoRules.keyOf(stack)?.let { it to stack.size } }.toMap()
             else -> emptyMap()
         }
         if (freed.isEmpty()) return room
         val load = CargoRules.load(freed)
         return CargoRoom(
-            minOf(room.cargo + load.cargo, fleet.cargo.maxCapacity),
-            minOf(room.fuel + load.fuel, fleet.cargo.maxFuel),
-            minOf(room.personnel + load.personnel, fleet.cargo.maxPersonnel),
+            minOf(room.cargo + load.cargo, cargo.maxCapacity),
+            minOf(room.fuel + load.fuel, cargo.maxFuel),
+            minOf(room.personnel + load.personnel, cargo.maxPersonnel),
         )
     }
 }

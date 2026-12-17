@@ -2,6 +2,7 @@ package theinvisiblehand.game
 
 import com.fs.starfarer.api.Global
 import com.fs.starfarer.api.campaign.CampaignFleetAPI
+import com.fs.starfarer.api.campaign.CargoAPI
 import com.fs.starfarer.api.campaign.FactionAPI
 import com.fs.starfarer.api.campaign.FleetAssignment
 import com.fs.starfarer.api.campaign.SectorEntityToken
@@ -68,6 +69,16 @@ object PlayerTreasury {
 }
 
 object Fleets {
+    /**
+     * [fleet]'s hold, sized to its ships. Saving drops the empty hold of every fleet but the player's own; the
+     * game then rebuilds it with room for 1000 units until the fleet next syncs, and the fleet's AI dumps
+     * whatever is loaded beyond that.
+     */
+    fun cargo(fleet: CampaignFleetAPI): CargoAPI {
+        fleet.fleetData.updateCargoCapacities()
+        return fleet.cargo
+    }
+
     /** Finds a fleet in any location; null once it despawned or died. */
     fun byId(id: String?): CampaignFleetAPI? {
         if (id.isNullOrEmpty()) return null

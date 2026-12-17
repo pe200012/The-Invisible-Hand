@@ -81,7 +81,8 @@ class AutoTradeIntel(val fleetId: String, fleetName: String) : BaseIntelPlugin()
         if (fleet != null) {
             heading(info, "intel.section.fleet")
             Text.para(info, pad, "intel.location", fleet.containingLocation?.nameWithLowercaseTypeShort ?: "?")
-            Text.para(info, pad, "intel.capacity", Misc.getWithDGS(fleet.cargo.maxCapacity), Misc.getWithDGS(fleet.cargo.maxFuel))
+            val cargo = Fleets.cargo(fleet)
+            Text.para(info, pad, "intel.capacity", Misc.getWithDGS(cargo.maxCapacity), Misc.getWithDGS(cargo.maxFuel))
             Text.para(info, pad, "intel.burn", Misc.getRoundedValueMaxOneAfterDecimal(fleet.fleetData.minBurnLevel))
         }
         if (a == null) return

@@ -11,6 +11,7 @@ import theinvisiblehand.core.autotrade.TradeFleet
 import theinvisiblehand.core.autotrade.TradeSummary
 import theinvisiblehand.game.Fleets
 import theinvisiblehand.game.Markets
+import theinvisiblehand.game.StarsectorTradeFleet
 import theinvisiblehand.text.Text
 import java.awt.Color
 import kotlin.math.abs
@@ -21,10 +22,12 @@ class TradeNotifications(private val intelFor: (String) -> AutoTradeIntel?) : Ag
 
     override fun emit(fleet: TradeFleet, event: AgentEvent) {
         log.info("${fleet.name} [${fleet.id}]: $event")
+        if (event is AgentEvent.CargoLost) log.warn("${fleet.name}: goods missing from the hold; ${(fleet as? StarsectorTradeFleet)?.holdReport()}")
         val enabled = ModSettings.current.notifications
         val message = when (event) {
             is AgentEvent.Bought -> if (enabled.buy || (event.firstOfRun && enabled.firstPurchase)) bought(fleet, event) else null
             is AgentEvent.Sold -> if (enabled.sell) sold(fleet, event) else null
+            is AgentEvent.CargoLost -> if (enabled.sell) lost(fleet, event) else null
             is AgentEvent.Offloaded -> if (enabled.offload) offloaded(fleet, event) else null
             is AgentEvent.Idle -> if (enabled.idle) idle(fleet, event) else null
             is AgentEvent.Relocating -> if (enabled.relocation) relocating(fleet, event) else null
@@ -52,6 +55,11 @@ class TradeNotifications(private val intelFor: (String) -> AutoTradeIntel?) : Ag
             else -> "notify.lossPaid"
         }
         Text.line(this, key, listOf(Text.credits(abs(profit).toFloat()) to profitColor(profit.toFloat())))
+    }
+
+    private fun lost(fleet: TradeFleet, e: AgentEvent.CargoLost) = titled(fleet).apply {
+        goodsLine("notify.lost", "notify.lostMixed", e.goods, e.cost)
+        if (e.booked) Text.line(this, "notify.takenFromIncome", emptyList())
     }
 
     private fun offloaded(fleet: TradeFleet, e: AgentEvent.Offloaded) = titled(fleet).apply {

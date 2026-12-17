@@ -17,7 +17,7 @@ class StarsectorTradeFleet(val fleet: CampaignFleetAPI) : TradeFleet {
     override val name: String get() = fleet.name
 
     override fun logistics(): FleetLogistics {
-        val cargo = fleet.cargo
+        val cargo = Fleets.cargo(fleet)
         return FleetLogistics(
             cargoSpaceLeft = cargo.spaceLeft,
             fuelSpaceLeft = (cargo.maxFuel - cargo.fuel).coerceAtLeast(0f),
@@ -27,7 +27,7 @@ class StarsectorTradeFleet(val fleet: CampaignFleetAPI) : TradeFleet {
 
     override fun quantityOf(commodityId: String): Float = fleet.cargo.getCommodityQuantity(commodityId)
 
-    override fun addCargo(commodityId: String, quantity: Float) = fleet.cargo.addCommodity(commodityId, quantity)
+    override fun addCargo(commodityId: String, quantity: Float) = Fleets.cargo(fleet).addCommodity(commodityId, quantity)
 
     override fun removeCargo(commodityId: String, quantity: Float) {
         fleet.cargo.removeCommodity(commodityId, quantity)
@@ -36,7 +36,15 @@ class StarsectorTradeFleet(val fleet: CampaignFleetAPI) : TradeFleet {
 
     override fun hasCargoToOffload(): Boolean = CargoRules.hasLooseCargo(fleet.cargo)
 
-    override fun cargoFull(): Boolean = fleet.cargo.spaceLeft <= 0f
+    override fun cargoFull(): Boolean = Fleets.cargo(fleet).spaceLeft <= 0f
+
+    /** The hold's size, what the ships hold together and what is aboard, for the log. */
+    fun holdReport(): String {
+        val cargo = fleet.cargo
+        val ships = fleet.fleetData.membersListCopy.sumOf { it.cargoCapacity.toDouble() }.toInt()
+        val aboard = cargo.stacksCopy.joinToString { "${it.commodityId ?: it.displayName} ${it.size.toInt()}" }
+        return "hold ${cargo.maxCapacity.toInt()} (ships $ships), used ${cargo.spaceUsed.toInt()}: $aboard"
+    }
 
     /** Same rule as v1: within the arrival distance, or within three times it in the same location. */
     override fun isAt(marketId: String): Boolean {

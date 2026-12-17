@@ -281,8 +281,10 @@ class AutoTradeAgent(
             return replan(fleet, ctx, "purchase exceeds trade budget")
         }
 
-        if (fleet.isAt(l.sourceId)) buy(fleet, ctx, l, purchases)
-        else fleet.travelTo(l.sourceId, Activity.Buying(l.commodities(), l.sourceId))
+        if (!fleet.isAt(l.sourceId)) return fleet.travelTo(l.sourceId, Activity.Buying(l.commodities(), l.sourceId))
+        // Less room than planned, e.g. after losing a ship: the game dumps whatever does not fit.
+        if (!fits(fleet, ctx, purchases.map { it.first })) return replan(fleet, ctx, "less room in the hold than planned")
+        buy(fleet, ctx, l, purchases)
     }
 
     /** Buys each lot of [purchases] at its price; the leg keeps the lots bought, at what they cost. */
@@ -318,7 +320,7 @@ class AutoTradeAgent(
             return
         }
         val revenue = held.entries.sumOf { (c, q) -> ctx.markets.prices().sellTotal(l.destId, c, q).toDouble() }.toFloat()
-        if (isSignificantLoss(revenue) && reroute(fleet, ctx, "sale would lose money", mustBeatCurrent = true)) return
+        if (isSignificantLoss(revenue, heldCost(l, held)) && reroute(fleet, ctx, "sale would lose money", mustBeatCurrent = true)) return
 
         val current = leg ?: return
         if (fleet.isAt(current.destId)) sell(fleet, ctx, current)
@@ -326,20 +328,17 @@ class AutoTradeAgent(
     }
 
     /**
-     * Sells every lot the destination buys. A lot partly missing from the hold sells what is left and carries
-     * its whole cost. A lot that does not sell at all stays aboard as the player's, charged at its cost.
+     * Sells every lot the destination buys. Goods missing from the hold are charged as lost, at their share of
+     * the lot's cost. A lot that does not sell at all stays aboard as the player's, charged at its cost.
      */
     private fun sell(fleet: TradeFleet, ctx: AgentContext, l: PlannedLeg) {
         val now = ctx.clock.now()
         val prices = ctx.markets.prices()
-        val totalPlanned = l.buyCost
-        // The leg's actual cost shared by planned cost; equal to each lot's own price for lots this version bought.
-        fun costOf(lot: PlannedLot) = if (totalPlanned > 0f) cargoCost * lot.buyCost / totalPlanned else cargoCost / l.lots.size
         val held = heldGoods(fleet, l)
         val sales = l.lots.mapNotNull { lot ->
             val quantity = held[lot.commodityId] ?: return@mapNotNull null
             val revenue = prices.sellTotal(l.destId, lot.commodityId, quantity)
-            if (revenue > 0f) Sale(lot, quantity, revenue, costOf(lot)) else null
+            if (revenue > 0f) Sale(lot, quantity, revenue, costOf(l, lot, quantity)) else null
         }
         if (sales.isEmpty()) {
             ctx.events.emit(fleet, AgentEvent.Replanned("destination buys none of the cargo"))
@@ -351,14 +350,19 @@ class AutoTradeAgent(
         }
         val revenue = sales.sumOf { it.revenue.toDouble() }.toFloat()
         val soldCost = sales.sumOf { it.cost.toDouble() }.toFloat()
+        val unsold = l.lots.filter { lot -> sales.none { it.lot === lot } }
+        val unsoldCost = unsold.sumOf { costOf(l, it, held[it.commodityId] ?: 0).toDouble() }.toFloat()
+        val lost = l.lots.mapNotNull { lot -> (lot.quantity - (held[lot.commodityId] ?: 0)).takeIf { it > 0 }?.let { lot to it } }
+        val lostCost = lost.sumOf { (lot, quantity) -> costOf(l, lot, quantity).toDouble() }.toFloat()
         val booked = costOnAccount
         if (booked) {
             ctx.ledger.bookSale(fleetId, revenue, soldCost)
-            val unsoldCost = l.lots.filter { lot -> sales.none { it.lot === lot } }.sumOf { costOf(it).toDouble() }.toFloat()
             if (unsoldCost > 0f) ctx.ledger.bookUnsold(fleetId, unsoldCost)
+            if (lostCost > 0f) ctx.ledger.bookUnsold(fleetId, lostCost)
         } else {
             ctx.ledger.deposit(revenue)
         }
+        if (lost.isNotEmpty()) ctx.events.emit(fleet, AgentEvent.CargoLost(lost.map { (lot, n) -> Goods(lot.commodityId, n) }, lostCost, booked))
         for (sale in sales) {
             val c = sale.lot.commodityId
             fleet.removeCargo(c, sale.quantity.toFloat())
@@ -367,7 +371,7 @@ class AutoTradeAgent(
             record(ctx, l, c, sale.quantity, sale.revenue, sale.revenue - sale.cost)
         }
         val goods = sales.map { Goods(it.lot.commodityId, it.quantity) }
-        ctx.events.emit(fleet, AgentEvent.Sold(l.destId, goods, revenue, revenue - cargoCost, booked))
+        ctx.events.emit(fleet, AgentEvent.Sold(l.destId, goods, revenue, revenue - (cargoCost - lostCost), booked))
 
         cargoCost = 0f
         costOnAccount = false
@@ -398,6 +402,30 @@ class AutoTradeAgent(
         fuelUnitCost = ctx.markets.unitCosts().fuel,
         settings = ctx.settings.search,
     )
+
+    /** What [quantity] units of [lot] cost: the leg's actual cost shared by planned cost, which for lots this version bought is each lot's own price. */
+    private fun costOf(l: PlannedLeg, lot: PlannedLot, quantity: Int): Float {
+        if (lot.quantity <= 0) return 0f
+        val lotCost = if (l.buyCost > 0f) cargoCost * lot.buyCost / l.buyCost else cargoCost / l.lots.size
+        return lotCost * quantity / lot.quantity
+    }
+
+    /** What the goods of [l] still aboard cost; [held] as [heldGoods] gives it. */
+    private fun heldCost(l: PlannedLeg, held: Map<String, Int>): Float =
+        l.lots.sumOf { costOf(l, it, held[it.commodityId] ?: 0).toDouble() }.toFloat()
+
+    /** Whether [lots] fit into the fleet's free hold and tanks together. */
+    private fun fits(fleet: TradeFleet, ctx: AgentContext, lots: List<PlannedLot>): Boolean {
+        val room = fleet.logistics()
+        val info = ctx.markets.commodities().associateBy { it.id }
+        var cargo = 0f
+        var fuel = 0f
+        for (lot in lots) {
+            val commodity = info[lot.commodityId]
+            if (commodity?.storedAsFuel == true) fuel += lot.quantity else cargo += lot.quantity * (commodity?.cargoSpacePerUnit ?: 1f)
+        }
+        return cargo <= room.cargoSpaceLeft + ROOM_EPSILON && fuel <= room.fuelSpaceLeft + ROOM_EPSILON
+    }
 
     /** Units of each of [l]'s commodities in the hold, up to its lot; commodities with none aboard are left out. */
     private fun heldGoods(fleet: TradeFleet, l: PlannedLeg): Map<String, Int> =
@@ -490,12 +518,13 @@ class AutoTradeAgent(
         val l = leg ?: return false
         if (ctx.clock.daysSinceOrInfinity(lastReroute) < REROUTE_COOLDOWN_DAYS) return false
         val held = heldGoods(fleet, l)
+        val cost = heldCost(l, held)
         val search = newSearch(fleet, ctx)
-        val best = search.bestSaleFor(held, cargoCost) ?: return false
+        val best = search.bestSaleFor(held, cost) ?: return false
         if (best.marketId == l.destId) return false
         if (mustBeatCurrent) {
-            val current = search.saleAt(l.destId, held, cargoCost)
-            if (current != null && best.netProfit < current.netProfit + cargoCost * REROUTE_MIN_GAIN) return false
+            val current = search.saleAt(l.destId, held, cost)
+            if (current != null && best.netProfit < current.netProfit + cost * REROUTE_MIN_GAIN) return false
         }
         lastReroute = ctx.clock.now()
         leg = l.withDestination(best.marketId, best.revenue, best.netProfit, best.days)
@@ -522,7 +551,7 @@ class AutoTradeAgent(
     }
 
     private fun cargoLost(fleet: TradeFleet, ctx: AgentContext) {
-        ctx.events.emit(fleet, AgentEvent.Replanned("cargo missing"))
+        leg?.let { l -> ctx.events.emit(fleet, AgentEvent.CargoLost(l.lots.map { Goods(it.commodityId, it.quantity) }, cargoCost, costOnAccount)) }
         leg = null
         queued.clear()
         giveUpCargo(ctx.ledger)
@@ -558,8 +587,8 @@ class AutoTradeAgent(
         recentTrades.add(trade)
     }
 
-    private fun isSignificantLoss(revenue: Float): Boolean =
-        cargoCost > 0f && revenue - cargoCost < -cargoCost * LOSS_TOLERANCE
+    private fun isSignificantLoss(revenue: Float, cost: Float): Boolean =
+        cost > 0f && revenue - cost < -cost * LOSS_TOLERANCE
 
     /** Adds one commodity's sale to the history and statistics; each commodity sold counts as a trade. */
     private fun record(ctx: AgentContext, l: PlannedLeg, commodityId: String, quantity: Int, revenue: Float, profit: Float) {
@@ -637,6 +666,9 @@ class AutoTradeAgent(
         const val LOSS_TOLERANCE = 0.1f
 
         const val REROUTE_COOLDOWN_DAYS = 2f
+
+        /** Rounding slack when checking that a purchase fits the hold. */
+        private const val ROOM_EPSILON = 0.01f
 
         /** A detour must improve on the current destination by this share of the cargo cost. */
         const val REROUTE_MIN_GAIN = 0.05f

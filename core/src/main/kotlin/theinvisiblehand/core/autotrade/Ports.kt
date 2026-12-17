@@ -128,9 +128,9 @@ sealed interface AgentEvent {
         val firstOfRun: Boolean,
     ) : AgentEvent
     /**
-     * Everything a leg sells at its destination. [profit] subtracts the cost of the whole leg's cargo, including
-     * any that did not sell. [booked]: the result went into the month's report; otherwise the revenue was paid
-     * at once, see [AutoTradeAgent.unsettledCost].
+     * Everything a leg sells at its destination. [profit] subtracts the cost of the leg's cargo, including any
+     * that did not sell, but not of goods missing from the hold, which [CargoLost] reports. [booked]: the result
+     * went into the month's report; otherwise the revenue was paid at once, see [AutoTradeAgent.unsettledCost].
      */
     data class Sold(
         val marketId: String,
@@ -139,6 +139,11 @@ sealed interface AgentEvent {
         val profit: Float,
         val booked: Boolean,
     ) : AgentEvent
+    /**
+     * Goods of a leg that were no longer in the hold when the fleet came to sell. [cost]: their share of what
+     * the leg cost, charged to the month's report when [booked], otherwise paid at purchase.
+     */
+    data class CargoLost(val goods: List<Goods>, val cost: Float, val booked: Boolean) : AgentEvent
     data class Offloaded(val marketId: String, val revenue: Float) : AgentEvent
     /** The fleet found no trade; sent once per idle spell, see [AutoTradeAgent]. */
     data class Idle(val reason: IdleReason) : AgentEvent

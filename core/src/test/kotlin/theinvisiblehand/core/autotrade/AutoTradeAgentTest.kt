@@ -253,7 +253,44 @@ class AutoTradeAgentTest {
         fleet.removeCargo("food", 500f)
         sim.step()
 
+        assertEquals(AgentEvent.CargoLost(listOf(Goods("food", 500)), 5_000f, booked = true), sim.eventsOf<AgentEvent.CargoLost>().single())
         assertEquals(listOf(FakeWorld.Booking("f1", "unsold", -5_000f)), world.booked)
+    }
+
+    @Test
+    fun `goods missing on arrival are charged as lost, apart from the sale of what is left`() {
+        val world = foodAndMetalsRun()
+        val sim = Simulation(world)
+        val fleet = FakeFleet("f1", world, x = 0f)
+        sim.add(fleet)
+        sim.step() // buys 500 food for 5,000 and 300 metals for 6,000
+
+        fleet.removeCargo("food", 300f)
+        fleet.removeCargo("metals", 300f)
+        sim.step()
+
+        val lost = sim.eventsOf<AgentEvent.CargoLost>().single()
+        assertEquals(mapOf("food" to 300, "metals" to 300), lost.goods.associate { it.commodityId to it.quantity })
+        assertEquals(9_000f, lost.cost)
+        val sold = sim.eventsOf<AgentEvent.Sold>().single()
+        assertEquals(listOf(Goods("food", 200)), sold.goods)
+        assertEquals(3_000f, sold.profit) // 200 food sold for 5,000, bought for 2,000
+        assertEquals(listOf(FakeWorld.Booking("f1", "sale", 3_000f), FakeWorld.Booking("f1", "unsold", -9_000f)), world.booked)
+    }
+
+    @Test
+    fun `a purchase the hold no longer has room for is planned again instead of bought`() {
+        val world = foodRun().apply { market("c", x = 4f) }
+        val sim = Simulation(world)
+        val fleet = FakeFleet("f1", world, x = 4f)
+        sim.add(fleet)
+
+        sim.step() // plans 500 food from a to b and sets off for a
+        fleet.cargoCapacity = 300f
+        sim.run(2) // finds the hold too small at a, then plans what fits
+
+        assertEquals(AgentEvent.Replanned("less room in the hold than planned"), sim.eventsOf<AgentEvent.Replanned>().single())
+        assertEquals(listOf(Goods("food", 300)), sim.eventsOf<AgentEvent.Bought>().single().goods)
     }
 
     @Test

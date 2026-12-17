@@ -17,6 +17,7 @@ import theinvisiblehand.core.dispatch.CarrierKind
 import theinvisiblehand.core.dispatch.DispatchEstimates
 import theinvisiblehand.core.dispatch.DispatchMode
 import theinvisiblehand.game.CargoRules
+import theinvisiblehand.game.Fleets
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.NexBridge
 import theinvisiblehand.game.StarsectorTradeMarkets
@@ -32,7 +33,7 @@ sealed class Carrier {
     /** Share of the sale proceeds the carrier keeps. */
     abstract val feeRate: Float
 
-    fun room(): CargoRoom = CargoRules.room(fleet.cargo)
+    fun room(): CargoRoom = CargoRules.room(Fleets.cargo(fleet))
 
     /** Whether the carrier can still take the job when the player books it. */
     abstract fun isAvailable(): Boolean

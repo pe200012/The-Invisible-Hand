@@ -460,7 +460,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         // Goods the last sale left behind go back first.
         val returned = putBack(order, fleet, market)
         val before = order.lines.associate { it.key to it.dropped }
-        val loaded = order.loadTrip({ CargoRules.quantity(storage, it) }, CargoRules.room(fleet.cargo)) { CargoRules.load(mapOf(it to 1f)) }
+        val loaded = order.loadTrip({ CargoRules.quantity(storage, it) }, CargoRules.room(Fleets.cargo(fleet))) { CargoRules.load(mapOf(it to 1f)) }
         for ((key, quantity) in loaded) {
             val moved = CargoRules.move(storage, fleet.cargo, key, quantity)
             // The storage held less than it reported: the rest is gone.

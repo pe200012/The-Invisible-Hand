@@ -429,7 +429,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
             .sortedBy { (sub, stack) -> Stock.price(market, sub, stack, 1) }
         for ((sub, stack) in sellers) {
             if (left <= 0) break
-            val fits = PurchasePlanner.unitsFitting(CargoRules.room(fleet.cargo), Stock.unitRoom(key))
+            val fits = PurchasePlanner.unitsFitting(CargoRules.room(Fleets.cargo(fleet)), Stock.unitRoom(key))
             var quantity = minOf(left, stack.size.toInt(), fits)
             if (quantity <= 0) {
                 why = Shortfall.NO_ROOM
