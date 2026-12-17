@@ -60,6 +60,8 @@ data class NotificationSettings(
 data class ProcurementSettings(
     /** A task group skips goods whose price rose more than this share above the price it planned with. */
     val priceTolerance: Float,
+    /** Credits a day of travel counts as when the planner weighs a cheaper market against a nearer one. */
+    val detourCostPerDay: Float,
 )
 
 data class DispatchSettings(
@@ -181,6 +183,7 @@ data class TIHSettings(
                 ),
                 procurement = ProcurementSettings(
                     priceTolerance = (s[D.PROCUREMENT_PRICE_TOLERANCE_PERCENT] / 100.0).toFloat(),
+                    detourCostPerDay = s[D.PROCUREMENT_DETOUR_COST_PER_DAY].toFloat(),
                 ),
                 behavior = BehaviorSettings(
                     payTariffs = s[D.PAY_TARIFFS],

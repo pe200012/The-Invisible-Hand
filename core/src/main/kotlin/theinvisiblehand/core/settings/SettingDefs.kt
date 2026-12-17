@@ -54,6 +54,7 @@ object SettingDefs {
 
     // --- Procurement ---------------------------------------------------------------------------
     val PROCUREMENT_PRICE_TOLERANCE_PERCENT = DoubleSetting("procurement.priceTolerancePercent", 10.0, 0.0, 1000.0, PROCUREMENT)
+    val PROCUREMENT_DETOUR_COST_PER_DAY = DoubleSetting("procurement.detourCostPerDay", 1000.0, 0.0, 1_000_000.0, PROCUREMENT)
 
     // --- Advanced: route search ----------------------------------------------------------------
     val CACHE_REFRESH_DAYS = DoubleSetting("cacheRefreshDays", 1.0, 0.05, 30.0, ADVANCED)
@@ -103,6 +104,7 @@ object SettingDefs {
         DISPATCH_COURIER_FEE_PERCENT, DISPATCH_COURIER_STORE_FEE, DISPATCH_COURIER_FREIGHTER_POINTS,
         DISPATCH_USE_TRADING_GROUPS,
         PROCUREMENT_PRICE_TOLERANCE_PERCENT,
+        PROCUREMENT_DETOUR_COST_PER_DAY,
         CACHE_REFRESH_DAYS, ROUTE_MAX_SOURCES, ROUTE_MAX_DESTS, TRAVEL_CACHE_MAX_ENTRIES,
         COMMODITY_BLACKLIST, MARKET_BLACKLIST, TRADE_FUEL, IMBALANCES_ONLY, PRICE_TRADE_MIN_MARGIN, RELOCATION_RADIUS_LY,
         LOOKAHEAD_DEPTH, BEAM_WIDTH, CANDIDATES_PER_HOP, FUTURE_DISCOUNT_PER_HOP, UNCERTAINTY_PENALTY_PER_DAY,

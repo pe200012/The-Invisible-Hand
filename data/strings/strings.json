@@ -618,6 +618,8 @@
     "settings.notifications.procurement.desc": "Show messages about procurement orders: purchases, deliveries and problems.",
     "settings.procurement.priceTolerancePercent.name": "Price Tolerance (percent)",
     "settings.procurement.priceTolerancePercent.desc": "A task group skips goods whose price rose more than this far above the price you confirmed, e.g. after other buyers emptied the cheap stock.",
+    "settings.procurement.detourCostPerDay.name": "Detour Cost per Day",
+    "settings.procurement.detourCostPerDay.desc": "A task group buys at a cheaper market farther away only if that saves at least this many credits for each day it adds to the trip. Lower it to save credits, raise it for faster deliveries.",
     "proc.item.mount": "%1$s %2$s",
     "proc.item.op": "Ordnance points: %1$s",
     "proc.item.range": "Range: %1$s",

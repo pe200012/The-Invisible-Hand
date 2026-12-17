@@ -97,6 +97,9 @@ dispatch.useTradingTaskGroups  (default: true)
 procurement.priceTolerancePercent  (default: 10)
   Price Tolerance (percent): A task group skips goods whose price rose more than this far above the price you confirmed, e.g. after other buyers emptied the cheap stock.
 
+procurement.detourCostPerDay  (default: 1000)
+  Detour Cost per Day: A task group buys at a cheaper market farther away only if that saves at least this many credits for each day it adds to the trip. Lower it to save credits, raise it for faster deliveries.
+
 cacheRefreshDays  (default: 1)
   Market Data Refresh (days): How often market prices and supply are re-read for route planning. Lower values are more accurate and use more CPU.
 

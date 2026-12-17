@@ -49,7 +49,8 @@
 
   # --- Procurement ---
   "procurement": {
-    "priceTolerancePercent": 10
+    "priceTolerancePercent": 10,
+    "detourCostPerDay": 1000
   },
 
   # --- Route search ---

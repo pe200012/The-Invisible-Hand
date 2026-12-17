@@ -618,6 +618,8 @@
     "settings.notifications.procurement.desc": "显示采购单的相关消息：采购、送达和问题。",
     "settings.procurement.priceTolerancePercent.name": "价格容差（百分比）",
     "settings.procurement.priceTolerancePercent.desc": "如果价格比你确认时高出这么多以上（例如便宜的库存被别人买光了），特遣队就不买。",
+    "settings.procurement.detourCostPerDay.name": "绕路每日成本",
+    "settings.procurement.detourCostPerDay.desc": "更便宜的市场离得更远时，只有每多走一天能省下至少这么多星币，特遣队才会去那里买。调低更省钱，调高送得更快。",
     "proc.item.mount": "%1$s%2$s",
     "proc.item.op": "装配点：%1$s",
     "proc.item.range": "射程：%1$s",

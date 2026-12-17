@@ -614,7 +614,8 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         val costs = StarsectorTradeMarkets.forFaction(Global.getSector().playerFaction).unitCosts()
         return PurchasePlanner(
             FleetTravel(fleet),
-            costPerDay = fleet.logistics.totalSuppliesPerDay * costs.supplies,
+            // The group uses up its supplies wherever it is; a longer trip costs the player the wait.
+            costPerDay = ModSettings.current.procurement.detourCostPerDay,
             costPerLy = fleet.logistics.fuelCostPerLightYear * costs.fuel,
         )
     }
