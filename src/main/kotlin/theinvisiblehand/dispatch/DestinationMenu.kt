@@ -11,7 +11,9 @@ import com.fs.starfarer.api.ui.TooltipMakerAPI
 import com.fs.starfarer.api.util.Misc
 import org.lwjgl.input.Keyboard
 import theinvisiblehand.core.dispatch.DispatchMode
+import theinvisiblehand.procurement.Counts
 import theinvisiblehand.text.Text
+import theinvisiblehand.transfer.StorageWindow
 
 /** A market the cargo can go to: [days] until it arrives, what choosing it costs now, and for a sale what the player keeps. */
 internal class DestinationQuote(val market: MarketAPI, val days: Float, val cost: Float, val net: Float?)
@@ -81,7 +83,7 @@ internal class DestinationMenu(private val dialog: InteractionDialogAPI, private
         val nearestStorage = nearest
         if (nearestStorage != null) {
             options.addOption(
-                Text.format("dispatch.destination.nearestStorage", nearestStorage.market.name, Text.days(nearestStorage.days)),
+                Text.format("dispatch.destination.nearestStorage", nearestStorage.market.name, Counts.days(nearestStorage.days)),
                 Option.NEAREST_STORAGE,
             )
             describe(Option.NEAREST_STORAGE, nearestStorage, DispatchMode.STORE)
@@ -103,9 +105,9 @@ internal class DestinationMenu(private val dialog: InteractionDialogAPI, private
         if (data !is Option) return false
         when (data) {
             Option.BEST_SALE -> best?.let { source.chosen(DispatchMode.SELL, it.market) } ?: show()
-            Option.PICK_MARKET -> pick(DispatchMode.SELL, sale)
+            Option.PICK_MARKET -> pickMarket(sale)
             Option.NEAREST_STORAGE -> nearest?.let { source.chosen(DispatchMode.STORE, it.market) } ?: show()
-            Option.PICK_STORAGE -> pick(DispatchMode.STORE, storage)
+            Option.PICK_STORAGE -> if (storage.isEmpty()) show() else pickStorage(storage)
             Option.BACK -> source.back()
         }
         return true
@@ -149,14 +151,15 @@ internal class DestinationMenu(private val dialog: InteractionDialogAPI, private
         }
     }
 
-    private fun pick(mode: DispatchMode, quotes: List<DestinationQuote>) {
+    /** Markets to sell at on the map: where they lie is what a sale is about. */
+    private fun pickMarket(quotes: List<DestinationQuote>) {
         if (quotes.isEmpty()) return show()
+        val mode = DispatchMode.SELL
         val byEntity: Map<SectorEntityToken, DestinationQuote> = quotes.associateBy { it.market.primaryEntity }
         val systems: Set<StarSystemAPI> = byEntity.keys.mapNotNull { it.starSystem }.toSet()
-        val store = mode == DispatchMode.STORE
         dialog.showCampaignEntityPicker(
-            Text.get(if (store) "dispatch.picker.storeTitle" else "dispatch.picker.targetTitle"),
-            Text.get(if (store) "dispatch.picker.storeSelected" else "dispatch.picker.targetSelected"),
+            Text.get("dispatch.picker.targetTitle"),
+            Text.get("dispatch.picker.targetSelected"),
             Text.get("dispatch.picker.targetConfirm"),
             Global.getSector().playerFaction,
             byEntity.keys.toList(),
@@ -189,6 +192,32 @@ internal class DestinationMenu(private val dialog: InteractionDialogAPI, private
                 override fun getStarSystemsToShow(): Set<StarSystemAPI> = systems
             },
         )
+    }
+
+    /** Storages as a list with their contents, nearest first: the player's own, and seldom many. */
+    private fun pickStorage(quotes: List<DestinationQuote>) {
+        val byId = quotes.associateBy { it.market.id }
+        val window = StorageWindow(
+            onPick = { market ->
+                val quote = byId[market.id]
+                val blocked = quote?.let { source.blocked(it) }
+                when {
+                    quote == null -> show()
+                    blocked != null -> {
+                        dialog.textPanel.addPara(blocked, Misc.getNegativeHighlightColor())
+                        show()
+                    }
+                    else -> source.chosen(DispatchMode.STORE, market)
+                }
+            },
+            onClose = { show() },
+            days = { byId[it.id]?.days ?: 0f },
+            candidates = quotes.map { it.market },
+            withEmpty = true,
+            confirmKey = "xfer.storages.select",
+            distanceKey = "xfer.storages.whereDelivery",
+        )
+        dialog.showCustomDialog(window.width, window.height, window)
     }
 
     private companion object {

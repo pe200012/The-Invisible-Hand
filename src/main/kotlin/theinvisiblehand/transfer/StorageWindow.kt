@@ -3,10 +3,10 @@ package theinvisiblehand.transfer
 import com.fs.starfarer.api.Global
 import com.fs.starfarer.api.campaign.BaseCustomDialogDelegate
 import com.fs.starfarer.api.campaign.BaseCustomUIPanelPlugin
-import com.fs.starfarer.api.campaign.CampaignFleetAPI
 import com.fs.starfarer.api.campaign.CargoAPI
 import com.fs.starfarer.api.campaign.CustomDialogDelegate.CustomDialogCallback
 import com.fs.starfarer.api.campaign.CustomUIPanelPlugin
+import com.fs.starfarer.api.campaign.SectorEntityToken
 import com.fs.starfarer.api.campaign.econ.MarketAPI
 import com.fs.starfarer.api.impl.campaign.fleets.RouteLocationCalculator
 import com.fs.starfarer.api.ui.Alignment
@@ -31,24 +31,31 @@ import theinvisiblehand.ui.WindowKit
 import kotlin.math.roundToInt
 
 /**
- * The storage overview: the player's stocked storages, nearest to [fleet] first, a search over what they hold,
- * and the contents of the one selected. With [onPick], Confirm hands the selected storage over; without it the
- * window only shows. [onClose] runs when the player leaves it otherwise. [withEmpty] lists empty storages too,
- * for a pick that is about what they will hold; storages in [exclude] are left out.
+ * The player's storages as a list: nearest first by [days], a search over what they hold, and the contents of
+ * the one in focus. It picks one storage ([onPick]), several ([onPickMany], starting from [chosen]), or only
+ * shows ([onPick] and [onPickMany] both null). [onClose] runs when the player leaves without picking.
+ * [candidates] are the storages offered; [withEmpty] lists empty ones too, for a pick about what they will hold.
+ * [distanceKey] words the distance in the focused storage's heading.
  */
 class StorageWindow(
-    private val fleet: CampaignFleetAPI,
     private val onPick: ((MarketAPI) -> Unit)?,
     private val onClose: () -> Unit,
+    private val days: (MarketAPI) -> Float,
+    candidates: List<MarketAPI> = DispatchPricing.storageMarkets(),
     private val withEmpty: Boolean = false,
-    private val confirmKey: String = "xfer.storages.moveFrom",
-    exclude: Set<String> = emptySet(),
+    private val confirmKey: String = "xfer.storages.transfer",
+    private val distanceKey: String = "xfer.storages.where",
+    chosen: List<String> = emptyList(),
+    private val onPickMany: ((List<MarketAPI>) -> Unit)? = null,
 ) : BaseCustomDialogDelegate() {
 
-    private val markets: Map<String, MarketAPI> = DispatchPricing.storageMarkets().filter { it.id !in exclude }.associateBy { it.id }
+    private val markets: Map<String, MarketAPI> = candidates.filter { it.primaryEntity != null }.associateBy { it.id }
     private val entries: List<StorageEntry> = markets.values.mapNotNull { entry(it) }
     private var hits: List<StorageHit> = StorageIndex.select(entries, "", withEmpty)
-    private var selected: String? = hits.firstOrNull()?.entry?.marketId
+
+    /** The storages picked so far, in the order the player picked them; only with [onPickMany]. */
+    private val picked: MutableList<String> = chosen.filter { it in markets }.toMutableList()
+    private var focus: String? = picked.firstOrNull() ?: hits.firstOrNull()?.entry?.marketId
     private var query = ""
     private var sinceTyping = -1f
 
@@ -65,6 +72,7 @@ class StorageWindow(
     private val detailWidth = width - listWidth - GAP
     private val bodyTop = SEARCH_HEIGHT + GAP
     private val bodyHeight = height - bodyTop
+    private val picks: Boolean get() = onPick != null || onPickMany != null
 
     /** True when the window has no storage to show. */
     val isEmpty: Boolean get() = hits.isEmpty()
@@ -76,15 +84,16 @@ class StorageWindow(
         buildDetail()
     }
 
-    override fun hasCancelButton(): Boolean = onPick != null
+    override fun hasCancelButton(): Boolean = picks
 
-    override fun getConfirmText(): String = Text.get(if (onPick != null) confirmKey else "xfer.storages.close")
+    override fun getConfirmText(): String = Text.get(if (picks) confirmKey else "xfer.storages.close")
 
     override fun getCancelText(): String = Text.get("xfer.storages.back")
 
     override fun customDialogConfirm() {
+        onPickMany?.let { many -> return many(picked.mapNotNull { markets[it] }) }
         val pick = onPick ?: return onClose()
-        val market = selected?.let { markets[it] } ?: return onClose()
+        val market = focus?.let { markets[it] } ?: return onClose()
         pick(market)
     }
 
@@ -114,7 +123,8 @@ class StorageWindow(
                 if (sinceTyping >= SEARCH_DELAY) {
                     sinceTyping = -1f
                     hits = StorageIndex.select(entries, query, withEmpty)
-                    if (hits.none { it.entry.marketId == selected }) selected = hits.firstOrNull()?.entry?.marketId
+                    // A search that hides the storage in focus leaves it picked; the first match takes the focus.
+                    if (hits.none { it.entry.marketId == focus } && hits.isNotEmpty() && onPickMany != null) focus = hits.first().entry.marketId
                     buildList()
                     buildDetail()
                 }
@@ -130,7 +140,6 @@ class StorageWindow(
 
     private fun entry(market: MarketAPI): StorageEntry? {
         val storage = Misc.getStorageCargo(market) ?: return null
-        val entity = market.primaryEntity ?: return null
         val names = HashMap<CargoKey, String>()
         for (stack in storage.stacksCopy) CargoRules.keyOf(stack)?.let { names.putIfAbsent(it, stack.displayName) }
         val goods = CargoRules.quantities(storage).map { (key, quantity) ->
@@ -141,7 +150,7 @@ class StorageWindow(
             val hull = member.hullSpec
             StoredShip(member.id, TransferText.shipLabel(member), "${member.shipName} ${hull.hullNameWithDashClass} ${hull.designation}".lowercase())
         }
-        return StorageEntry(market.id, market.name, RouteLocationCalculator.getTravelDays(fleet, entity), goods, ships)
+        return StorageEntry(market.id, market.name, days(market), goods, ships)
     }
 
     // --- search row ----------------------------------------------------------------------------
@@ -157,11 +166,13 @@ class StorageWindow(
         input.isUndoOnEscape = false
         field = input
         val stocked = entries.filter { it.goods.isNotEmpty() || it.ships.isNotEmpty() }
-        val totals = Text.format(
-            "xfer.storages.totals", Counts.storages(stocked.size), Counts.units(stocked.sumOf { it.units }), Counts.ships(stocked.sumOf { it.ships.size }),
-        )
-        val summary = element.addPara(totals, Misc.getGrayColor(), 0f)
-        summary.position.inTL(SEARCH_LABEL_WIDTH + SEARCH_FIELD_WIDTH + GAP, 6f)
+        if (stocked.isNotEmpty()) {
+            val totals = Text.format(
+                "xfer.storages.totals", Counts.storages(stocked.size), Counts.units(stocked.sumOf { it.units }), Counts.ships(stocked.sumOf { it.ships.size }),
+            )
+            val summary = element.addPara(totals, Misc.getGrayColor(), 0f)
+            summary.position.inTL(SEARCH_LABEL_WIDTH + SEARCH_FIELD_WIDTH + GAP, 6f)
+        }
         panel.addUIElement(element).inTL(0f, 0f)
     }
 
@@ -187,13 +198,16 @@ class StorageWindow(
         val entry = hit.entry
         val box = row.createUIElement(rowWidth, ROW_HEIGHT, false)
         box.setForceProcessInput(true)
+        val many = onPickMany != null
+        val label = if (many && entry.marketId in picked) Text.format("xfer.storages.rowPicked", picked.indexOf(entry.marketId) + 1, entry.name) else entry.name
         val button = box.addAreaCheckbox(
-            entry.name, null, Misc.getBasePlayerColor(), Misc.getDarkPlayerColor(), Misc.getBrightPlayerColor(),
+            label, null, Misc.getBasePlayerColor(), Misc.getDarkPlayerColor(), Misc.getBrightPlayerColor(),
             rowWidth, ROW_HEIGHT, 0f, true,
         )
-        button.isChecked = entry.marketId == selected
+        button.isChecked = if (many) entry.marketId in picked else entry.marketId == focus
         rowButtons += PolledButton(button) {
-            selected = entry.marketId
+            if (many && !picked.remove(entry.marketId)) picked += entry.marketId
+            focus = entry.marketId
             buildList()
             buildDetail()
         }
@@ -206,21 +220,22 @@ class StorageWindow(
         } else {
             Text.format("xfer.storages.rowStats", Counts.units(entry.units), Counts.ships(entry.ships.size), Counts.days(entry.days))
         }
-        val label = stats.addPara(line, Misc.getGrayColor(), 0f)
-        label.setAlignment(Alignment.RMID)
-        label.position.inTL(0f, (ROW_HEIGHT - label.position.height) / 2f).setSize(rowWidth / 2f - TEXT_INSET, label.position.height)
+        val text = stats.addPara(line, Misc.getGrayColor(), 0f)
+        text.setAlignment(Alignment.RMID)
+        text.position.inTL(0f, (ROW_HEIGHT - text.position.height) / 2f).setSize(rowWidth / 2f - TEXT_INSET, text.position.height)
         row.addUIElement(stats).inTR(0f, 0f)
         list.addCustom(row, ROW_PAD)
     }
 
-    // --- the selected storage ------------------------------------------------------------------
+    // --- the storage in focus ------------------------------------------------------------------
 
     private fun buildDetail() {
         detailElement?.let { remove(it) }
         val element = panel.createUIElement(detailWidth, bodyHeight, true)
         element.setForceProcessInput(true) // or the game's own hover cards never show
-        val hit = hits.firstOrNull { it.entry.marketId == selected }
-        val market = selected?.let { markets[it] }
+        val id = focus
+        val market = id?.let { markets[it] }
+        val hit = hits.firstOrNull { it.entry.marketId == id } ?: entries.firstOrNull { it.marketId == id }?.let { StorageHit(it, emptyList(), emptyList()) }
         if (hit != null && market != null) detail(element, hit, market)
         panel.addUIElement(element).inTL(listWidth + GAP, bodyTop)
         detailElement = element
@@ -231,7 +246,7 @@ class StorageWindow(
         val faction = market.faction
         element.addSectionHeading(entry.name, faction.baseUIColor, faction.darkUIColor, Alignment.MID, 0f)
         val where = market.primaryEntity?.containingLocation?.nameWithTypeShort ?: ""
-        Text.para(element, GAP, "xfer.storages.where", where, Counts.days(entry.days))
+        Text.para(element, GAP, distanceKey, where, Counts.days(entry.days))
         val storage = Misc.getStorageCargo(market) ?: return
         val members = storage.mothballedShips?.membersListCopy.orEmpty()
 
@@ -251,6 +266,7 @@ class StorageWindow(
             Text.para(element, GAP * 1.5f, "xfer.storages.ships", Counts.ships(entry.ships.size))
             element.showShips(members, MAX_SHIPS, true, GAP / 2f)
         }
+        if (entry.goods.isEmpty() && entry.ships.isEmpty()) element.addPara(Text.get("xfer.storages.empty"), Misc.getGrayColor(), GAP * 1.5f)
     }
 
     /** A copy of [goods] to draw; the window never touches the storage itself. */
@@ -261,19 +277,22 @@ class StorageWindow(
         return cargo
     }
 
-    private companion object {
-        const val MAX_WIDTH = 1180f
-        const val MAX_HEIGHT = 720f
-        const val GAP = 10f
-        const val SEARCH_HEIGHT = 28f
-        const val SEARCH_LABEL_WIDTH = 70f
-        const val SEARCH_FIELD_WIDTH = 300f
-        const val ROW_HEIGHT = 36f
-        const val ROW_PAD = 3f
-        const val TEXT_INSET = 10f
-        const val SCROLLBAR = 20f
-        const val MAX_STACKS = 1000
-        const val MAX_SHIPS = 500
-        const val SEARCH_DELAY = 0.25f
+    companion object {
+        private const val MAX_WIDTH = 1180f
+        private const val MAX_HEIGHT = 720f
+        private const val GAP = 10f
+        private const val SEARCH_HEIGHT = 28f
+        private const val SEARCH_LABEL_WIDTH = 70f
+        private const val SEARCH_FIELD_WIDTH = 300f
+        private const val ROW_HEIGHT = 36f
+        private const val ROW_PAD = 3f
+        private const val TEXT_INSET = 10f
+        private const val SCROLLBAR = 20f
+        private const val MAX_STACKS = 1000
+        private const val MAX_SHIPS = 500
+        private const val SEARCH_DELAY = 0.25f
+
+        /** Travel days from [from] to each storage. */
+        fun daysFrom(from: SectorEntityToken): (MarketAPI) -> Float = { RouteLocationCalculator.getTravelDays(from, it.primaryEntity) }
     }
 }

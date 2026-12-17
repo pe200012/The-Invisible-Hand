@@ -92,7 +92,7 @@ dispatch.courierFreighterPoints  (default: 40)
   Courier Fleet Size: Freighter fleet points of a chartered courier. Larger couriers carry more cargo but require more fuel and supplies, which you pay for up front.
 
 dispatch.useTradingTaskGroups  (default: true)
-  Allow Auto-Trading Task Groups: Allow auto-trading task groups to accept dispatch runs. They suspend trading for the run and resume upon completion.
+  Allow Auto-Trading Task Groups: Allow auto-trading task groups to carry loot dispatches. They pause trading while they carry one and resume once they deliver.
 
 procurement.priceTolerancePercent  (default: 10)
   Price Tolerance (percent): A task group skips goods whose price rose more than this far above the price you confirmed, e.g. after other buyers emptied the cheap stock.

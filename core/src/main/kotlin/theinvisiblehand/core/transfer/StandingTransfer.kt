@@ -65,10 +65,12 @@ class StandingTransfer(
     val createdAt: Long,
     sources: List<String>,
     /** The storage gathered into or topped up; null for [StandingKind.CLEAR]. */
-    val destinationMarketId: String?,
+    destinationMarketId: String?,
     lines: List<StandingLine>,
 ) : Serializable {
     var sources: MutableList<String> = ArrayList(sources)
+
+    var destinationMarketId: String? = destinationMarketId
 
     /** [StandingKind.GATHER]: the kinds to move; every kind when [everything]. CLEAR: what to keep. TOP_UP: the levels to reach. */
     var lines: MutableList<StandingLine> = ArrayList(lines)

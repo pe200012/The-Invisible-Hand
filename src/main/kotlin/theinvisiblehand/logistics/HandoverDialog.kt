@@ -1,7 +1,6 @@
 package theinvisiblehand.logistics
 
 import com.fs.starfarer.api.Global
-import com.fs.starfarer.api.campaign.BaseCampaignEntityPickerListener
 import com.fs.starfarer.api.campaign.CampaignFleetAPI
 import com.fs.starfarer.api.campaign.CargoAPI
 import com.fs.starfarer.api.campaign.CargoPickerListener
@@ -9,7 +8,6 @@ import com.fs.starfarer.api.campaign.CargoStackAPI
 import com.fs.starfarer.api.campaign.FleetMemberPickerListener
 import com.fs.starfarer.api.campaign.InteractionDialogAPI
 import com.fs.starfarer.api.campaign.InteractionDialogPlugin
-import com.fs.starfarer.api.campaign.SectorEntityToken
 import com.fs.starfarer.api.campaign.econ.MarketAPI
 import com.fs.starfarer.api.campaign.rules.MemoryAPI
 import com.fs.starfarer.api.combat.EngagementResultAPI
@@ -26,6 +24,7 @@ import theinvisiblehand.dispatch.DispatchText
 import theinvisiblehand.game.CargoRules
 import theinvisiblehand.procurement.Counts
 import theinvisiblehand.text.Text
+import theinvisiblehand.transfer.StorageWindow
 
 /** One order's side of a handover: what its task group carries and what the player does with it. */
 interface Handover {
@@ -62,7 +61,7 @@ class HandoverDialog(
     private val arrival: Boolean = false,
 ) : InteractionDialogPlugin {
 
-    private enum class Option { TAKE_SOME, TAKE_ALL, TAKE_SHIPS, STORE, STORE_NEAREST, STORE_PICK, MENU, BACK }
+    private enum class Option { TAKE_EVERYTHING, TAKE_SOME, TAKE_ALL, TAKE_SHIPS, TAKE_ALL_SHIPS, STORE, STORE_NEAREST, STORE_PICK, MENU, BACK }
 
     private lateinit var dialog: InteractionDialogAPI
     private val haul: Haul? get() = handover.haul()
@@ -79,9 +78,11 @@ class HandoverDialog(
 
     override fun optionSelected(optionText: String?, optionData: Any?) {
         when (optionData) {
+            Option.TAKE_EVERYTHING -> haul?.let { h -> takeAll(h) }
             Option.TAKE_SOME -> pickGoods()
             Option.TAKE_ALL -> haul?.let { h -> takeGoods(h.manifest.associate { it.key to it.quantity }) }
             Option.TAKE_SHIPS -> pickShips()
+            Option.TAKE_ALL_SHIPS -> haul?.let { h -> takeShips(Hauls.ships(h)) }
             Option.STORE -> showStorageOptions()
             Option.STORE_NEAREST -> nearestStorage()?.let { store(it.market) } ?: showOptions()
             Option.STORE_PICK -> pickStorage()
@@ -101,6 +102,7 @@ class HandoverDialog(
         DispatchText.manifest(text, h.manifest)
         val ships = Hauls.ships(h)
         if (ships.isNotEmpty()) Text.para(text, "proc.handover.ships", ships.size)
+        if (arrival && h.towFeePaid > 0f) Text.para(text, "proc.handover.towFeePaid", Text.credits(h.towFeePaid))
     }
 
     private fun showOptions() {
@@ -108,6 +110,11 @@ class HandoverDialog(
         options.clearOptions()
         val o = haul
         if (o != null) {
+            val ships = Hauls.ships(o)
+            val goodsFit = CargoRules.room(player.cargo).holds(CargoRules.load(o.manifest))
+            if (o.manifest.isNotEmpty() && ships.isNotEmpty() && goodsFit && fleetRoom() >= ships.size) {
+                options.addOption(Text.get("proc.handover.option.takeEverything"), Option.TAKE_EVERYTHING)
+            }
             if (o.manifest.isNotEmpty()) {
                 options.addOption(Text.get("proc.handover.option.takeSome"), Option.TAKE_SOME, Text.get("proc.handover.option.takeSomeTip"))
                 options.addOption(Text.get("proc.handover.option.takeAll"), Option.TAKE_ALL)
@@ -119,12 +126,17 @@ class HandoverDialog(
                     )
                 }
             }
-            val ships = Hauls.ships(o)
             if (ships.isNotEmpty()) {
-                val full = fleetRoom() <= 0
+                val room = fleetRoom()
+                val full = room <= 0
                 val tip = Text.get(if (full) "proc.handover.option.takeShipsFull" else "proc.handover.option.takeShipsTip")
                 options.addOption(Text.get("proc.handover.option.takeShips"), Option.TAKE_SHIPS, tip)
                 if (full) options.setEnabled(Option.TAKE_SHIPS, false)
+                options.addOption(Text.get("proc.handover.option.takeAllShips"), Option.TAKE_ALL_SHIPS)
+                if (room < ships.size) {
+                    options.setEnabled(Option.TAKE_ALL_SHIPS, false)
+                    options.setTooltip(Option.TAKE_ALL_SHIPS, Text.format("proc.handover.option.takeAllShipsRoom", room))
+                }
             }
             options.addOption(Text.get("proc.handover.option.store"), Option.STORE, Text.get("proc.handover.option.storeTip"))
         }
@@ -212,16 +224,25 @@ class HandoverDialog(
             Text.get("proc.handover.picker.cancel"),
             minOf(rows, SHIP_ROWS), columns, SHIP_ICON, true, true, ships,
             object : FleetMemberPickerListener {
-                override fun pickedFleetMembers(members: List<FleetMemberAPI>) {
-                    val joined = handover.takeShips(members)
-                    if (joined > 0) Text.para(dialog.textPanel, "proc.handover.tookShips", Counts.ships(joined))
-                    if (joined < members.size) dialog.textPanel.addPara(Text.get("proc.handover.fleetFull"), Misc.getNegativeHighlightColor())
-                    afterHandover()
-                }
+                override fun pickedFleetMembers(members: List<FleetMemberAPI>) = takeShips(members)
 
                 override fun cancelledFleetMemberPicking() = showOptions()
             },
         )
+    }
+
+    private fun takeShips(members: List<FleetMemberAPI>) {
+        val joined = handover.takeShips(members)
+        if (joined > 0) Text.para(dialog.textPanel, "proc.handover.tookShips", Counts.ships(joined))
+        if (joined < members.size) dialog.textPanel.addPara(Text.get("proc.handover.fleetFull"), Misc.getNegativeHighlightColor())
+        afterHandover()
+    }
+
+    /** All goods into the player's holds and all ships into the fleet, offered only when both fit. */
+    private fun takeAll(h: Haul) {
+        val units = handover.takeGoods(h.manifest.associate { it.key to it.quantity })
+        if (units > 0) Text.para(dialog.textPanel, "proc.handover.tookGoods", Counts.units(units))
+        haul?.let { takeShips(Hauls.ships(it)) } ?: afterHandover()
     }
 
     /** Once nothing is left aboard, the group has left; back to the comm link. */
@@ -246,7 +267,7 @@ class HandoverDialog(
         options.clearOptions()
         val nearest = nearestStorage()
         if (nearest != null) {
-            options.addOption(Text.format("proc.dialog.option.nearestStorage", nearest.market.name, Counts.days(nearest.days)), Option.STORE_NEAREST)
+            options.addOption(Text.format("dispatch.destination.nearestStorage", nearest.market.name, Counts.days(nearest.days)), Option.STORE_NEAREST)
             options.addOption(Text.get("proc.dialog.option.pickStorage"), Option.STORE_PICK)
         } else {
             options.addOption(Text.get("proc.dialog.option.noStorage"), Option.STORE_NEAREST)
@@ -257,26 +278,15 @@ class HandoverDialog(
     }
 
     private fun pickStorage() {
-        val entities: List<SectorEntityToken> = DispatchPricing.storageMarkets().mapNotNull { it.primaryEntity }
-        dialog.showCampaignEntityPicker(
-            Text.get("proc.dialog.pickStorageTitle"),
-            Text.get("proc.dialog.pickStorageSelected"),
-            Text.get("proc.dialog.pickStorageConfirm"),
-            Global.getSector().playerFaction,
-            entities,
-            object : BaseCampaignEntityPickerListener() {
-                override fun pickedEntity(entity: SectorEntityToken) {
-                    val market = entity.market ?: return showStorageOptions()
-                    store(market)
-                }
-
-                override fun cancelledEntityPicking() = showStorageOptions()
-
-                override fun getMenuItemNameOverrideFor(entity: SectorEntityToken): String? = entity.market?.name
-
-                override fun canConfirmSelection(entity: SectorEntityToken?): Boolean = entity?.market != null
-            },
+        val window = StorageWindow(
+            onPick = { store(it) },
+            onClose = { showStorageOptions() },
+            days = StorageWindow.daysFrom(player),
+            withEmpty = true,
+            confirmKey = "xfer.storages.select",
+            distanceKey = "xfer.storages.whereFromYou",
         )
+        dialog.showCustomDialog(window.width, window.height, window)
     }
 
     private fun store(market: MarketAPI) {

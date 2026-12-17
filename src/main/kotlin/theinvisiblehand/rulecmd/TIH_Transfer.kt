@@ -75,9 +75,9 @@ class TIH_Transfer : BaseCommandPlugin() {
     private fun openStorages(dialog: InteractionDialogAPI, fleet: CampaignFleetAPI, memoryMap: Map<String, MemoryAPI>) {
         val free = Logistics.isFree(fleet)
         val window = StorageWindow(
-            fleet,
             onPick = if (free) { market -> openTransfer(dialog, fleet, memoryMap, market) } else null,
             onClose = { TIH_AutoTrade.showMenu(dialog, fleet, describe = false) },
+            days = StorageWindow.daysFrom(fleet),
         )
         if (window.isEmpty) {
             dialog.textPanel.addPara(Text.get("xfer.dialog.noSource"), Misc.getGrayColor())

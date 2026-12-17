@@ -130,7 +130,10 @@ class LootDispatchDialog(
             else -> Text.format("dispatch.option.destination.sell", market.name)
         }
         options.addOption(destination, Option.DESTINATION)
-        if (c == null) options.setEnabled(Option.DESTINATION, false)
+        if (c == null) {
+            options.setEnabled(Option.DESTINATION, false)
+            options.setTooltip(Option.DESTINATION, Text.get("dispatch.option.destination.noCarrier"))
+        }
 
         val problems = problems()
         options.addOption(Text.get("dispatch.option.confirm"), Option.DISPATCH)

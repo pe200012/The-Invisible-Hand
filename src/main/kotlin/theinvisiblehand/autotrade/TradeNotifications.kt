@@ -39,7 +39,6 @@ class TradeNotifications(private val intelFor: (String) -> AutoTradeIntel?) : Ag
         if (e.firstOfRun) Text.line(this, "notify.firstPurchase", emptyList())
         marketLine(e.marketId)
         goodsLine("notify.bought", "notify.boughtMixed", e.goods, e.cost)
-        Text.line(this, "notify.charged", emptyList())
     }
 
     private fun sold(fleet: TradeFleet, e: AgentEvent.Sold) = titled(fleet).apply {

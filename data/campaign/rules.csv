@@ -1,6 +1,6 @@
 id,trigger,conditions,script,text,options,notes
-tih_commandSF_tradeOpt,Nex_CommandSFOptions,!$entity.tih_trading,"SetTooltip tih_autoTrade_menu ""Start auto-trading, now or from a market you pick, set where the task group waits while it finds no trade, have it buy ships, weapons and goods anywhere in the sector, or look through your storages and move what they hold, once or on a schedule.""",,7:tih_autoTrade_menu:Logistics & trade,
-tih_commandSF_tradeOptActive,Nex_CommandSFOptions,$entity.tih_trading,"SetTooltip tih_autoTrade_menu ""Stop auto-trading, set where the task group waits while it finds no trade, have it buy ships, weapons and goods anywhere in the sector, or look through your storages and move what they hold, once or on a schedule.""",,7:tih_autoTrade_menu:Logistics & trade,
+tih_commandSF_tradeOpt,Nex_CommandSFOptions,!$entity.tih_trading,"SetTooltip tih_autoTrade_menu ""Have this task group trade on its own, buy ships and goods for you, or move what your storages hold.""",,7:tih_autoTrade_menu:Logistics & trade,
+tih_commandSF_tradeOptActive,Nex_CommandSFOptions,$entity.tih_trading,"SetTooltip tih_autoTrade_menu ""Have this task group trade on its own, buy ships and goods for you, or move what your storages hold.""",,7:tih_autoTrade_menu:Logistics & trade,
 tih_commandSF_menu,DialogOptionSelected,$option == tih_autoTrade_menu,TIH_AutoTrade menu,,,
 tih_commandSF_start,DialogOptionSelected,$option == tih_autoTrade_start,TIH_AutoTrade start,,,
 tih_commandSF_startAt,DialogOptionSelected,$option == tih_autoTrade_startAt,TIH_AutoTrade startAt,,,

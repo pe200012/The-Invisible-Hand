@@ -61,6 +61,13 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
     @Transient
     private var lookedAt: HashMap<String, Long>? = null
 
+    /** Transfers and standing transfers the player left unfinished, per task group; gone with a reload. */
+    @Transient
+    private var transferDrafts: HashMap<String, TransferDraft>? = null
+
+    @Transient
+    private var standingDrafts: HashMap<String, StandingDraft>? = null
+
     fun order(id: String?): TransferOrder? = id?.let { orders[it] }
 
     fun orderOf(fleetId: String): TransferOrder? = orders.values.firstOrNull { it.fleetId == fleetId }
@@ -178,6 +185,50 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         looked().remove(id)
     }
 
+    internal fun transferDraft(fleetId: String): TransferDraft? = transferDrafts?.get(fleetId)
+
+    internal fun keepTransferDraft(fleetId: String, draft: TransferDraft?) {
+        val drafts = transferDrafts ?: HashMap<String, TransferDraft>().also { transferDrafts = it }
+        if (draft == null || draft.isEmpty) drafts.remove(fleetId) else drafts[fleetId] = draft
+    }
+
+    internal fun standingDraft(fleetId: String): StandingDraft? = standingDrafts?.get(fleetId)
+
+    internal fun keepStandingDraft(fleetId: String, draft: StandingDraft) {
+        (standingDrafts ?: HashMap<String, StandingDraft>().also { standingDrafts = it })[fleetId] = draft
+    }
+
+    internal fun dropStandingDraft(fleetId: String) {
+        standingDrafts?.remove(fleetId)
+    }
+
+    /**
+     * Replaces what [changed] describes in the standing transfer of the same id, keeping its totals and its
+     * intel entry. A run under way finishes; the cycle's other sources wait for the next cycle.
+     */
+    fun changeStanding(changed: StandingTransfer) {
+        val s = standing[changed.id] ?: return
+        s.sources = ArrayList(changed.sources)
+        s.destinationMarketId = changed.destinationMarketId
+        s.lines = ArrayList(changed.lines)
+        s.everything = changed.everything
+        s.ships = changed.ships
+        s.intoStockpile = changed.intoStockpile
+        s.schedule = changed.schedule
+        s.endCycle()
+        looked().remove(s.id)
+    }
+
+    /** True when a run of [s] would find something to move now. */
+    fun standingHasWork(s: StandingTransfer): Boolean {
+        val destination = when {
+            s.kind == StandingKind.CLEAR -> null
+            s.intoStockpile -> Stockpiles.market(s.destinationMarketId) ?: return false
+            else -> storage(s.destinationMarketId) ?: return false
+        }
+        return s.sources.mapNotNull { storage(it) }.any { !planRun(s, it, destination).isEmpty }
+    }
+
     /** Pausing lets a run under way finish; the cycle's other sources wait until the player resumes it. */
     fun setStandingPaused(id: String, paused: Boolean) {
         val s = standing[id] ?: return
@@ -247,7 +298,11 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
             val sources = s.sources.mapNotNull { storage(it) }
             if (sources.size < s.sources.size) return stopStanding(s, StandingPause.SOURCE_GONE)
             val runs = sources.associateWith { planRun(s, it, destination) }.filterValues { !it.isEmpty }
-            if (runs.isEmpty()) return s.skipCycle(CampaignClock.now(), month)
+            if (runs.isEmpty()) {
+                // Run now that finds nothing leaves the schedule as it was.
+                if (s.runNow) s.runNow = false else s.skipCycle(CampaignClock.now(), month)
+                return
+            }
             if (s.schedule == StandingSchedule.WHEN_HALF_FULL && !s.runNow) {
                 val goods = HashMap<CargoKey, Float>()
                 for (run in runs.values) for ((key, n) in run.goods) goods.merge(key, n) { a, b -> a + b }
@@ -586,11 +641,8 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         go(fleet, player, Text.get("xfer.activity.toPlayer"))
         if (!Fleets.arrived(fleet, player, MEET_DISTANCE)) return
         order.stage = TransferStage.WITH_PLAYER
-        val fee = Hauls.chargeTow(order)
-        notify(order, "xfer.notify.arrivedTitle") {
-            Text.line(this, "xfer.notify.arrived", listOf(fleet.name to hl()))
-            if (fee > 0f) Text.line(this, "xfer.notify.towFee", listOf(Text.credits(fee) to hl()))
-        }
+        // The group hails the player next, and the handover names the towing fee.
+        Hauls.chargeTow(order)
     }
 
     /**

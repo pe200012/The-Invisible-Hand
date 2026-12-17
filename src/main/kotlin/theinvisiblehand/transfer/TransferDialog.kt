@@ -62,6 +62,8 @@ class TransferDialog(
 
     private enum class Option { SOURCE, GOODS, SHIPS, EVERYTHING, DESTINATION, TO_PLAYER, TO_STOCKPILE, CONFIRM, CANCEL_ORDER, HANDOVER, BACK }
 
+    private data class PickStockpile(val marketId: String)
+
     private lateinit var dialog: InteractionDialogAPI
     private lateinit var destinations: DestinationMenu
     private val manager get() = TransferManager.get()
@@ -80,8 +82,26 @@ class TransferDialog(
             dialog.textPanel.addPara(Text.get("xfer.dialog.busy"), Misc.getNegativeHighlightColor())
             return showBackOnly()
         }
-        dialog.textPanel.addPara(Text.get("xfer.dialog.intro"))
+        restore()
+        if (source == null) dialog.textPanel.addPara(Text.get("xfer.dialog.intro"))
         initialSource?.let { setSource(it) } ?: showMenu()
+    }
+
+    /** Picks up a transfer the player left unfinished, as far as its storages and ships are still there. */
+    private fun restore() {
+        val draft = manager.transferDraft(fleet.id) ?: return
+        val market = Markets.byId(draft.sourceId)?.takeIf { Misc.playerHasStorageAccess(it) } ?: return
+        source = market
+        goods = draft.goods
+        ships = storedShips(market).filter { it.id in draft.shipIds }
+        destination = draft.destination
+        destinationMarket = Markets.byId(draft.destinationMarketId)
+    }
+
+    /** Leaves the menu, keeping what was picked for the next time. */
+    private fun leave() {
+        manager.keepTransferDraft(fleet.id, TransferDraft(source?.id, goods, ships.map { it.id }, destination, destinationMarket?.id))
+        back()
     }
 
     override fun optionSelected(optionText: String?, optionData: Any?) {
@@ -93,7 +113,8 @@ class TransferDialog(
             Option.EVERYTHING -> takeEverything()
             Option.DESTINATION -> destinations.show()
             Option.TO_PLAYER -> setDestination(TransferDestination.PLAYER, null)
-            Option.TO_STOCKPILE -> pickStockpile()
+            Option.TO_STOCKPILE -> showStockpiles()
+            is PickStockpile -> Markets.byId(optionData.marketId)?.let { setDestination(TransferDestination.STOCKPILE, it) } ?: showMenu()
             Option.CONFIRM -> confirm()
             Option.CANCEL_ORDER -> {
                 manager.orderOf(fleet.id)?.let { manager.cancel(it.id) }
@@ -106,7 +127,7 @@ class TransferDialog(
                 dialog.plugin = handover
                 handover.init(dialog)
             }
-            Option.BACK -> back()
+            Option.BACK -> if (manager.orderOf(fleet.id) == null && Logistics.isFree(fleet)) leave() else back()
         }
     }
 
@@ -131,15 +152,15 @@ class TransferDialog(
         val inStorage = storedGoods(src)
         val goodsLabel = if (goods.isEmpty()) Text.get("xfer.dialog.option.goodsNone") else Text.format("xfer.dialog.option.goods", Counts.units(units(goods)))
         options.addOption(goodsLabel, Option.GOODS, Text.get("xfer.dialog.option.goodsTip"))
-        if (inStorage.isEmpty()) options.setEnabled(Option.GOODS, false)
+        if (inStorage.isEmpty()) disable(Option.GOODS, if (src == null) "xfer.dialog.problem.noSource" else "xfer.dialog.option.goodsNoneThere")
 
         val shipsInStorage = storedShips(src)
         val shipsLabel = if (ships.isEmpty()) Text.get("xfer.dialog.option.shipsNone") else Text.format("xfer.dialog.option.ships", Counts.ships(ships.size))
         options.addOption(shipsLabel, Option.SHIPS, Text.get("xfer.dialog.option.shipsTip"))
-        if (shipsInStorage.isEmpty()) options.setEnabled(Option.SHIPS, false)
+        if (shipsInStorage.isEmpty()) disable(Option.SHIPS, if (src == null) "xfer.dialog.problem.noSource" else "xfer.dialog.option.shipsNoneThere")
 
         options.addOption(Text.get("xfer.dialog.option.everything"), Option.EVERYTHING, Text.get("xfer.dialog.option.everythingTip"))
-        if (inStorage.isEmpty() && shipsInStorage.isEmpty()) options.setEnabled(Option.EVERYTHING, false)
+        if (inStorage.isEmpty() && shipsInStorage.isEmpty()) disable(Option.EVERYTHING, if (src == null) "xfer.dialog.problem.noSource" else "xfer.dialog.option.nothingThere")
 
         options.addOption(destinationLabel(), Option.DESTINATION, Text.get("xfer.dialog.option.destinationTip"))
 
@@ -163,10 +184,16 @@ class TransferDialog(
 
     private fun units(items: Map<CargoKey, Float>): Int = items.values.sum().toInt()
 
+    /** Greys [option] out with the reason in its tooltip. */
+    private fun disable(option: Option, reasonKey: String) {
+        dialog.optionPanel.setEnabled(option, false)
+        dialog.optionPanel.setTooltip(option, Text.get(reasonKey))
+    }
+
     // --- the source ----------------------------------------------------------------------------
 
     private fun pickSource() {
-        val window = StorageWindow(fleet, onPick = { setSource(it) }, onClose = { showMenu() })
+        val window = StorageWindow(onPick = { setSource(it) }, onClose = { showMenu() }, days = StorageWindow.daysFrom(fleet), confirmKey = "xfer.storages.select")
         if (window.isEmpty) {
             dialog.textPanel.addPara(Text.get("xfer.dialog.noSource"), Misc.getNegativeHighlightColor())
             return showMenu()
@@ -329,43 +356,17 @@ class TransferDialog(
         else -> null
     }
 
-    private fun pickStockpile() {
-        val markets = Stockpiles.markets()
-        if (markets.isEmpty()) return destinations.show()
-        val byEntity: Map<SectorEntityToken, MarketAPI> = markets.associateBy { it.primaryEntity }
-        val systems = byEntity.keys.mapNotNull { it.starSystem }.toSet()
-        dialog.showCampaignEntityPicker(
-            Text.get("xfer.dialog.stockpilePicker.title"),
-            Text.get("xfer.dialog.stockpilePicker.selected"),
-            Text.get("dispatch.picker.targetConfirm"),
-            Global.getSector().playerFaction,
-            byEntity.keys.toList(),
-            object : BaseCampaignEntityPickerListener() {
-                override fun pickedEntity(entity: SectorEntityToken) {
-                    val market = byEntity[entity] ?: return showMenu()
-                    setDestination(TransferDestination.STOCKPILE, market)
-                }
-
-                override fun cancelledEntityPicking() = destinations.show()
-
-                override fun getSelectedTextOverrideFor(entity: SectorEntityToken): String =
-                    "${byEntity[entity]?.name ?: entity.name} - ${entity.containingLocation.nameWithTypeShort}"
-
-                override fun createInfoText(info: TooltipMakerAPI, entity: SectorEntityToken) {
-                    val market = byEntity[entity] ?: return
-                    Text.para(info, 0f, "xfer.dialog.stockpilePicker.days", Counts.days(daysVia(entity)))
-                    if (!market.isUseStockpilesForShortages) info.addPara(Text.format("xfer.dialog.stockpileUnused", market.name), Misc.getNegativeHighlightColor(), LINE)
-                }
-
-                override fun canConfirmSelection(entity: SectorEntityToken): Boolean = entity in byEntity
-
-                override fun getFuelColorAlphaMult(): Float = 0f
-
-                override fun getFuelRangeMult(): Float = 0f
-
-                override fun getStarSystemsToShow(): Set<StarSystemAPI> = systems
-            },
-        )
+    /** The player's colonies with a stockpile, as options with the days to each: there are rarely many. */
+    private fun showStockpiles() {
+        val options = dialog.optionPanel
+        options.clearOptions()
+        for (market in Stockpiles.markets().take(MAX_STOCKPILES)) {
+            val option = PickStockpile(market.id)
+            options.addOption(Text.format("xfer.dialog.option.stockpileAt", market.name, Counts.days(daysVia(market.primaryEntity))), option)
+            if (!market.isUseStockpilesForShortages) options.setTooltip(option, Text.format("xfer.dialog.stockpileUnused", market.name))
+        }
+        options.addOption(Text.get("xfer.dialog.option.back"), Option.DESTINATION)
+        options.setShortcut(Option.DESTINATION, Keyboard.KEY_ESCAPE, false, false, false, true)
     }
 
     /** Why a sale cannot take the cargo as picked, or null. */
@@ -513,6 +514,7 @@ class TransferDialog(
         val to = destination ?: return showMenu()
         if (problems().isNotEmpty()) return showMenu()
         val order = manager.place(fleet, src, lines(), transferShips(), to, destinationMarket?.id)
+        manager.keepTransferDraft(fleet.id, null)
         val text = dialog.textPanel
         if (order.stage == TransferStage.WAITING_FOR_GROUP) text.addPara(Text.get("xfer.dialog.placedWaiting")) else Text.para(text, "xfer.dialog.placed", src.name)
         done()
@@ -569,5 +571,6 @@ class TransferDialog(
         const val MIN_SHIP_COLUMNS = 5
         const val SHIP_ROWS = 4
         const val SHIP_ICON = 80f
+        const val MAX_STOCKPILES = 8
     }
 }

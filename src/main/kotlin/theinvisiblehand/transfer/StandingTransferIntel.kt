@@ -59,13 +59,15 @@ class StandingTransferIntel(val standingId: String, private val fleetName: Strin
         info.addPara(StandingText.status(s), if (s.paused) Misc.getNegativeHighlightColor() else Misc.getHighlightColor(), 0f)
         StandingText.describe(info, s, fleetName, opad)
         val manager = TransferManager.get()
-        if (s.runOrderId == null) addGenericButton(info, width, Text.get("xfer.standing.button.runNow"), BUTTON_RUN)
+        val running = manager.order(s.runOrderId) != null
+        // The buttons keep their places; one that does nothing now is greyed out.
+        addGenericButton(info, width, Text.get("xfer.standing.button.runNow"), BUTTON_RUN).isEnabled = !running && manager.standingHasWork(s)
         if (s.paused) {
             addGenericButton(info, width, Text.get("xfer.standing.button.resume"), BUTTON_RESUME)
         } else {
             addGenericButton(info, width, Text.get("xfer.standing.button.pause"), BUTTON_PAUSE)
         }
-        if (manager.order(s.runOrderId) != null) addGenericButton(info, width, Text.get("xfer.standing.button.callOff"), BUTTON_CALL_OFF)
+        addGenericButton(info, width, Text.get("xfer.standing.button.callOff"), BUTTON_CALL_OFF).isEnabled = running
         addGenericButton(info, width, Text.get("xfer.standing.button.delete"), BUTTON_DELETE)
     }
 

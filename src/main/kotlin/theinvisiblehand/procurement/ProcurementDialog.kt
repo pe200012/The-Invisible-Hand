@@ -1,11 +1,9 @@
 package theinvisiblehand.procurement
 
 import com.fs.starfarer.api.Global
-import com.fs.starfarer.api.campaign.BaseCampaignEntityPickerListener
 import com.fs.starfarer.api.campaign.CampaignFleetAPI
 import com.fs.starfarer.api.campaign.InteractionDialogAPI
 import com.fs.starfarer.api.campaign.InteractionDialogPlugin
-import com.fs.starfarer.api.campaign.SectorEntityToken
 import com.fs.starfarer.api.campaign.econ.MarketAPI
 import com.fs.starfarer.api.campaign.rules.MemoryAPI
 import com.fs.starfarer.api.combat.EngagementResultAPI
@@ -20,12 +18,14 @@ import theinvisiblehand.core.procurement.OrderLine
 import theinvisiblehand.core.procurement.OrderStage
 import theinvisiblehand.core.procurement.PlannedRoute
 import theinvisiblehand.dispatch.DispatchPricing
+import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.PlayerTreasury
 import theinvisiblehand.logistics.HandoverDialog
 import theinvisiblehand.logistics.Logistics
 import theinvisiblehand.text.Text
+import theinvisiblehand.transfer.StorageWindow
 
 /**
  * The procurement order menu of one task group: the goods (opening [ProcurementWindow]), where they go,
@@ -60,6 +60,16 @@ class ProcurementDialog(
             return showBackOnly()
         }
         dialog.textPanel.addPara(Text.get("proc.dialog.intro"))
+        manager.draft(fleet.id)?.let { kept ->
+            // A day-old listing no longer shows what markets have; the cart keeps what is still on sale.
+            val stock = kept.listing?.takeIf { CampaignClock.daysSince(kept.at) < 1f } ?: Stock.scan(fleet)
+            val onSale = stock.entries.map { it.lineId }.toSet()
+            listing = stock
+            cart = Cart(kept.cart.lines().filter { it.first in onSale }.toMap())
+            delivery = kept.delivery
+            storageMarketId = kept.storageMarketId
+            replan()
+        }
         showMenu()
     }
 
@@ -83,7 +93,11 @@ class ProcurementDialog(
                 dialog.plugin = handover
                 handover.init(dialog)
             }
-            Option.BACK -> back()
+            Option.BACK -> {
+                // An order put together and left waits for the player's return.
+                if (manager.orderOf(fleet.id) == null) manager.keepDraft(fleet.id, ProcurementDraft(CampaignClock.now(), listing, cart.copy(), delivery, storageMarketId))
+                back()
+            }
         }
     }
 
@@ -99,7 +113,7 @@ class ProcurementDialog(
             Text.format("proc.dialog.option.goods", Counts.kinds(lines.size), Text.credits(estimate()))
         }
         options.addOption(goodsLabel, Option.GOODS, Text.get("proc.dialog.option.goodsTip"))
-        options.addOption(destinationLabel(), Option.DESTINATION, Text.get("proc.dialog.option.destinationTip"))
+        options.addOption(destinationLabel(), Option.DESTINATION)
 
         val problems = problems()
         options.addOption(Text.get("proc.dialog.option.confirm"), Option.CONFIRM)
@@ -226,6 +240,7 @@ class ProcurementDialog(
         if (problems().isNotEmpty() || r.isEmpty) return showMenu()
         val lines = orderLines(r.quotes() + fallbackQuotes())
         val order = manager.place(fleet, lines, r, delivery, storageMarketId)
+        manager.keepDraft(fleet.id, null)
         val text = dialog.textPanel
         if (order.stage == OrderStage.WAITING_FOR_GROUP) {
             text.addPara(Text.get("proc.dialog.placedWaiting"))
@@ -261,7 +276,7 @@ class ProcurementDialog(
         val nearest = nearestStorage()
         if (nearest != null) {
             options.addOption(
-                Text.format("proc.dialog.option.nearestStorage", nearest.market.name, Counts.days(nearest.days)),
+                Text.format("dispatch.destination.nearestStorage", nearest.market.name, Counts.days(nearest.days)),
                 Option.TO_NEAREST, Text.get("proc.dialog.option.storageTip"),
             )
             options.addOption(Text.get("proc.dialog.option.pickStorage"), Option.TO_PICK, Text.get("proc.dialog.option.storageTip"))
@@ -283,26 +298,15 @@ class ProcurementDialog(
     }
 
     private fun pickStorage() {
-        val entities: List<SectorEntityToken> = DispatchPricing.storageMarkets().mapNotNull { it.primaryEntity }
-        dialog.showCampaignEntityPicker(
-            Text.get("proc.dialog.pickStorageTitle"),
-            Text.get("proc.dialog.pickStorageSelected"),
-            Text.get("proc.dialog.pickStorageConfirm"),
-            Global.getSector().playerFaction,
-            entities,
-            object : BaseCampaignEntityPickerListener() {
-                override fun pickedEntity(entity: SectorEntityToken) {
-                    val market = entity.market ?: return showDestinations()
-                    setDestination(Delivery.STORAGE, market.id)
-                }
-
-                override fun cancelledEntityPicking() = showDestinations()
-
-                override fun getMenuItemNameOverrideFor(entity: SectorEntityToken): String? = entity.market?.name
-
-                override fun canConfirmSelection(entity: SectorEntityToken?): Boolean = entity?.market != null
-            },
+        val window = StorageWindow(
+            onPick = { setDestination(Delivery.STORAGE, it.id) },
+            onClose = { showDestinations() },
+            days = StorageWindow.daysFrom(Global.getSector().playerFleet),
+            withEmpty = true,
+            confirmKey = "xfer.storages.select",
+            distanceKey = "xfer.storages.whereFromYou",
         )
+        dialog.showCustomDialog(window.width, window.height, window)
     }
 
     // --- an order already running --------------------------------------------------------------

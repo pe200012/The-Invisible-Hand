@@ -1,6 +1,6 @@
 id,trigger,conditions,script,text,options,notes
-tih_commandSF_tradeOpt,Nex_CommandSFOptions,!$entity.tih_trading,"SetTooltip tih_autoTrade_menu ""开始自动贸易（立即开始或从指定市场出发）、设置找不到贸易机会时的待命地点、让它在全星域采购舰船、武器和货物，或查看你的仓库并搬运其中的东西（单次或定期）。""",,7:tih_autoTrade_menu:后勤与贸易,
-tih_commandSF_tradeOptActive,Nex_CommandSFOptions,$entity.tih_trading,"SetTooltip tih_autoTrade_menu ""停止自动贸易、设置找不到贸易机会时的待命地点、让它在全星域采购舰船、武器和货物，或查看你的仓库并搬运其中的东西（单次或定期）。""",,7:tih_autoTrade_menu:后勤与贸易,
+tih_commandSF_tradeOpt,Nex_CommandSFOptions,!$entity.tih_trading,"SetTooltip tih_autoTrade_menu ""让这支特遣队自动贸易、替你采购舰船和货物，或调拨仓库里的物品。""",,7:tih_autoTrade_menu:后勤与贸易,
+tih_commandSF_tradeOptActive,Nex_CommandSFOptions,$entity.tih_trading,"SetTooltip tih_autoTrade_menu ""让这支特遣队自动贸易、替你采购舰船和货物，或调拨仓库里的物品。""",,7:tih_autoTrade_menu:后勤与贸易,
 tih_commandSF_menu,DialogOptionSelected,$option == tih_autoTrade_menu,TIH_AutoTrade menu,,,
 tih_commandSF_start,DialogOptionSelected,$option == tih_autoTrade_start,TIH_AutoTrade start,,,
 tih_commandSF_startAt,DialogOptionSelected,$option == tih_autoTrade_startAt,TIH_AutoTrade startAt,,,

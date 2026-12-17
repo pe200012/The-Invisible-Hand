@@ -17,9 +17,12 @@ import org.lwjgl.input.Keyboard
 import theinvisiblehand.autotrade.AutoTradeManager
 import theinvisiblehand.autotrade.AutoTradeManager.StartResult
 import theinvisiblehand.config.ModSettings
+import theinvisiblehand.dispatch.DispatchPricing
 import theinvisiblehand.game.Markets
 import theinvisiblehand.logistics.Logistics
+import theinvisiblehand.procurement.ProcurementManager
 import theinvisiblehand.text.Text
+import theinvisiblehand.transfer.TransferManager
 
 /**
  * `TIH_AutoTrade menu|start|startAt|stop|idle|setIdle|clearIdle|back`, used by the special task group
@@ -76,7 +79,7 @@ class TIH_AutoTrade : BaseCommandPlugin() {
             "clearIdle" -> {
                 manager.setIdleMarket(fleet, null)
                 dialog.textPanel.addPara(Text.get("command.idleCleared"))
-                showMenu(dialog, fleet, describe = true)
+                showMenu(dialog, fleet, describe = false)
                 true
             }
             else -> false
@@ -182,8 +185,11 @@ class TIH_AutoTrade : BaseCommandPlugin() {
             if (describe) describeIdle(dialog, idle)
             val options = dialog.optionPanel
             options.clearOptions()
+            // Every option keeps its place, so number keys stay the same; what cannot be used is greyed out.
             if (manager.isTrading(fleet.id)) {
                 options.addOption(Text.get("command.option.stop"), OPTION_STOP, Text.get("command.option.stopTip"))
+                options.addOption(Text.get("command.option.startAt"), OPTION_START_AT, Text.get("command.option.startAtTrading"))
+                options.setEnabled(OPTION_START_AT, false)
             } else if (Logistics.holds(fleet.id)) {
                 val tip = Text.get("command.option.startBuying")
                 options.addOption(Text.get("command.option.start"), OPTION_START, tip)
@@ -199,10 +205,31 @@ class TIH_AutoTrade : BaseCommandPlugin() {
             } else {
                 options.addOption(Text.format("command.option.idle", idle.name), OPTION_IDLE, Text.get("command.option.idleTip"))
             }
+            // An order of another kind blocks these; an order of their own kind opens its view, to watch or call it off.
+            val procuring = ProcurementManager.get().orderOf(fleet.id) != null
+            val transferring = TransferManager.get().orderOf(fleet.id) != null
+            val stocked = DispatchPricing.storageMarkets().any { market ->
+                Misc.getStorageCargo(market)?.let { !it.isEmpty || (it.mothballedShips?.numMembers ?: 0) > 0 } == true
+            }
             options.addOption(Text.get("command.option.procure"), OPTION_PROCURE, Text.get("command.option.procureTip"))
+            if (!procuring && !Logistics.isFree(fleet)) {
+                options.setEnabled(OPTION_PROCURE, false)
+                options.setTooltip(OPTION_PROCURE, Text.get("proc.dialog.busy"))
+            }
             options.addOption(Text.get("command.option.transfer"), OPTION_TRANSFER, Text.get("command.option.transferTip"))
+            if (!transferring && !Logistics.isFree(fleet)) {
+                options.setEnabled(OPTION_TRANSFER, false)
+                options.setTooltip(OPTION_TRANSFER, Text.get("xfer.dialog.busy"))
+            } else if (!transferring && !stocked) {
+                options.setEnabled(OPTION_TRANSFER, false)
+                options.setTooltip(OPTION_TRANSFER, Text.get("xfer.dialog.noSource"))
+            }
             options.addOption(Text.get("command.option.standing"), OPTION_STANDING, Text.get("command.option.standingTip"))
             options.addOption(Text.get("command.option.storages"), OPTION_STORAGES, Text.get("command.option.storagesTip"))
+            if (!stocked) {
+                options.setEnabled(OPTION_STORAGES, false)
+                options.setTooltip(OPTION_STORAGES, Text.get("xfer.dialog.noSource"))
+            }
             options.addOption(Text.get("command.option.back"), NEX_COMMAND_MENU)
             options.setShortcut(NEX_COMMAND_MENU, Keyboard.KEY_ESCAPE, false, false, false, true)
         }

@@ -1,2 +1,2 @@
 name,id,type,tags,activationDays,activationCooldown,durationDays,deactivationDays,deactivationCooldown,unlockedAtStart,defaultForAIFleet,musicSuppression,uiOn,uiOff,uiLoop,worldOn,worldOff,worldLoop,icon,plugin,ai,desc,sortOrder
-战利品派遣,tih_loot_dispatch,DURATION,,0.2,0,0.1,0,0,TRUE,FALSE,,ui_remote_survey_on,,ui_interdict_loop,,,,graphics/icons/loot-dispatch.png,theinvisiblehand.abilities.LootDispatchAbilityPlugin,,在行星或小行星旁建一座临时货栈，交由雇佣货运队或你的特遣舰队来取。,920
+战利品派遣,tih_loot_dispatch,DURATION,,0.2,0,0.1,0,0,TRUE,FALSE,,ui_remote_survey_on,,ui_interdict_loop,,,,graphics/icons/loot-dispatch.png,theinvisiblehand.abilities.LootDispatchAbilityPlugin,,在行星或小行星旁建一座临时货栈，交由雇佣货运队或你的特遣队来取。,920

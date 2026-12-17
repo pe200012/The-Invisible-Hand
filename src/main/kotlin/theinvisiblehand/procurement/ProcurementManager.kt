@@ -58,6 +58,17 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
     @Transient
     private var interval: IntervalUtil? = null
 
+    /** Orders the player put together and left, per task group; gone with a reload. */
+    @Transient
+    private var drafts: HashMap<String, ProcurementDraft>? = null
+
+    internal fun draft(fleetId: String): ProcurementDraft? = drafts?.get(fleetId)
+
+    internal fun keepDraft(fleetId: String, draft: ProcurementDraft?) {
+        val all = drafts ?: HashMap<String, ProcurementDraft>().also { drafts = it }
+        if (draft == null || draft.cart.isEmpty()) all.remove(fleetId) else all[fleetId] = draft
+    }
+
     fun order(id: String?): ProcurementOrder? = id?.let { orders[it] }
 
     fun orderOf(fleetId: String): ProcurementOrder? = orders.values.firstOrNull { it.fleetId == fleetId }
@@ -321,11 +332,8 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         go(fleet, player, Text.get("proc.activity.toPlayer"))
         if (!Fleets.arrived(fleet, player, MEET_DISTANCE)) return
         order.stage = OrderStage.WITH_PLAYER
-        val fee = Hauls.chargeTow(order)
-        notify(order, "proc.notify.arrivedTitle") {
-            Text.line(this, "proc.notify.arrived", listOf(fleet.name to hl()))
-            if (fee > 0f) Text.line(this, "proc.notify.towFee", listOf(Text.credits(fee) to hl()))
-        }
+        // The group hails the player next, and the handover names the towing fee.
+        Hauls.chargeTow(order)
     }
 
     /**
