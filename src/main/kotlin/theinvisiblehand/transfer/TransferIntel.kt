@@ -156,33 +156,6 @@ class TransferIntel(val orderId: String, private val fleetName: String) : BaseIn
 
     override fun getCommMessageSound(): String? = null
 
-    /** What the group does now, with the days to where it is headed. */
-    private fun status(o: TransferOrder): String {
-        if (o.stage == TransferStage.WAITING_FOR_GROUP) return Text.get("xfer.status.waiting")
-        if (o.stage == TransferStage.WITH_PLAYER) return Text.get("xfer.status.withPlayer")
-        val fleet = Fleets.byId(o.fleetId)
-        val target = nextTarget(o)
-        val days = if (fleet != null && target != null) Counts.days(RouteLocationCalculator.getTravelDays(fleet, target)) else "?"
-        val place = target?.market?.name ?: "?"
-        return when (o.stage) {
-            TransferStage.PICKING_UP ->
-                if (o.trips == 0) Text.format("xfer.status.pickingUp", place, days) else Text.format("xfer.status.nextTrip", place, days, o.trips + 1)
-            TransferStage.DELIVERING -> when (o.destination) {
-                TransferDestination.PLAYER -> Text.format("xfer.status.toPlayer", days)
-                TransferDestination.STORAGE -> Text.format("xfer.status.toStorage", place, days)
-                TransferDestination.SELL -> Text.format("xfer.status.toMarket", place, days)
-            }
-            else -> Text.format("xfer.status.returning", place, days)
-        }
-    }
-
-    private fun nextTarget(o: TransferOrder): SectorEntityToken? = when (o.stage) {
-        TransferStage.PICKING_UP, TransferStage.RETURNING -> Markets.byId(o.sourceMarketId)?.primaryEntity
-        TransferStage.DELIVERING ->
-            if (o.destination == TransferDestination.PLAYER) Global.getSector().playerFleet else Markets.byId(o.destinationMarketId)?.primaryEntity
-        else -> null
-    }
-
     /** Where the cargo went: to the player in person, into a storage, sold, or back into the source. */
     private fun outcome(o: TransferOrder): List<String> = listOfNotNull(
         delivered(o.handedUnits, o.handedShips, Text.get("proc.intel.toYou")),
@@ -206,6 +179,34 @@ class TransferIntel(val orderId: String, private val fleetName: String) : BaseIn
     companion object {
         private const val serialVersionUID = 1L
         private const val BUTTON_CANCEL = "tih_transfer_cancel"
+
+        /** What the group does now, with the days to where it is headed. */
+        fun status(o: TransferOrder): String {
+            if (o.stage == TransferStage.WAITING_FOR_GROUP) return Text.get("xfer.status.waiting")
+            if (o.stage == TransferStage.WITH_PLAYER) return Text.get("xfer.status.withPlayer")
+            val fleet = Fleets.byId(o.fleetId)
+            val target = nextTarget(o)
+            val days = if (fleet != null && target != null) Counts.days(RouteLocationCalculator.getTravelDays(fleet, target)) else "?"
+            val place = target?.market?.name ?: "?"
+            return when (o.stage) {
+                TransferStage.PICKING_UP ->
+                    if (o.trips == 0) Text.format("xfer.status.pickingUp", place, days) else Text.format("xfer.status.nextTrip", place, days, o.trips + 1)
+                TransferStage.DELIVERING -> when (o.destination) {
+                    TransferDestination.PLAYER -> Text.format("xfer.status.toPlayer", days)
+                    TransferDestination.STORAGE -> Text.format("xfer.status.toStorage", place, days)
+                    TransferDestination.SELL -> Text.format("xfer.status.toMarket", place, days)
+                    TransferDestination.STOCKPILE -> Text.format("xfer.status.toStockpile", place, days)
+                }
+                else -> Text.format("xfer.status.returning", place, days)
+            }
+        }
+
+        fun nextTarget(o: TransferOrder): SectorEntityToken? = when (o.stage) {
+            TransferStage.PICKING_UP, TransferStage.RETURNING -> Markets.byId(o.sourceMarketId)?.primaryEntity
+            TransferStage.DELIVERING ->
+                if (o.destination == TransferDestination.PLAYER) Global.getSector().playerFleet else Markets.byId(o.destinationMarketId)?.primaryEntity
+            else -> null
+        }
 
         fun add(orderId: String) {
             val order = TransferManager.get().order(orderId) ?: return

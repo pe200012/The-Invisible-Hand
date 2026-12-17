@@ -15,7 +15,6 @@ import com.fs.starfarer.api.ui.TooltipMakerAPI
 import com.fs.starfarer.api.ui.TooltipMakerAPI.TooltipCreator
 import com.fs.starfarer.api.ui.TooltipMakerAPI.TooltipLocation
 import com.fs.starfarer.api.util.Misc
-import org.lwjgl.opengl.GL11
 import theinvisiblehand.config.ModSettings
 import theinvisiblehand.core.dispatch.CargoRoom
 import theinvisiblehand.core.procurement.Cart
@@ -27,13 +26,13 @@ import theinvisiblehand.dispatch.DispatchText
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.PlayerTreasury
 import theinvisiblehand.text.Text
+import theinvisiblehand.ui.PolledButton
+import theinvisiblehand.ui.WindowKit
 import kotlin.math.roundToInt
 
 /**
  * The procurement window: a search over everything for sale, by tab, and the order being put together.
  * Edits a copy of the cart; [onDone] gets it when the player confirms, [onCancel] runs otherwise.
- * Buttons are polled every frame, as Nexerelin's custom panels do, because nested panels without a
- * plugin of their own do not report presses.
  */
 class ProcurementWindow(
     private val fleetName: String,
@@ -44,10 +43,6 @@ class ProcurementWindow(
     private val onDone: (Cart) -> Unit,
     private val onCancel: () -> Unit,
 ) : BaseCustomDialogDelegate() {
-
-    private class Watched(val button: ButtonAPI, val action: () -> Unit) {
-        var state = button.isChecked
-    }
 
     private val cart = initial.copy()
     private val entriesById = listing.entries.associateBy { it.lineId }
@@ -61,9 +56,9 @@ class ProcurementWindow(
     private var tabsElement: TooltipMakerAPI? = null
     private var listElement: TooltipMakerAPI? = null
     private var cartElement: TooltipMakerAPI? = null
-    private val tabButtons = ArrayList<Watched>()
-    private val listButtons = ArrayList<Watched>()
-    private val cartButtons = ArrayList<Watched>()
+    private val tabButtons = ArrayList<PolledButton>()
+    private val listButtons = ArrayList<PolledButton>()
+    private val cartButtons = ArrayList<PolledButton>()
     private val plugin = Plugin()
 
     val width: Float = minOf(MAX_WIDTH, Global.getSettings().screenWidth - 80f)
@@ -100,16 +95,8 @@ class ProcurementWindow(
             this.position = position
         }
 
-        /** The dialog frame is see-through; without a backdrop the text panel behind shows through the rows. */
         override fun renderBelow(alphaMult: Float) {
-            val p = position ?: return
-            GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS)
-            GL11.glDisable(GL11.GL_TEXTURE_2D)
-            GL11.glEnable(GL11.GL_BLEND)
-            GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA)
-            GL11.glColor4f(0f, 0f, 0f, BACKDROP_ALPHA * alphaMult)
-            GL11.glRectf(p.x - BACKDROP_MARGIN, p.y - BACKDROP_MARGIN, p.x + p.width + BACKDROP_MARGIN, p.y + p.height + BACKDROP_MARGIN)
-            GL11.glPopAttrib()
+            position?.let { WindowKit.drawBackdrop(it, alphaMult) }
         }
 
         override fun advance(amount: Float) {
@@ -129,18 +116,9 @@ class ProcurementWindow(
                     buildList(keepScroll = false)
                 }
             }
-            for (group in listOf(tabButtons, listButtons, cartButtons)) {
-                val pressed = group.firstOrNull { it.button.isChecked != it.state } ?: continue
-                pressed.state = pressed.button.isChecked
-                // A plain button toggles its checked look on every click; it is no switch here.
-                if (group !== tabButtons) {
-                    pressed.button.isChecked = false
-                    pressed.state = false
-                }
-                pressed.action()
+            if (WindowKit.pollPressed(listOf(tabButtons, listButtons, cartButtons))) {
                 // Typing goes on into the search; unfocused, letters would reach the dialog's shortcuts.
                 field?.grabFocus(false)
-                return // the action may have rebuilt the buttons
             }
         }
     }
@@ -179,7 +157,7 @@ class ProcurementWindow(
             val button = checkbox(element, label, t == tab, tabWidth)
             button.position.inTL(x, 0f)
             x += tabWidth + 4f
-            tabButtons += Watched(button) {
+            tabButtons += PolledButton(button, switch = true) {
                 tab = t
                 // A search still waiting to apply would otherwise move the player off the tab they chose.
                 sinceTyping = -1f
@@ -192,7 +170,7 @@ class ProcurementWindow(
             val button = checkbox(element, Text.get("proc.sort.${s.name}"), s == sort, SORT_WIDTH)
             button.position.inTR(right, 0f)
             right += SORT_WIDTH + 4f
-            tabButtons += Watched(button) {
+            tabButtons += PolledButton(button, switch = true) {
                 sort = s
                 buildTabs()
                 buildList(keepScroll = false)
@@ -283,7 +261,7 @@ class ProcurementWindow(
             button.position.inTL(x, (ROW_HEIGHT - BUTTON_HEIGHT) / 2f)
             if (ship != null && cart.quantity(entry.lineId) > 0) button.isEnabled = false
             x += ACTION_WIDTH + 4f
-            listButtons += Watched(button) {
+            listButtons += PolledButton(button) {
                 cart.add(entry.lineId, step, maxUnits(entry))
                 buildCart()
                 if (ship != null) buildList(keepScroll = true)
@@ -397,14 +375,14 @@ class ProcurementWindow(
             val button = buttons.addButton(label, null, buttonWidth, BUTTON_HEIGHT, 0f)
             button.position.inTL(x, (CART_ROW_HEIGHT - BUTTON_HEIGHT) / 2f)
             x += buttonWidth + 2f
-            cartButtons += Watched(button) {
+            cartButtons += PolledButton(button) {
                 cart.add(entry.lineId, change, maxUnits(entry))
                 buildCart()
             }
         }
         val remove = buttons.addButton(Text.get("proc.window.remove"), null, buttonWidth, BUTTON_HEIGHT, 0f)
         remove.position.inTL(x, (CART_ROW_HEIGHT - BUTTON_HEIGHT) / 2f)
-        cartButtons += Watched(remove) {
+        cartButtons += PolledButton(remove) {
             cart.remove(entry.lineId)
             buildCart()
             if (ship) buildList(keepScroll = true)
@@ -439,7 +417,5 @@ class ProcurementWindow(
         const val MAX_ROWS = 120
         const val MARKETS_IN_TOOLTIP = 10
         const val SEARCH_DELAY = 0.25f
-        const val BACKDROP_ALPHA = 0.94f
-        const val BACKDROP_MARGIN = 6f
     }
 }

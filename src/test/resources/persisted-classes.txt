@@ -10,7 +10,7 @@ theinvisiblehand.procurement.ProcurementManager: orders
 theinvisiblehand.procurement.ProcurementTask: actionText previousTask
 theinvisiblehand.procurement.ProcurementIntel: orderId fleetName endKey result
 theinvisiblehand.procurement.TowedShips: holds
-theinvisiblehand.transfer.TransferManager: orders
+theinvisiblehand.transfer.TransferManager: orders +standing
 theinvisiblehand.transfer.TransferTask: actionText previousTask
 theinvisiblehand.transfer.TransferIntel: orderId fleetName endKey result
 theinvisiblehand.autotrade.TradeReportLine: fleetId sales salesCost offloaded unsold
@@ -22,3 +22,4 @@ theinvisiblehand.TradeFleetScript: fleet impactEventCounter interval state curre
 theinvisiblehand.AutoTradeIntel: fleet tradeHistory
 theinvisiblehand.TradeRoute: source dest commodityId quantity expectedProfit estimatedDays expectedBuyCost expectedSellRevenue
 theinvisiblehand.TradePlan: legs scorePerDay debug
+theinvisiblehand.transfer.StandingTransferIntel: standingId fleetName endedTitle

@@ -21,10 +21,15 @@ theinvisiblehand.core.procurement.Stop: marketId purchases
 theinvisiblehand.core.procurement.Purchase: timestamp marketName lineId quantity cost
 theinvisiblehand.core.procurement.Shortfall = SOLD_OUT TOO_EXPENSIVE UNAFFORDABLE NO_ROOM CANCELLED NOT_ALLOWED
 theinvisiblehand.core.procurement.PlannedPurchase: lineId submarketId quantity unitPrice
-theinvisiblehand.core.transfer.TransferOrder: id fleetId placedAt sourceMarketId stage destination destinationMarketId lines ships trips revenue unitsSold returnedUnits manifest towedShipIds towFuel towFeePaid lastHyperX lastHyperY trackingHyper handedUnits handedShips storedUnits storedShips storedAtName +hailed
+theinvisiblehand.core.transfer.TransferOrder: id fleetId placedAt sourceMarketId stage destination destinationMarketId lines ships trips revenue unitsSold returnedUnits manifest towedShipIds towFuel towFeePaid lastHyperX lastHyperY trackingHyper handedUnits handedShips storedUnits storedShips storedAtName +hailed +standingId
 theinvisiblehand.core.transfer.TransferStage = WAITING_FOR_GROUP PICKING_UP DELIVERING WITH_PLAYER RETURNING
-theinvisiblehand.core.transfer.TransferDestination = STORAGE PLAYER SELL
+theinvisiblehand.core.transfer.TransferDestination = STORAGE PLAYER SELL STOCKPILE
 theinvisiblehand.core.transfer.TransferLine: kind id data name wanted taken dropped shortfall
 theinvisiblehand.core.transfer.TransferShortfall = GONE NO_ROOM UNSOLD CANCELLED
 theinvisiblehand.core.transfer.TransferShip: memberId name fuelPerLy state
 theinvisiblehand.core.transfer.TransferShipState = WAITING TOWED DELIVERED GONE CANCELLED RETURNED
+theinvisiblehand.core.transfer.StandingTransfer: id fleetId kind createdAt destinationMarketId sources lines everything ships intoStockpile schedule pause runOrderId cycleSources lastCycleAt lastCycleMonth runNow runs unitsMoved shipsMoved unitsSold revenue towFees lastRunAt
+theinvisiblehand.core.transfer.StandingKind = GATHER CLEAR TOP_UP
+theinvisiblehand.core.transfer.StandingLine: kind id data name amount
+theinvisiblehand.core.transfer.StandingSchedule = EVERY_14_DAYS EVERY_30_DAYS EVERY_90_DAYS WHEN_HALF_FULL AFTER_PRODUCTION
+theinvisiblehand.core.transfer.StandingPause = PLAYER GROUP_GONE SOURCE_GONE DESTINATION_GONE RUN_STOPPED

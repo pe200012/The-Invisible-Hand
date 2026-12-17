@@ -15,6 +15,8 @@ internal object Counts {
 
     fun kinds(n: Int) = of("kinds", n)
 
+    fun storages(n: Int) = of("storages", n)
+
     /** Travel days, never under one: a trip within reach still takes a day of game time to show up. */
     fun days(days: Float): String {
         val shown = Text.days(maxOf(days, 1f))

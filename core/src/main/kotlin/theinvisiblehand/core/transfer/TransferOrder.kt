@@ -36,6 +36,12 @@ enum class TransferDestination {
 
     /** Sold at [TransferOrder.destinationMarketId]; goods only, repeated trips like [STORAGE]. */
     SELL,
+
+    /**
+     * Into the local resources stockpile of the player's colony at [TransferOrder.destinationMarketId], where the
+     * colony uses them against shortages at no charge; commodities only, repeated trips like [STORAGE].
+     */
+    STOCKPILE,
 }
 
 /** Why part of a line was not moved. */
@@ -158,6 +164,9 @@ class TransferOrder(
 
     /** The group hailed the player with the handover on arriving; it does not again. */
     var hailed: Boolean = false
+
+    /** The standing transfer this order is a run of; null for a one-off transfer. */
+    var standingId: String? = null
 
     /** True while some goods or ships are still to be fetched from the source. */
     fun hasMoreToMove(): Boolean = lines.any { it.remaining > EPSILON } || ships.any { it.state == TransferShipState.WAITING }

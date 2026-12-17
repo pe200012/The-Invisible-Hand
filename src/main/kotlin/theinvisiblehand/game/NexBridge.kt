@@ -101,6 +101,15 @@ object NexBridge {
         }
     }
 
+    /**
+     * True when one of our orders may take [fleet] now: it auto-trades, carries out another order of ours, or
+     * holds a standing Nexerelin order it gets back afterwards. A raid or a rebuild is not interrupted.
+     */
+    fun mayInterrupt(fleet: CampaignFleetAPI): Boolean {
+        val task = currentTask(fleet) ?: return true
+        return isOurs(task) || task.type in REPEATABLE_TASKS
+    }
+
     /** Standing orders; raids, rebuilds, resupply runs and disbanding are one-off and done or void by now. */
     private val REPEATABLE_TASKS = setOf(
         TaskType.PATROL, TaskType.FOLLOW_PLAYER, TaskType.WAIT_ORBIT, TaskType.DEFEND_VS_PLAYER,

@@ -21,6 +21,10 @@ import theinvisiblehand.core.procurement.PlannedPurchase
 import theinvisiblehand.core.procurement.ProcurementOrder
 import theinvisiblehand.core.procurement.Shortfall
 import theinvisiblehand.core.procurement.Stop
+import theinvisiblehand.core.transfer.StandingKind
+import theinvisiblehand.core.transfer.StandingLine
+import theinvisiblehand.core.transfer.StandingSchedule
+import theinvisiblehand.core.transfer.StandingTransfer
 import theinvisiblehand.core.transfer.TransferDestination
 import theinvisiblehand.core.transfer.TransferLine
 import theinvisiblehand.core.transfer.TransferOrder
@@ -40,6 +44,7 @@ import theinvisiblehand.procurement.ProcurementIntel
 import theinvisiblehand.procurement.ProcurementManager
 import theinvisiblehand.procurement.ProcurementTask
 import theinvisiblehand.procurement.TowedShips
+import theinvisiblehand.transfer.StandingTransferIntel
 import theinvisiblehand.transfer.TransferIntel
 import theinvisiblehand.transfer.TransferManager
 import theinvisiblehand.transfer.TransferTask
@@ -265,6 +270,31 @@ class SaveCompatibilityTest {
     }
 
     @Test
+    fun `a standing transfer in the middle of a cycle survives a save and load`() {
+        val xs = gameLikeXStream()
+        val metals = CargoKey(CargoKind.COMMODITY, "metals")
+        val s = StandingTransfer(
+            "s", "fleet", StandingKind.TOP_UP, 5L, listOf("culann", "jangala"), "eochu_bres",
+            listOf(StandingLine(metals.kind, metals.id, null, "Metals", 500f)),
+        ).apply {
+            schedule = StandingSchedule.AFTER_PRODUCTION
+            startCycle(100L, 37, listOf("culann", "jangala"))
+            nextSource()
+            runOrderId = "t"
+            record(90L, 300, 0, 0, 0f, 12f)
+        }
+
+        val copy = xs.fromXML(xs.toXML(s)) as StandingTransfer
+
+        assertEquals("jangala", copy.nextSource())
+        assertEquals("t", copy.runOrderId)
+        assertEquals(37, copy.lastCycleMonth)
+        assertEquals(StandingSchedule.AFTER_PRODUCTION, copy.schedule)
+        assertEquals(mapOf(metals to 200f), copy.plan(mapOf(metals to 999f), mapOf(metals to 300f)) { true })
+        assertEquals(300, copy.unitsMoved)
+    }
+
+    @Test
     fun `a v2_0_0 dispatch on its way to market loads as a courier delivery`() {
         val xml = """
             <theinvisiblehand.core.dispatch.DispatchRecord>
@@ -303,7 +333,7 @@ class SaveCompatibilityTest {
                 AutoTradeTask::class.java, LootDispatchAbilityPlugin::class.java,
                 LootHaulTask::class.java, LootDispatchIntel::class.java,
                 ProcurementManager::class.java, ProcurementTask::class.java, ProcurementIntel::class.java, TowedShips::class.java,
-                TransferManager::class.java, TransferTask::class.java, TransferIntel::class.java,
+                TransferManager::class.java, TransferTask::class.java, TransferIntel::class.java, StandingTransferIntel::class.java,
                 TIHTradeCoordinator::class.java, TradeRecord::class.java,
                 // The month's income report, which the game saves, holds these.
                 TradeReportLine::class.java, TradeReportTooltip::class.java,

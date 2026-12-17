@@ -165,6 +165,8 @@ class TIH_AutoTrade : BaseCommandPlugin() {
         private const val OPTION_BACK = "tih_autoTrade_back"
         private const val OPTION_PROCURE = "tih_procure_menu"
         private const val OPTION_TRANSFER = "tih_transfer_menu"
+        private const val OPTION_STORAGES = "tih_storages_menu"
+        private const val OPTION_STANDING = "tih_standing_menu"
 
         /** Nexerelin's "Give orders" option and the trigger that fills its menu. */
         private const val NEX_COMMAND_MENU = "nex_commandSF_main"
@@ -199,6 +201,8 @@ class TIH_AutoTrade : BaseCommandPlugin() {
             }
             options.addOption(Text.get("command.option.procure"), OPTION_PROCURE, Text.get("command.option.procureTip"))
             options.addOption(Text.get("command.option.transfer"), OPTION_TRANSFER, Text.get("command.option.transferTip"))
+            options.addOption(Text.get("command.option.standing"), OPTION_STANDING, Text.get("command.option.standingTip"))
+            options.addOption(Text.get("command.option.storages"), OPTION_STORAGES, Text.get("command.option.storagesTip"))
             options.addOption(Text.get("command.option.back"), NEX_COMMAND_MENU)
             options.setShortcut(NEX_COMMAND_MENU, Keyboard.KEY_ESCAPE, false, false, false, true)
         }

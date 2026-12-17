@@ -13,6 +13,12 @@ import com.fs.starfarer.api.util.Misc
 import theinvisiblehand.autotrade.AutoTradeManager
 import theinvisiblehand.config.ModSettings
 import theinvisiblehand.core.dispatch.CargoKey
+import theinvisiblehand.core.dispatch.DispatchMode
+import theinvisiblehand.core.dispatch.DispatchRules
+import theinvisiblehand.core.transfer.StandingKind
+import theinvisiblehand.core.transfer.StandingPause
+import theinvisiblehand.core.transfer.StandingSchedule
+import theinvisiblehand.core.transfer.StandingTransfer
 import theinvisiblehand.core.transfer.TransferDestination
 import theinvisiblehand.core.transfer.TransferLine
 import theinvisiblehand.core.transfer.TransferOrder
@@ -29,6 +35,7 @@ import theinvisiblehand.game.NexBridge
 import theinvisiblehand.logistics.Handover
 import theinvisiblehand.logistics.Hauls
 import theinvisiblehand.logistics.Logistics
+import theinvisiblehand.logistics.Stockpiles
 import theinvisiblehand.procurement.Counts
 import theinvisiblehand.procurement.TowedShips
 import theinvisiblehand.text.Text
@@ -37,15 +44,22 @@ import java.io.Serializable
 /**
  * Runs storage transfers: a task group fetches goods and ships from one of the player's storages and takes
  * them to another storage, to the player, or sells the goods at a market. To a storage or a market it
- * keeps making trips until everything is moved. One instance lives in the sector's persistent data and
- * runs as a sector script. Saved: never rename or move this class.
+ * keeps making trips until everything is moved. Standing transfers start such transfers on a schedule, one
+ * run per source. One instance lives in the sector's persistent data and runs as a sector script. Saved:
+ * never rename or move this class.
  */
 class TransferManager private constructor() : EveryFrameScript, Serializable {
 
     private var orders: LinkedHashMap<String, TransferOrder> = LinkedHashMap()
 
+    private var standing: LinkedHashMap<String, StandingTransfer> = LinkedHashMap()
+
     @Transient
     private var interval: IntervalUtil? = null
+
+    /** When each standing transfer last looked for something to move: a look that found too little waits a day. */
+    @Transient
+    private var lookedAt: HashMap<String, Long>? = null
 
     fun order(id: String?): TransferOrder? = id?.let { orders[it] }
 
@@ -57,7 +71,11 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
     /** True while a transfer waits for auto-trading [fleetId] to sell its trade cargo. */
     fun waitsFor(fleetId: String): Boolean = orderOf(fleetId)?.stage == TransferStage.WAITING_FOR_GROUP
 
-    /** Places a transfer for [fleet]. A group selling trade cargo first finishes that sale. */
+    /**
+     * Places a transfer for [fleet] from the storage of [source]. A group selling trade cargo first finishes that
+     * sale. A run of the standing transfer [standingId] shows in that transfer's intel entry instead of one of
+     * its own.
+     */
     fun place(
         fleet: CampaignFleetAPI,
         source: MarketAPI,
@@ -65,12 +83,14 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         ships: List<TransferShip>,
         destination: TransferDestination,
         destinationMarketId: String?,
+        standingId: String? = null,
     ): TransferOrder {
         val order = TransferOrder("tih_transfer_${Misc.genUID()}", fleet.id, CampaignClock.now(), source.id, lines, ships)
         order.destination = destination
         order.destinationMarketId = destinationMarketId
+        order.standingId = standingId
         orders[order.id] = order
-        TransferIntel.add(order.id)
+        if (standingId == null) TransferIntel.add(order.id)
         if (Logistics.sellingTradeCargo(fleet)) order.stage = TransferStage.WAITING_FOR_GROUP else start(order, fleet)
         return order
     }
@@ -138,6 +158,166 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         override fun sendRestToStorage(market: MarketAPI) = deliverToStorage(orderId, market)
     }
 
+    // --- standing transfers --------------------------------------------------------------------
+
+    fun standing(id: String?): StandingTransfer? = id?.let { standing[it] }
+
+    fun standingOf(fleetId: String): List<StandingTransfer> = standing.values.filter { it.fleetId == fleetId }
+
+    /** Sets up [s]; its first cycle starts when its schedule says. */
+    fun addStanding(s: StandingTransfer) {
+        standing[s.id] = s
+        StandingTransferIntel.add(s)
+    }
+
+    /** Starts a cycle of [id] once its group is free, whatever the schedule says; resumes it when paused. */
+    fun runStandingNow(id: String) {
+        val s = standing[id] ?: return
+        s.pause = null
+        s.runNow = true
+        looked().remove(id)
+    }
+
+    /** Pausing lets a run under way finish; the cycle's other sources wait until the player resumes it. */
+    fun setStandingPaused(id: String, paused: Boolean) {
+        val s = standing[id] ?: return
+        if (paused) {
+            s.pause = StandingPause.PLAYER
+            s.endCycle()
+            s.runNow = false
+        } else {
+            s.pause = null
+            looked().remove(id)
+        }
+    }
+
+    /** Calls off the run under way, as [cancel] does; the cycle ends there. */
+    fun callOffStandingRun(id: String) {
+        standing[id]?.runOrderId?.let { cancel(it) }
+    }
+
+    /** Ends [id]. A run under way finishes as a transfer of its own, with its own intel entry. */
+    fun deleteStanding(id: String) {
+        val s = standing.remove(id) ?: return
+        s.runOrderId?.let { orders[it] }?.let {
+            it.standingId = null
+            TransferIntel.add(it.id)
+        }
+        looked().remove(id)
+        StandingTransferIntel.end(id, StandingText.title(s))
+    }
+
+    /** True when [s] is due but its group is on something it may not leave yet. */
+    fun waitsForGroup(s: StandingTransfer): Boolean {
+        if (s.paused || s.runOrderId != null) return false
+        val fleet = Fleets.byId(s.fleetId) ?: return false
+        val clock = Global.getSector().clock
+        val due = s.inCycle() || s.isDue(CampaignClock, monthOf(), clock.day)
+        return due && !groupFree(fleet)
+    }
+
+    private fun looked(): HashMap<String, Long> = lookedAt ?: HashMap<String, Long>().also { lookedAt = it }
+
+    private fun monthOf(): Int = Global.getSector().clock.let { it.cycle * MONTHS + it.month }
+
+    private fun groupFree(fleet: CampaignFleetAPI): Boolean = !Logistics.busy(fleet.id) && NexBridge.mayInterrupt(fleet)
+
+    /** What one run of a standing transfer takes from a source. */
+    private class Run(val goods: Map<CargoKey, Float>, val ships: List<TransferShip>) {
+        val isEmpty: Boolean get() = goods.isEmpty() && ships.isEmpty()
+    }
+
+    private fun stepStanding(s: StandingTransfer) {
+        if (s.paused) return
+        s.runOrderId?.let { if (orders.containsKey(it)) return else s.runOrderId = null }
+        val fleet = Fleets.byId(s.fleetId)
+        if (fleet == null || NexBridge.intel(fleet) == null) return stopStanding(s, StandingPause.GROUP_GONE)
+        val month = monthOf()
+        if (!s.inCycle() && !s.isDue(CampaignClock, month, Global.getSector().clock.day)) return
+        if (!groupFree(fleet)) return
+        val destination = when {
+            s.kind == StandingKind.CLEAR -> null
+            s.intoStockpile -> Stockpiles.market(s.destinationMarketId) ?: return stopStanding(s, StandingPause.DESTINATION_GONE)
+            else -> storage(s.destinationMarketId) ?: return stopStanding(s, StandingPause.DESTINATION_GONE)
+        }
+        if (!s.inCycle()) {
+            val last = looked()[s.id]
+            if (!s.runNow && last != null && CampaignClock.daysSince(last) < 1f) return
+            looked()[s.id] = CampaignClock.now()
+            val sources = s.sources.mapNotNull { storage(it) }
+            if (sources.size < s.sources.size) return stopStanding(s, StandingPause.SOURCE_GONE)
+            val runs = sources.associateWith { planRun(s, it, destination) }.filterValues { !it.isEmpty }
+            if (runs.isEmpty()) return s.skipCycle(CampaignClock.now(), month)
+            if (s.schedule == StandingSchedule.WHEN_HALF_FULL && !s.runNow) {
+                val goods = HashMap<CargoKey, Float>()
+                for (run in runs.values) for ((key, n) in run.goods) goods.merge(key, n) { a, b -> a + b }
+                if (StandingTransfer.fill(CargoRules.load(goods), Logistics.roomFor(fleet)) < StandingTransfer.HALF) return
+            }
+            s.startCycle(CampaignClock.now(), month, runs.keys.map { it.id })
+        }
+        while (true) {
+            val id = s.nextSource() ?: return
+            val market = storage(id) ?: return stopStanding(s, StandingPause.SOURCE_GONE)
+            val run = planRun(s, market, destination)
+            if (run.isEmpty) continue
+            val lines = run.goods.map { (key, n) -> TransferLine(key.kind, key.id, key.data, DispatchPricing.displayName(key), n) }
+            val to = when {
+                s.kind == StandingKind.CLEAR -> TransferDestination.SELL
+                s.intoStockpile -> TransferDestination.STOCKPILE
+                else -> TransferDestination.STORAGE
+            }
+            // A clearance names no market: the best buyer of what was loaded is chosen once the group sets off.
+            s.runOrderId = place(fleet, market, lines, run.ships, to, destination?.id, s.id).id
+            return
+        }
+    }
+
+    private fun planRun(s: StandingTransfer, market: MarketAPI, destination: MarketAPI?): Run {
+        val storage = Misc.getStorageCargo(market) ?: return Run(emptyMap(), emptyList())
+        val held = when {
+            destination == null -> emptyMap()
+            s.intoStockpile -> Stockpiles.held(destination)
+            else -> Misc.getStorageCargo(destination)?.let { CargoRules.quantities(it) }.orEmpty()
+        }
+        val rules = DispatchRules(ModSettings.current.dispatch.protectedCommodities)
+        val goods = s.plan(CargoRules.quantities(storage), held) { rules.allows(it, DispatchMode.SELL) }
+        val ships = if (s.kind == StandingKind.GATHER && s.ships) {
+            storage.mothballedShips?.membersListCopy.orEmpty().map { TransferShip(it.id, TransferText.shipLabel(it), it.fuelUse) }
+        } else {
+            emptyList()
+        }
+        return Run(goods, ships)
+    }
+
+    /** Books a run that ended; a run that did not finish its work pauses the standing transfer. */
+    private fun runEnded(s: StandingTransfer, order: TransferOrder, key: String) {
+        s.runOrderId = null
+        s.record(
+            CampaignClock.now(), order.storedUnits + order.handedUnits, order.storedShips + order.handedShips,
+            order.unitsSold, order.revenue, order.towFeePaid,
+        )
+        when (key) {
+            END_DELIVERED, END_NOTHING, END_RETURNED -> Unit
+            END_CANCELLED -> s.endCycle()
+            END_GROUP_GONE -> stopStanding(s, StandingPause.GROUP_GONE)
+            else -> stopStanding(s, StandingPause.RUN_STOPPED)
+        }
+    }
+
+    /** Pauses [s] for [why] and says so once. */
+    private fun stopStanding(s: StandingTransfer, why: StandingPause) {
+        s.pause = why
+        s.endCycle()
+        s.runNow = false
+        if (!ModSettings.current.notifications.transfer) return
+        val message = MessageIntel(Text.get("xfer.standing.notify.pausedTitle"), Misc.getBasePlayerColor())
+        Text.line(message, "xfer.standing.notify.paused", listOf(StandingText.title(s) to hl()))
+        Text.line(message, "xfer.standing.pause.${why.name}", emptyList())
+        message.icon = ICON
+        message.sound = "ui_intel_log_update"
+        Text.notify(message, StandingTransferIntel.of(s.id))
+    }
+
     // --- the order's run -----------------------------------------------------------------------
 
     override fun advance(amount: Float) {
@@ -150,6 +330,14 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
             } catch (e: RuntimeException) {
                 log.error("Transfer ${order.id} failed in ${order.stage}", e)
                 recover(order)
+            }
+        }
+        for (s in standing.values.toList()) {
+            try {
+                stepStanding(s)
+            } catch (e: RuntimeException) {
+                log.error("Standing transfer ${s.id} failed", e)
+                runCatching { stopStanding(s, StandingPause.RUN_STOPPED) }
             }
         }
     }
@@ -289,7 +477,39 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
             TransferDestination.PLAYER -> toPlayer(order, fleet)
             TransferDestination.STORAGE -> toStorage(order, fleet)
             TransferDestination.SELL -> toMarket(order, fleet)
+            TransferDestination.STOCKPILE -> toStockpile(order, fleet)
         }
+    }
+
+    /** Into the colony's stockpile; a colony the player lost sends the cargo to the nearest storage instead. */
+    private fun toStockpile(order: TransferOrder, fleet: CampaignFleetAPI) {
+        val market = Stockpiles.market(order.destinationMarketId)
+        if (market == null) {
+            val other = DispatchPricing.storageMarkets().filter { it.id != order.sourceMarketId }.minByOrNull { Misc.getDistanceLY(fleet, it.primaryEntity) }
+            if (other == null) {
+                order.destination = TransferDestination.PLAYER
+            } else {
+                order.destination = TransferDestination.STORAGE
+                order.destinationMarketId = other.id
+                notify(order, "xfer.notify.reroutedTitle") { Text.line(this, "xfer.notify.rerouted", listOf(other.name to hl())) }
+            }
+            return
+        }
+        go(fleet, market.primaryEntity, Text.format("xfer.activity.toStockpile", market.name))
+        if (!Fleets.arrived(fleet, market.primaryEntity, ARRIVAL_DISTANCE)) return
+        val fee = Hauls.chargeTow(order)
+        Hauls.reconcile(order, fleet)
+        val units = Stockpiles.deliver(order.manifest, fleet, market)
+        order.storedUnits += units
+        order.storedAtName = market.name
+        val more = order.hasMoreToMove() && source(order) != null
+        notify(order, if (more) "xfer.notify.tripTitle" else "xfer.notify.doneTitle") {
+            Text.line(this, "xfer.notify.stockpiledAt", listOf(market.name to (market.textColorForFactionOrPlanet ?: hl())))
+            if (units > 0) Text.line(this, "xfer.notify.storedGoods", listOf(Counts.units(units) to hl()))
+            if (fee > 0f) Text.line(this, "xfer.notify.towFee", listOf(Text.credits(fee) to hl()))
+            if (more) Text.line(this, "xfer.notify.nextTrip", emptyList())
+        }
+        afterTrip(order, fleet)
     }
 
     private fun toStorage(order: TransferOrder, fleet: CampaignFleetAPI) {
@@ -474,6 +694,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
             runCatching { Hauls.putAway(order, fleet, readyShips = false) }
             if (order.stage != TransferStage.WAITING_FOR_GROUP) runCatching { fleet?.let { release(it) } }
             runCatching { TransferIntel.end(order, END_FAILED) }
+            runCatching { standing(order.standingId)?.let { runEnded(it, order, END_FAILED) } }
         }
     }
 
@@ -485,6 +706,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
     private fun end(order: TransferOrder, key: String) {
         orders.remove(order.id)
         TransferIntel.end(order, key)
+        standing(order.standingId)?.let { runEnded(it, order, key) }
     }
 
     /** The group's work is done: it resumes auto-trading, or its previous order, or waits at a market. */
@@ -505,9 +727,12 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
 
     private fun taskTimeLimit() = ModSettings.current.behavior.taskTimeLimitDays
 
-    /** Shows a message about [order]; clicking it opens the order's intel entry. */
+    /**
+     * Shows a message about [order]; clicking it opens the order's intel entry. Runs of a standing transfer
+     * stay quiet: its intel entry shows them, and it says so itself when one goes wrong.
+     */
     private fun notify(order: TransferOrder, titleKey: String, lines: MessageIntel.() -> Unit) {
-        if (!ModSettings.current.notifications.transfer) return
+        if (order.standingId != null || !ModSettings.current.notifications.transfer) return
         val message = MessageIntel(Text.get(titleKey), Misc.getBasePlayerColor())
         message.lines()
         message.icon = ICON
@@ -520,6 +745,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
     @Suppress("SENSELESS_COMPARISON")
     private fun readResolve(): Any {
         if (orders == null) orders = LinkedHashMap()
+        if (standing == null) standing = LinkedHashMap()
         return this
     }
 
@@ -544,6 +770,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         private const val FOLLOW_DISTANCE = 600f
         private const val FOLLOW_DAYS = 1f
         private const val NOTIFY_LINES = 6
+        private const val MONTHS = 12
         private val log = Global.getLogger(TransferManager::class.java)
 
         fun get(): TransferManager {
