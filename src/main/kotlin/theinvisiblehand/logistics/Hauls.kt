@@ -46,6 +46,20 @@ object Hauls {
         return ui.showInteractionDialog(HandoverDialog(handover, back = {}, arrival = true), fleet)
     }
 
+    /**
+     * Puts the game's "!" marker over [fleet] while [on], as over a fleet a mission needs; call it every update
+     * while the group heads for the player with a handover or waits for it to be taken. The marker lapses a
+     * day after the last call, so a group whose order ended without clearing it does not keep it.
+     */
+    fun markForPlayer(fleet: CampaignFleetAPI?, on: Boolean) {
+        if (fleet == null) return
+        if (on) {
+            Misc.makeImportant(fleet, MARK_REASON, MARK_DAYS)
+        } else if (Misc.isImportantForReason(fleet.memoryWithoutUpdate, MARK_REASON)) {
+            Misc.makeUnimportant(fleet, MARK_REASON)
+        }
+    }
+
     /** Adds the towing fuel for the hyperspace distance [fleet] flew since the last call. */
     fun trackTow(haul: Haul, fleet: CampaignFleetAPI) {
         val unitsPerLy = Misc.getUnitsPerLightYear()
@@ -185,6 +199,8 @@ object Hauls {
     }
 
     private const val HANDOVER_DISTANCE = 600f
+    private const val MARK_REASON = "tih_handover"
+    private const val MARK_DAYS = 1f
 
     /** The towed ships of a group that is gone, into the storage of [market]; its goods went with it. */
     private fun storeShips(haul: Haul, market: MarketAPI, readyShips: Boolean, onShip: (FleetMemberAPI) -> Unit): Unloaded {

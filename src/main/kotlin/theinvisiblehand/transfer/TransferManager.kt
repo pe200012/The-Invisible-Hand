@@ -426,7 +426,11 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
             TransferStage.WITH_PLAYER -> withPlayer(order, fleet)
             TransferStage.RETURNING -> returning(order, fleet)
         }
+        if (orders.containsKey(order.id)) Hauls.markForPlayer(fleet, comesToPlayer(order))
     }
+
+    private fun comesToPlayer(order: TransferOrder) =
+        order.stage == TransferStage.WITH_PLAYER || order.stage == TransferStage.DELIVERING && order.destination == TransferDestination.PLAYER
 
     private fun start(order: TransferOrder, fleet: CampaignFleetAPI) {
         if (!NexBridge.assignTransferTask(fleet, taskTimeLimit(), Text.get("xfer.activity.starting"))) return groupGone(order)
@@ -743,6 +747,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         } catch (e: RuntimeException) {
             log.error("Transfer ${order.id} could not be recovered", e)
             orders.remove(order.id)
+            runCatching { Hauls.markForPlayer(fleet, false) }
             runCatching { Hauls.putAway(order, fleet, readyShips = false) }
             if (order.stage != TransferStage.WAITING_FOR_GROUP) runCatching { fleet?.let { release(it) } }
             runCatching { TransferIntel.end(order, END_FAILED) }
@@ -757,6 +762,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
 
     private fun end(order: TransferOrder, key: String) {
         orders.remove(order.id)
+        Hauls.markForPlayer(Fleets.byId(order.fleetId), false)
         TransferIntel.end(order, key)
         standing(order.standingId)?.let { runEnded(it, order, key) }
     }

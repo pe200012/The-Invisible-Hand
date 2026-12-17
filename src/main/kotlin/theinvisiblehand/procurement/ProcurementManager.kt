@@ -236,7 +236,11 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
             OrderStage.DELIVERING -> delivering(order, fleet)
             OrderStage.WITH_PLAYER -> withPlayer(order, fleet)
         }
+        if (orders.containsKey(order.id)) Hauls.markForPlayer(fleet, comesToPlayer(order))
     }
+
+    private fun comesToPlayer(order: ProcurementOrder) =
+        order.stage == OrderStage.WITH_PLAYER || order.stage == OrderStage.DELIVERING && order.delivery == Delivery.PLAYER
 
     private fun start(order: ProcurementOrder, fleet: CampaignFleetAPI, route: PlannedRoute?) {
         if (!NexBridge.assignProcurementTask(fleet, taskTimeLimit(), Text.get("proc.activity.starting"))) return groupGone(order)
@@ -583,6 +587,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         } catch (e: RuntimeException) {
             log.error("Procurement order ${order.id} could not be recovered", e)
             orders.remove(order.id)
+            runCatching { Hauls.markForPlayer(fleet, false) }
             runCatching { Hauls.putAway(order, fleet, readyShips = true) }
             if (order.stage != OrderStage.WAITING_FOR_GROUP) runCatching { fleet?.let { release(it) } }
             runCatching { ProcurementIntel.end(order, END_FAILED) }
@@ -591,6 +596,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
 
     private fun end(order: ProcurementOrder, key: String) {
         orders.remove(order.id)
+        Hauls.markForPlayer(Fleets.byId(order.fleetId), false)
         ProcurementIntel.end(order, key)
     }
 
