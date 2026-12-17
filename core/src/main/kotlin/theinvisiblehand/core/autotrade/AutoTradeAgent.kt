@@ -43,6 +43,9 @@ interface CoordinatorView {
 
     /** False while another fleet holds the planning slot or this fleet planned too recently. */
     fun mayPlan(agent: AutoTradeAgent): Boolean
+
+    /** The markets each fleet other than [fleetId] trades between or moves to, one set per fleet. */
+    fun marketsWorkedByOthers(fleetId: String): List<Set<String>>
 }
 
 /**
@@ -154,6 +157,13 @@ class AutoTradeAgent(
     /** This fleet's trades whose market impact the game's prices may not show yet. */
     fun recentTrades(clock: GameClock): List<RecentTrade> =
         recentTrades.filter { clock.daysSince(it.timestamp) < RECENT_TRADE_DAYS }
+
+    /** The markets the fleet trades between on its current leg, or moves to; null while it does neither. */
+    fun workedMarkets(): Set<String>? = when (phase) {
+        AgentPhase.TO_SOURCE, AgentPhase.TO_DEST -> leg?.let { setOf(it.sourceId, it.destId) }
+        AgentPhase.RELOCATING -> targetMarketId?.let { setOf(it) }
+        else -> null
+    }
 
     /** Budget and market flow this agent's current leg ties up, for coordinating with other fleets. */
     fun commitment(): Commitment? {
@@ -497,6 +507,7 @@ class AutoTradeAgent(
             fleetHyperY = y,
             radiusLy = ctx.settings.idle.relocationRadiusLy,
             recentTargets = recentRelocations,
+            otherFleets = ctx.coordinator.marketsWorkedByOthers(fleetId),
         )
         if (target == null) {
             idleSince = ctx.clock.now() // nothing better nearby; wait another full period

@@ -25,6 +25,13 @@ class RelocationTest {
     }
 
     @Test
+    fun `prefers markets that fewer other fleets work`() {
+        // Three markets shared by two fleets lose to two markets nobody trades at; pair2 is the nearer of those.
+        val others = listOf(setOf("core1", "core2"), setOf("core3"))
+        assertEquals("pair2", Relocation.pickTarget(markets, "home", 50f, 0f, 5f, emptyList(), others)?.id)
+    }
+
+    @Test
     fun `isolated markets are never chosen`() {
         assertNull(Relocation.pickTarget(listOf(m("x", "x", 0f), m("y", "y", 100f)), null, 0f, 0f, 5f, emptyList()))
     }

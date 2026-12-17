@@ -62,6 +62,9 @@ class TradeCoordinator(
         return gate.tryAcquire(clock, s.coordination.planningSlotSpacingDays)
     }
 
+    override fun marketsWorkedByOthers(fleetId: String): List<Set<String>> =
+        agents().filter { it.fleetId != fleetId }.mapNotNull { it.workedMarkets() }
+
     /** Agents in the order they should be ticked: the one that planned longest ago first. */
     fun inPlanningOrder(): List<AutoTradeAgent> = agents().sortedBy { it.lastPlanned }
 

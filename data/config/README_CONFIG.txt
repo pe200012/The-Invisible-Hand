@@ -20,7 +20,7 @@ payTariffs  (default: true)
   Pay Tariffs: Trade fleets pay the market's tariff on purchases and sales, as you do at the open market. Off: they trade at prices before tariffs, which leaves far more profitable routes.
 
 idle.relocationEnabled  (default: true)
-  Relocate When Idle: A fleet that finds no route for a while moves to the busiest nearby group of markets and tries again. Task groups with an idle location wait there instead.
+  Relocate When Idle: A fleet that finds no route for a while moves to a nearby group of markets where fewer of your fleets trade, and tries again. Task groups with an idle location wait there instead.
 
 idle.relocateAfterDays  (default: 10)
   Days Before Relocating: How many days a fleet idles without a route before it relocates.
