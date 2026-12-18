@@ -5,7 +5,7 @@ import theinvisiblehand.text.Text
 
 /** Numbers with their noun, singular for one: `proc.n.<noun>.one` and `proc.n.<noun>` in the string tables. */
 internal object Counts {
-    fun units(n: Int) = of("units", n)
+    fun units(n: Int, noun: String = "units") = of(noun, n)
 
     fun ships(n: Int) = of("ships", n)
 

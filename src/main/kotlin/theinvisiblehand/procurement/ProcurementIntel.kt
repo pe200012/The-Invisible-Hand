@@ -104,6 +104,7 @@ class ProcurementIntel(val orderId: String, private val fleetName: String) : Bas
     private fun lines(info: TooltipMakerAPI, o: ProcurementOrder) {
         heading(info, "proc.intel.section.order")
         val bad = Misc.getNegativeHighlightColor()
+        val black = o.purchases.filter { it.blackMarket }.groupBy { it.lineId }
         for ((i, line) in o.lines.withIndex()) {
             val pad = if (i == 0) 10f else 3f
             val why = line.shortfall
@@ -121,6 +122,12 @@ class ProcurementIntel(val orderId: String, private val fleetName: String) : Bas
             } else {
                 Text.para(info, pad, "proc.intel.line", listOf(line.name to Misc.getTextColor(), line.bought to hl(), line.wanted to hl()))
             }
+            val purchases = black[line.id] ?: continue
+            bullet(info)
+            for (purchase in purchases) {
+                Text.para(info, 2f, "proc.intel.blackMarket", purchase.marketName, purchase.quantity, Text.credits(purchase.cost))
+            }
+            unindent(info)
         }
     }
 

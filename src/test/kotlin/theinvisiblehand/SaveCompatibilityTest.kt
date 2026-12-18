@@ -210,24 +210,43 @@ class SaveCompatibilityTest {
     }
 
     @Test
+    fun `orders placed before black market access stay legal after loading`() {
+        val xml = """
+            <theinvisiblehand.core.procurement.ProcurementOrder>
+              <stops><theinvisiblehand.core.procurement.Stop>
+                <purchases><theinvisiblehand.core.procurement.PlannedPurchase/></purchases>
+              </theinvisiblehand.core.procurement.Stop></stops>
+              <purchases><theinvisiblehand.core.procurement.Purchase/></purchases>
+            </theinvisiblehand.core.procurement.ProcurementOrder>
+        """.trimIndent()
+        val order = gameLikeXStream().fromXML(xml) as ProcurementOrder
+        assertEquals(false, order.allowBlackMarkets)
+        assertEquals(false, order.stops.single().purchases.single().blackMarket)
+        assertEquals(false, order.purchases.single().blackMarket)
+    }
+
+    @Test
     fun `a procurement order in the middle of its run survives a save and load`() {
         val xs = gameLikeXStream()
         val gun = CargoKey(CargoKind.WEAPON, "gauss")
         val gunLine = OrderLine(OrderLine.goodsLineId(gun), gun.kind, gun.id, null, "Gauss Cannon", 3, 21_000f, null, 0f)
         val shipLine = OrderLine(OrderLine.shipLineId("m1"), null, "m1", "eagle", "Eagle", 1, 90_000f, "jangala", 4f)
-        val order = ProcurementOrder("o", "fleet", 5L, listOf(gunLine, shipLine)).apply {
+        val order = ProcurementOrder("o", "fleet", 5L, listOf(gunLine, shipLine), allowBlackMarkets = true).apply {
             stage = OrderStage.DELIVERING
             delivery = Delivery.STORAGE
             storageMarketId = "culann"
             recordPurchase(gunLine, 2, 42_000f, "Sindria", 6L)
-            recordPurchase(shipLine, 1, 90_000f, "Jangala", 7L)
+            recordPurchase(shipLine, 1, 90_000f, "Jangala", 7L, blackMarket = true)
             drop(gunLine, 1, Shortfall.TOO_EXPENSIVE)
-            stops += Stop("asharu", listOf(PlannedPurchase(gunLine.id, "open_market", 1, 21_000f)))
+            stops += Stop("asharu", listOf(PlannedPurchase(gunLine.id, "black_market", 1, 21_000f, blackMarket = true)))
             towFuel = 12.5f
         }
 
         val copy = xs.fromXML(xs.toXML(order)) as ProcurementOrder
 
+        assertTrue(copy.allowBlackMarkets)
+        assertTrue(copy.stops.single().purchases.single().blackMarket)
+        assertEquals(listOf(false, true), copy.purchases.map { it.blackMarket })
         assertEquals(OrderStage.DELIVERING, copy.stage)
         assertEquals("culann", copy.storageMarketId)
         assertEquals(listOf(2, 1), copy.lines.map { it.bought })

@@ -44,7 +44,7 @@ enum class Shortfall {
 
 /**
  * Goods of one kind the player ordered, bought at whichever markets sell them, or one ship ([kind] null):
- * the one the player picked, or, once that one is sold, the cheapest of the same base hull anywhere.
+ * the one the player picked, or, once that one is sold, a ship of the same base hull.
  */
 class OrderLine(
     /** Unique within the order; see [goodsLineId] and [shipLineId]. */
@@ -115,6 +115,9 @@ class PlannedPurchase(
     val submarketId: String,
     val quantity: Int,
     val unitPrice: Float,
+    val blackMarket: Boolean = false,
+    /** A black-market substitute needs a sector-wide search before the group can buy it. */
+    val replacement: Boolean = false,
 ) : Serializable {
     companion object {
         private const val serialVersionUID = 1L
@@ -137,6 +140,7 @@ class Purchase(
     val lineId: String,
     val quantity: Int,
     val cost: Float,
+    val blackMarket: Boolean = false,
 ) : Serializable {
     companion object {
         private const val serialVersionUID = 1L
@@ -149,6 +153,7 @@ class ProcurementOrder(
     override val fleetId: String,
     val placedAt: Long,
     lines: List<OrderLine>,
+    val allowBlackMarkets: Boolean = false,
 ) : Haul, Serializable {
     var stage: OrderStage = OrderStage.WAITING_FOR_GROUP
     var delivery: Delivery = Delivery.PLAYER
@@ -189,12 +194,12 @@ class ProcurementOrder(
     fun hasOpenLines(): Boolean = lines.any { it.open > 0 }
 
     /** Adds a purchase of [quantity] units of [line] and the goods to the manifest. */
-    fun recordPurchase(line: OrderLine, quantity: Int, cost: Float, marketName: String, now: Long) {
+    fun recordPurchase(line: OrderLine, quantity: Int, cost: Float, marketName: String, now: Long, blackMarket: Boolean = false) {
         if (quantity <= 0) return
         line.bought += quantity
         line.spent += cost
         spent += cost
-        purchases += Purchase(now, marketName, line.id, quantity, cost)
+        purchases += Purchase(now, marketName, line.id, quantity, cost, blackMarket)
         val key = line.key
         if (key == null) towedShipIds += line.itemId else loadGoods(key, quantity.toFloat())
     }

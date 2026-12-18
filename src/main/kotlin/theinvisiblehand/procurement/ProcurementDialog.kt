@@ -7,6 +7,7 @@ import com.fs.starfarer.api.campaign.InteractionDialogPlugin
 import com.fs.starfarer.api.campaign.econ.MarketAPI
 import com.fs.starfarer.api.campaign.rules.MemoryAPI
 import com.fs.starfarer.api.combat.EngagementResultAPI
+import com.fs.starfarer.api.impl.campaign.CoreCampaignPluginImpl
 import com.fs.starfarer.api.impl.campaign.fleets.RouteLocationCalculator
 import com.fs.starfarer.api.ui.TooltipMakerAPI
 import com.fs.starfarer.api.util.Misc
@@ -45,6 +46,7 @@ class ProcurementDialog(
     private val manager get() = ProcurementManager.get()
     private var listing: StockListing? = null
     private var cart = Cart()
+    private var allowBlackMarkets = false
     private var delivery = Delivery.PLAYER
     private var storageMarketId: String? = null
 
@@ -64,7 +66,8 @@ class ProcurementDialog(
         if (kept != null) {
             // A day-old listing no longer shows what markets have; the cart keeps what is still on sale.
             val stock = kept.listing?.takeIf { CampaignClock.daysSince(kept.at) < 1f } ?: Stock.scan(fleet)
-            val onSale = stock.entries.map { it.lineId }.toSet()
+            allowBlackMarkets = kept.allowBlackMarkets
+            val onSale = stock.catalog(allowBlackMarkets).entries.map { it.lineId }.toSet()
             listing = stock
             cart = Cart(kept.cart.lines().filter { it.first in onSale }.toMap())
             delivery = kept.delivery
@@ -96,7 +99,10 @@ class ProcurementDialog(
             }
             Option.BACK -> {
                 // An order put together and left waits for the player's return.
-                if (manager.orderOf(fleet.id) == null) manager.keepDraft(fleet.id, ProcurementDraft(CampaignClock.now(), listing, cart.copy(), delivery, storageMarketId))
+                if (manager.orderOf(fleet.id) == null) {
+                    val draft = ProcurementDraft(CampaignClock.now(), listing, cart.copy(), allowBlackMarkets, delivery, storageMarketId)
+                    manager.keepDraft(fleet.id, draft)
+                }
                 back()
             }
         }
@@ -134,8 +140,9 @@ class ProcurementDialog(
     private fun openWindow() {
         val stock = listing ?: Stock.scan(fleet).also { listing = it }
         val window = ProcurementWindow(
-            fleet.name, stock, Logistics.roomFor(fleet), cart,
-            onDone = { picked ->
+            fleet.name, stock, Logistics.roomFor(fleet), cart, allowBlackMarkets,
+            onDone = { picked, blackMarkets ->
+                allowBlackMarkets = blackMarkets
                 cart = picked
                 replan()
                 listCart()
@@ -148,7 +155,7 @@ class ProcurementDialog(
 
     /** One line per picked item in the text panel, so the order stays readable after the window closes. */
     private fun listCart() {
-        val stock = listing ?: return
+        val stock = listing?.catalog(allowBlackMarkets) ?: return
         val lines = cart.lines()
         if (lines.isEmpty()) {
             dialog.textPanel.addPara(Text.get("proc.dialog.cartEmpty"))
@@ -164,16 +171,16 @@ class ProcurementDialog(
         dialog.textPanel.addTooltip()
     }
 
-    /** The cheapest price of everything in the cart. */
+    /** Cart total at the displayed unit prices, even when filling a line takes several suppliers. */
     private fun estimate(): Float {
-        val stock = listing ?: return 0f
+        val stock = listing?.catalog(allowBlackMarkets) ?: return 0f
         val prices = stock.entries.associate { it.lineId to it.unitPrice }
         return cart.lines().sumOf { (id, n) -> ((prices[id] ?: 0f) * n).toDouble() }.toFloat()
     }
 
     /** Order lines for the cart; [quotes] are the prices per unit the player agrees to, 0 while planning. */
     private fun orderLines(quotes: Map<String, Float>): List<OrderLine> {
-        val stock = listing ?: return emptyList()
+        val stock = listing?.catalog(allowBlackMarkets) ?: return emptyList()
         return cart.lines().mapNotNull { (lineId, quantity) ->
             val goods = stock.goods[lineId]
             val ship = stock.ships[lineId]
@@ -190,7 +197,7 @@ class ProcurementDialog(
     }
 
     private fun replan() {
-        route = if (cart.isEmpty()) null else manager.plan(fleet, orderLines(emptyMap()), delivery, storageMarketId)
+        route = if (cart.isEmpty()) null else manager.plan(fleet, orderLines(emptyMap()), delivery, storageMarketId, allowBlackMarkets)
     }
 
     private fun problems(): List<String> {
@@ -209,11 +216,32 @@ class ProcurementDialog(
         val bad = Misc.getNegativeHighlightColor()
         if (r != null && !r.isEmpty) {
             Text.para(info, 0f, "proc.dialog.receipt.stops", r.stops.size)
-            for ((i, stop) in r.stops.withIndex().take(STOPS_SHOWN)) {
-                val name = Markets.byId(stop.marketId)?.name ?: stop.marketId
-                Text.para(info, 2f, "proc.dialog.receipt.stop", i + 1, name, Counts.units(stop.purchases.sumOf { it.quantity }))
+            var omitted = 0
+            var blackMarkets = false
+            for ((i, stop) in r.stops.withIndex()) {
+                val black = stop.purchases.sumOf { if (it.blackMarket) it.quantity else 0 }
+                if (i >= STOPS_SHOWN && black == 0) {
+                    omitted++
+                    continue
+                }
+                val market = Markets.byId(stop.marketId)
+                val name = market?.name ?: stop.marketId
+                val total = stop.purchases.sumOf { it.quantity }
+                val units = Counts.units(total, "stopUnits")
+                if (black == 0) {
+                    Text.para(info, 2f, "proc.dialog.receipt.stop", i + 1, name, units)
+                    continue
+                }
+                blackMarkets = true
+                val level = market?.let { suspicion(it) } ?: "?"
+                if (black == total) {
+                    Text.para(info, 2f, "proc.dialog.receipt.blackStop", i + 1, name, units, level)
+                } else {
+                    Text.para(info, 2f, "proc.dialog.receipt.mixedStop", i + 1, name, units, Counts.units(black, "stopShare"), level)
+                }
             }
-            if (r.stops.size > STOPS_SHOWN) Text.para(info, 2f, "proc.dialog.receipt.stopsMore", r.stops.size - STOPS_SHOWN)
+            if (omitted > 0) Text.para(info, 2f, "proc.dialog.receipt.stopsMore", omitted)
+            if (blackMarkets) info.addPara(Text.get("proc.dialog.receipt.blackNote"), Misc.getGrayColor(), 5f)
             Text.para(info, 10f, "proc.dialog.receipt.days", Counts.days(r.days))
             Text.para(info, 3f, "proc.dialog.receipt.cost", Text.credits(r.goodsCost))
             val credits = PlayerTreasury.credits()
@@ -236,11 +264,25 @@ class ProcurementDialog(
         for ((i, problem) in problems.withIndex()) info.addPara(problem, bad, if (i == 0 && (r == null || r.isEmpty)) 0f else 3f)
     }
 
+    private fun suspicion(market: MarketAPI): String {
+        val level = CoreCampaignPluginImpl.computeSmugglingSuspicionLevel(market)
+        return Text.get(
+            when {
+                level < 0.05f -> "proc.suspicion.none"
+                level < 0.1f -> "proc.suspicion.minimal"
+                level < 0.2f -> "proc.suspicion.medium"
+                level < 0.3f -> "proc.suspicion.high"
+                level < 0.5f -> "proc.suspicion.veryHigh"
+                else -> "proc.suspicion.extreme"
+            },
+        )
+    }
+
     private fun confirm() {
         val r = route ?: return showMenu()
         if (problems().isNotEmpty() || r.isEmpty) return showMenu()
         val lines = orderLines(r.quotes() + fallbackQuotes())
-        val order = manager.place(fleet, lines, r, delivery, storageMarketId)
+        val order = manager.place(fleet, lines, r, delivery, storageMarketId, allowBlackMarkets)
         manager.keepDraft(fleet.id, null)
         val text = dialog.textPanel
         if (order.stage == OrderStage.WAITING_FOR_GROUP) {
@@ -254,7 +296,7 @@ class ProcurementDialog(
 
     /** For lines the route buys none of, the listed price; they are dropped as soon as the order is placed. */
     private fun fallbackQuotes(): Map<String, Float> {
-        val stock = listing ?: return emptyMap()
+        val stock = listing?.catalog(allowBlackMarkets) ?: return emptyMap()
         val planned = route?.quotes().orEmpty()
         return stock.entries.filter { it.lineId !in planned }.associate { it.lineId to it.unitPrice }
     }

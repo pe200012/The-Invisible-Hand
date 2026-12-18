@@ -29,6 +29,57 @@ class PurchasePlannerTest {
         stops.filter { it.marketId == market }.flatMap { it.purchases }.filter { it.lineId == line }.sumOf { it.quantity }
 
     @Test
+    fun `a cheaper black market next door does not displace a legal supplier`() {
+        val at = mapOf("near" to (1f to 0f), "far" to (50f to 0f))
+        val offers = listOf(Offer("near", "black", "gun", 2, 100f, blackMarket = true), Offer("far", "open", "gun", 2, 900f))
+        val route = planner(at).plan(listOf(Want("gun", 2, noRoomNeeded)), offers, plenty, null)
+        assertEquals("far", route.stops.single().marketId)
+    }
+
+    @Test
+    fun `only the units left after both legal suppliers come from the black market at the same stop`() {
+        val offers = listOf(
+            Offer("a", "black", "gun", 10, 100f, blackMarket = true),
+            Offer("a", "open", "gun", 2, 200f),
+            Offer("a", "military", "gun", 1, 300f),
+        )
+        val route = planner(mapOf("a" to (1f to 0f))).plan(listOf(Want("gun", 5, noRoomNeeded)), offers, plenty, null)
+        val purchases = route.stops.single().purchases
+        assertEquals(listOf(false, false, true), purchases.map { it.blackMarket })
+        assertEquals(listOf(2, 1, 2), purchases.map { it.quantity })
+        assertEquals(900f, route.goodsCost)
+    }
+
+    @Test
+    fun `an exhausted legal offer leaves the black market available`() {
+        val offers = listOf(Offer("a", "open", "gun", 0, 10f), Offer("a", "black", "gun", 3, 150f, blackMarket = true))
+        val route = planner(mapOf("a" to (1f to 0f))).plan(listOf(Want("gun", 2, noRoomNeeded)), offers, plenty, null)
+        assertTrue(route.stops.single().purchases.single().blackMarket)
+        assertEquals(2, route.units("a", "gun"))
+    }
+
+    @Test
+    fun `a sold ship takes a legal replacement even when the picked ship came from a black market`() {
+        val at = mapOf("yard" to (1f to 0f), "other" to (8f to 0f))
+        val picked = Offer("yard", "black", "ship", 1, 80_000f, blackMarket = true)
+        val want = Want("ship", 1, noRoomNeeded, marketId = "yard")
+        val listed = planner(at).plan(listOf(want), listOf(picked), plenty, null)
+        assertTrue(listed.stops.single().purchases.single().blackMarket)
+        val replacements = listOf(picked.copy(replacement = true), Offer("other", "military", "ship", 1, 90_000f, replacement = true))
+        val route = planner(at).plan(listOf(want.copy(marketId = null)), replacements, plenty, null)
+        assertEquals("other", route.stops.single().marketId)
+        assertTrue(route.stops.single().purchases.single().replacement)
+    }
+
+    @Test
+    fun `a black market replacement stays distinguishable from the original listing on arrival`() {
+        val offer = Offer("yard", "black", "ship", 1, 80_000f, blackMarket = true, replacement = true)
+        val route = planner(mapOf("yard" to (1f to 0f))).plan(listOf(Want("ship", 1, noRoomNeeded)), listOf(offer), plenty, null)
+        val purchase = route.stops.single().purchases.single()
+        assertTrue(purchase.blackMarket && purchase.replacement)
+    }
+
+    @Test
     fun `a cheaper offer is not worth a detour that costs more than it saves`() {
         val at = mapOf("near" to (1f to 0f), "far" to (50f to 0f))
         val offers = listOf(Offer("near", "open", "gun", 2, 1_000f), Offer("far", "open", "gun", 2, 900f))

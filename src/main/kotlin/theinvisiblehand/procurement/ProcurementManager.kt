@@ -15,6 +15,8 @@ import com.fs.starfarer.api.campaign.econ.SubmarketAPI
 import com.fs.starfarer.api.fleet.FleetMemberAPI
 import com.fs.starfarer.api.impl.campaign.fleets.RouteLocationCalculator
 import com.fs.starfarer.api.impl.campaign.intel.MessageIntel
+import com.fs.starfarer.api.impl.campaign.shared.PlayerTradeDataForSubmarket
+import com.fs.starfarer.api.impl.campaign.shared.SharedData
 import com.fs.starfarer.api.util.IntervalUtil
 import com.fs.starfarer.api.util.Misc
 import theinvisiblehand.autotrade.AutoTradeManager
@@ -24,6 +26,7 @@ import theinvisiblehand.core.dispatch.CargoRoom
 import theinvisiblehand.core.procurement.Delivery
 import theinvisiblehand.core.procurement.OrderLine
 import theinvisiblehand.core.procurement.OrderStage
+import theinvisiblehand.core.procurement.PlannedPurchase
 import theinvisiblehand.core.procurement.PlannedRoute
 import theinvisiblehand.core.procurement.ProcurementOrder
 import theinvisiblehand.core.procurement.PurchasePlanner
@@ -83,18 +86,24 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
      * Plans what [fleet] would buy of [lines] and where, from where it is now, at today's prices. Lines with
      * nothing for sale or no room left are reported in the route's shortfalls.
      */
-    fun plan(fleet: CampaignFleetAPI, lines: List<OrderLine>, delivery: Delivery, storageMarketId: String?): PlannedRoute {
+    fun plan(
+        fleet: CampaignFleetAPI,
+        lines: List<OrderLine>,
+        delivery: Delivery,
+        storageMarketId: String?,
+        allowBlackMarkets: Boolean,
+    ): PlannedRoute {
         val tolerance = ModSettings.current.procurement.priceTolerance
         val open = lines.filter { it.open > 0 }
         val quoted = open.associateBy { it.id }
         val room = Logistics.roomFor(fleet)
-        val (offers, dearer) = Stock.offers(open, room).partition { offer ->
+        val (offers, dearer) = Stock.offers(open, room, allowBlackMarkets).partition { offer ->
             val line = quoted.getValue(offer.lineId)
             line.quotedUnitPrice <= 0f || offer.unitPrice <= line.quotedUnitPrice * (1f + tolerance) + PRICE_EPSILON
         }
         // A ship still listed is bought where it is; a sold one may be replaced at any market.
         val wants = open.sortedBy { !it.isShip }.map { line ->
-            val market = if (line.isShip && Stock.listedShip(line) != null) line.marketId else null
+            val market = if (line.isShip && Stock.listedShip(line, allowBlackMarkets) != null) line.marketId else null
             Want(line.id, line.open, unitRoom(line), market)
         }
         val end = if (delivery == Delivery.STORAGE) storageMarketId else PLAYER_END
@@ -106,8 +115,15 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
      * Places an order for [fleet]. [lines] carry the prices per unit the player confirmed; what [route] could
      * not plan is dropped at once. A group selling trade cargo first finishes that sale.
      */
-    fun place(fleet: CampaignFleetAPI, lines: List<OrderLine>, route: PlannedRoute, delivery: Delivery, storageMarketId: String?): ProcurementOrder {
-        val order = ProcurementOrder("tih_procurement_${Misc.genUID()}", fleet.id, CampaignClock.now(), lines)
+    fun place(
+        fleet: CampaignFleetAPI,
+        lines: List<OrderLine>,
+        route: PlannedRoute,
+        delivery: Delivery,
+        storageMarketId: String?,
+        allowBlackMarkets: Boolean,
+    ): ProcurementOrder {
+        val order = ProcurementOrder("tih_procurement_${Misc.genUID()}", fleet.id, CampaignClock.now(), lines, allowBlackMarkets)
         order.delivery = delivery
         order.storageMarketId = storageMarketId
         orders[order.id] = order
@@ -247,8 +263,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         Fleets.applySafetyFlags(fleet)
         fleet.clearAssignments()
         order.stage = OrderStage.BUYING
-        val planned = route ?: plan(fleet, order.lines, order.delivery, order.storageMarketId).also { dropUnplanned(order, it) }
-        order.stops = ArrayList(planned.stops)
+        if (route == null) replan(order, fleet) else order.stops = ArrayList(route.stops)
         if (order.stops.isEmpty()) toDelivery(order, fleet)
     }
 
@@ -263,9 +278,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         go(fleet, entity, Text.format("proc.activity.buying", market.name))
         if (!Fleets.arrived(fleet, entity, ARRIVAL_DISTANCE)) return
         order.stops.removeAt(0)
-        // One entry per line: the planner may split a line over a market's open and military markets.
-        val planned = stop.purchases.groupBy { it.lineId }.map { (lineId, p) -> lineId to p.sumOf { it.quantity } }
-        buyAt(order, fleet, market, planned)
+        buyAt(order, fleet, market, stop.purchases)
         // Lines closed here, for want of room or credits, are bought nowhere else.
         order.stops = order.stops.mapNotNull { next ->
             val kept = next.purchases.filter { (order.line(it.lineId)?.open ?: 0) > 0 }
@@ -278,7 +291,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
 
     /** Re-plans the open lines from where the group is; what no market offers any more is dropped. */
     private fun replan(order: ProcurementOrder, fleet: CampaignFleetAPI) {
-        val route = plan(fleet, order.lines, order.delivery, order.storageMarketId)
+        val route = plan(fleet, order.lines, order.delivery, order.storageMarketId, order.allowBlackMarkets)
         dropUnplanned(order, route)
         order.stops = ArrayList(route.stops)
     }
@@ -377,15 +390,22 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         var total = 0f
     }
 
-    private fun buyAt(order: ProcurementOrder, fleet: CampaignFleetAPI, market: MarketAPI, planned: List<Pair<String, Int>>) {
-        Stock.refresh(market)
+    private fun buyAt(order: ProcurementOrder, fleet: CampaignFleetAPI, market: MarketAPI, planned: List<PlannedPurchase>) {
+        Stock.refresh(market, order.allowBlackMarkets)
         val receipts = LinkedHashMap<String, Receipt>()
         val before = order.purchases.size
         val failed = LinkedHashMap<String, Shortfall>()
-        for ((lineId, quantity) in planned) {
-            val line = order.line(lineId) ?: continue
+        // Open and military sellers can cover one another, but a shortfall must not send us straight to the black market.
+        for (purchases in planned.groupBy { it.lineId to it.blackMarket }.values) {
+            val purchase = purchases.first()
+            val line = order.line(purchase.lineId) ?: continue
             if (line.open <= 0) continue
-            val why = if (line.isShip) buyShip(order, market, line, receipts) else buyGoods(order, fleet, market, line, minOf(quantity, line.open), receipts)
+            val why = if (line.isShip) {
+                buyShip(order, market, line, purchase, receipts)
+            } else {
+                val wanted = minOf(purchases.sumOf { it.quantity }, line.open)
+                buyGoods(order, fleet, market, line, wanted, purchase.blackMarket, receipts)
+            }
             if (why != null) failed[line.name] = why
         }
         for (receipt in receipts.values) report(market, receipt)
@@ -395,22 +415,26 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
             Text.line(this, "proc.notify.market", listOf(market.name to (market.textColorForFactionOrPlanet ?: hl())))
             for (purchase in bought.take(NOTIFY_LINES)) {
                 val line = order.line(purchase.lineId)
-                val replaced = line?.replacementName
-                if (line != null && replaced != null) {
-                    Text.line(this, "proc.notify.boughtInstead", listOf(replaced to hl(), Text.credits(purchase.cost) to hl()))
+                val name = line?.replacementName ?: line?.name ?: purchase.lineId
+                val item = if (purchase.blackMarket) Text.format("proc.blackMarket", name) else name
+                if (line?.replacementName != null) {
+                    Text.line(this, "proc.notify.boughtInstead", listOf(item to hl(), Text.credits(purchase.cost) to hl()))
                 } else {
-                    val name = line?.name ?: purchase.lineId
-                    Text.line(this, "proc.notify.bought", listOf(purchase.quantity to hl(), name to hl(), Text.credits(purchase.cost) to hl()))
+                    Text.line(this, "proc.notify.bought", listOf(purchase.quantity to hl(), item to hl(), Text.credits(purchase.cost) to hl()))
                 }
             }
-            if (bought.size > NOTIFY_LINES) Text.line(this, "proc.notify.boughtMore", listOf(bought.size - NOTIFY_LINES to hl()))
+            if (bought.size > NOTIFY_LINES) {
+                val key = if (bought.drop(NOTIFY_LINES).any { it.blackMarket }) "proc.notify.moreBlackMarket" else "proc.notify.boughtMore"
+                Text.line(this, key, listOf(bought.size - NOTIFY_LINES to hl()))
+            }
             for ((name, why) in failed) Text.line(this, "proc.notify.short.${why.name}", listOf(name to Misc.getNegativeHighlightColor()))
         }
     }
 
     /**
-     * Buys up to [wanted] units of [line] at [market], from the planned submarket or any other there that
-     * sells it. Returns why it bought less, or null.
+     * Buys up to [wanted] units of [line] from the planned kind of seller. The legal share goes to
+     * open and military markets, cheapest first. The black-market share goes only to the black market.
+     * Returns the reason for any shortfall, or null if the full quantity was bought.
      */
     private fun buyGoods(
         order: ProcurementOrder,
@@ -418,13 +442,15 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         market: MarketAPI,
         line: OrderLine,
         wanted: Int,
+        blackMarket: Boolean,
         receipts: MutableMap<String, Receipt>,
     ): Shortfall? {
         val key = line.key ?: return null
         val limitPerUnit = line.quotedUnitPrice * (1f + ModSettings.current.procurement.priceTolerance) + PRICE_EPSILON
         var left = wanted
         var why: Shortfall? = Shortfall.SOLD_OUT
-        val sellers = Stock.submarkets(market)
+        val sellers = Stock.submarkets(market, order.allowBlackMarkets)
+            .filter { it.blackMarket == blackMarket }
             .mapNotNull { sub -> Stock.stack(sub.cargo, key)?.takeIf { it.size >= 1f && Stock.mayBuy(sub, it) }?.let { sub to it } }
             .sortedBy { (sub, stack) -> Stock.price(market, sub, stack, 1) }
         for ((sub, stack) in sellers) {
@@ -460,7 +486,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
             val receipt = receipts.getOrPut(sub.specId) { Receipt(sub) }
             receipt.bought.addItems(type, data, quantity.toFloat())
             receipt.total += cost
-            order.recordPurchase(line, quantity, cost, market.name, CampaignClock.now())
+            order.recordPurchase(line, quantity, cost, market.name, CampaignClock.now(), sub.blackMarket)
             left -= quantity
         }
         if (left <= 0) return null
@@ -470,14 +496,21 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
     }
 
     /**
-     * Buys the ship [line] names, or, when that one was sold, the cheapest of the same base hull at [market]
-     * within the price limit. Without either here, a sold ship's line stays open, so the replan looks for a
-     * replacement elsewhere. A picked ship still listed but dearer or forbidden is the player's limit: its
-     * line is dropped. Returns why nothing was bought, or null.
+     * If the picked ship has sold, takes the cheapest legal ship of the same base hull within the price
+     * limit here. If none qualifies, buys on the black market only if a sector-wide search already
+     * selected a black-market replacement here. Otherwise the line stays open for replanning.
+     * A picked ship still listed but forbidden or over the limit is dropped without replacement.
      */
-    private fun buyShip(order: ProcurementOrder, market: MarketAPI, line: OrderLine, receipts: MutableMap<String, Receipt>): Shortfall? {
+    private fun buyShip(
+        order: ProcurementOrder,
+        market: MarketAPI,
+        line: OrderLine,
+        purchase: PlannedPurchase,
+        receipts: MutableMap<String, Receipt>,
+    ): Shortfall? {
         val limit = line.quotedUnitPrice * (1f + ModSettings.current.procurement.priceTolerance) + PRICE_EPSILON
-        val listedHere = Stock.submarkets(market).firstNotNullOfOrNull { sub -> Stock.ship(sub, line.itemId)?.let { sub to it } }
+        val sellers = Stock.submarkets(market, order.allowBlackMarkets)
+        val listedHere = sellers.firstNotNullOfOrNull { sub -> Stock.ship(sub, line.itemId)?.let { sub to it } }
         val listedWhy = when {
             listedHere == null -> Shortfall.SOLD_OUT
             listedHere.first.plugin.isIllegalOnSubmarket(listedHere.second, SubmarketPlugin.TransferAction.PLAYER_BUY) -> Shortfall.NOT_ALLOWED
@@ -488,10 +521,11 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
             listedHere
         } else if (listedWhy == Shortfall.SOLD_OUT) {
             val picked = order.lines.filter { it.isShip && it !== line }.map { it.itemId }.toSet()
-            Stock.submarkets(market)
-                .mapNotNull { sub -> Stock.replacement(market, sub, line, picked)?.let { (member, price) -> Triple(sub, member, price) } }
+            // Only a replan can establish that no legal replacement is available elsewhere.
+            sellers.filter { !it.blackMarket || (purchase.replacement && purchase.blackMarket) }
+                .mapNotNull { sub -> Stock.replacement(sub, line, picked)?.let { (member, price) -> Triple(sub, member, price) } }
                 .filter { it.third <= limit }
-                .minByOrNull { it.third }
+                .minWithOrNull(compareBy({ it.first.blackMarket }, { it.third }))
                 ?.let { it.first to it.second }
         } else {
             null
@@ -514,7 +548,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
             it.ships += ShipSaleInfo(member, price)
             it.total += price
         }
-        order.recordPurchase(line, 1, price, market.name, CampaignClock.now())
+        order.recordPurchase(line, 1, price, market.name, CampaignClock.now(), sub.blackMarket)
         return null
     }
 
@@ -524,13 +558,50 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         transaction.creditValue = -receipt.total
         transaction.bought = receipt.bought
         transaction.shipsBought.addAll(receipt.ships)
-        // The purchase is done; a listener failing on it must not undo the order's bookkeeping.
+        val sub = receipt.sub
+        val tracker = if (sub.plugin.isParticipatesInEconomy && !Global.getSector().playerFleet.isTransponderOn) {
+            SharedData.getData().playerActivityTracker.getPlayerTradeData(sub)
+        } else {
+            null
+        }
+        // Reporting consumes the player's recent sales, so net them out before either listener runs.
+        val missing = if (tracker == null) 0f else {
+            tradeImpact(receipt, tracker) * (1f - Global.getSettings().getFloat("transponderOffMarketAwarenessMult"))
+        }
         try {
-            receipt.sub.plugin.reportPlayerMarketTransaction(transaction)
+            sub.plugin.reportPlayerMarketTransaction(transaction)
             Global.getSector().reportPlayerMarketTransaction(transaction)
         } catch (e: RuntimeException) {
             log.warn("A listener failed on the procurement purchase at ${market.id}", e)
         }
+        if (tracker != null) {
+            tracker.totalPlayerTradeValue += missing
+            tracker.accumulatedPlayerTradeValueForPositive += missing
+            tracker.accumulatedPlayerTradeValueForNegative += missing
+        }
+    }
+
+    /** The vanilla tracker reads the player's transponder even though the task group's is always on. */
+    private fun tradeImpact(receipt: Receipt, tracker: PlayerTradeDataForSubmarket): Float {
+        var impact = 0f
+        val soldGoods = tracker.recentPlayerSold.createCopy()
+        for (stack in receipt.bought.stacksCopy) {
+            val quantity = stack.size - soldGoods.getQuantity(stack.type, stack.data)
+            soldGoods.removeItems(stack.type, stack.data, stack.size)
+            impact += PlayerTradeDataForSubmarket.computeImpactOfHavingAlreadyBought(
+                receipt.sub.market, stack.type, stack.data, stack.baseValuePerUnit.toFloat(), quantity,
+            )
+        }
+        if (receipt.ships.isEmpty()) return impact
+        val mult = Global.getSettings().getFloat("economyPlayerTradeImpactMult")
+        val sold = tracker.recentlyPlayerSoldShips.associate { it.variantId to it.numShips }.toMutableMap()
+        for (sale in receipt.ships) {
+            val id = sale.member.variant.hullSpec.hullId
+            val offset = minOf(1f, sold[id] ?: 0f)
+            impact += sale.price * mult * (1f - offset)
+            if (offset > 0f) sold[id] = sold.getValue(id) - offset
+        }
+        return impact
     }
 
     // --- towing --------------------------------------------------------------------------------

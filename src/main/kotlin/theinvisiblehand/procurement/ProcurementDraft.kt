@@ -8,6 +8,7 @@ internal class ProcurementDraft(
     val at: Long,
     val listing: StockListing?,
     val cart: Cart,
+    val allowBlackMarkets: Boolean,
     val delivery: Delivery,
     val storageMarketId: String?,
 )

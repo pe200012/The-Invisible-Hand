@@ -14,7 +14,7 @@ class CatalogEntry(
     val tab: CatalogTab,
     val name: String,
     val searchText: String,
-    /** The lowest price per unit, tariff included. */
+    /** The lowest legal price, or the lowest black-market price if that is the only source. */
     val unitPrice: Float,
     val stock: Int,
     val markets: Int,

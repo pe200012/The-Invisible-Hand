@@ -41,13 +41,16 @@ class ProcurementWindow(
     /** The task group's free room. */
     private val room: CargoRoom,
     initial: Cart,
-    private val onDone: (Cart) -> Unit,
+    private var allowBlackMarkets: Boolean,
+    private val onDone: (Cart, Boolean) -> Unit,
     private val onCancel: () -> Unit,
 ) : BaseCustomDialogDelegate() {
 
     private val cart = initial.copy()
-    private val entriesById = listing.entries.associateBy { it.lineId }
-    private var tab = CatalogTab.entries.firstOrNull { t -> listing.entries.any { it.tab == t } } ?: CatalogTab.WEAPONS
+    private val stock get() = listing.catalog(allowBlackMarkets)
+    private val entries get() = stock.entries
+    private var entriesById = entries.associateBy { it.lineId }
+    private var tab = CatalogTab.entries.firstOrNull { t -> entries.any { it.tab == t } } ?: CatalogTab.WEAPONS
     private var sort = CatalogSort.PRICE
     private var query = ""
     private var sinceTyping = -1f
@@ -57,6 +60,7 @@ class ProcurementWindow(
     private var tabsElement: TooltipMakerAPI? = null
     private var listElement: TooltipMakerAPI? = null
     private var cartElement: TooltipMakerAPI? = null
+    private val searchButtons = ArrayList<PolledButton>()
     private val tabButtons = ArrayList<PolledButton>()
     private val listButtons = ArrayList<PolledButton>()
     private val cartButtons = ArrayList<PolledButton>()
@@ -85,7 +89,7 @@ class ProcurementWindow(
 
     override fun customDialogConfirm() {
         UiSounds.confirm()
-        onDone(cart)
+        onDone(cart, allowBlackMarkets)
     }
 
     override fun customDialogCancel() = onCancel()
@@ -111,16 +115,9 @@ class ProcurementWindow(
             }
             if (sinceTyping >= 0f) {
                 sinceTyping += amount
-                if (sinceTyping >= SEARCH_DELAY) {
-                    sinceTyping = -1f
-                    // A search that finds nothing here but something on another tab goes there.
-                    val counts = Catalog.counts(listing.entries, query)
-                    if (counts.getValue(tab) == 0) CatalogTab.entries.firstOrNull { counts.getValue(it) > 0 }?.let { tab = it }
-                    buildTabs()
-                    buildList(keepScroll = false)
-                }
+                if (sinceTyping >= SEARCH_DELAY) applySearch()
             }
-            if (WindowKit.pollPressed(listOf(tabButtons, listButtons, cartButtons))) {
+            if (WindowKit.pollPressed(listOf(searchButtons, tabButtons, listButtons, cartButtons))) {
                 // Typing goes on into the search; unfocused, letters would reach the dialog's shortcuts.
                 field?.grabFocus(false)
             }
@@ -128,6 +125,14 @@ class ProcurementWindow(
     }
 
     // --- search row and tabs -------------------------------------------------------------------
+
+    private fun applySearch() {
+        sinceTyping = -1f
+        val counts = Catalog.counts(entries, query)
+        if (counts.getValue(tab) == 0) CatalogTab.entries.firstOrNull { counts.getValue(it) > 0 }?.let { tab = it }
+        buildTabs()
+        buildList(keepScroll = false)
+    }
 
     private fun buildSearch() {
         val element = panel.createUIElement(width, SEARCH_HEIGHT, false)
@@ -140,8 +145,28 @@ class ProcurementWindow(
         input.isUndoOnEscape = false
         input.grabFocus(false)
         field = input
+        val toggle = checkbox(element, Text.get("proc.window.blackMarkets"), allowBlackMarkets, BLACK_MARKETS_WIDTH)
+        toggle.position.inTL(SEARCH_LABEL_WIDTH + SEARCH_FIELD_WIDTH + GAP, 0f)
+        element.addTooltipToPrevious(object : TooltipCreator {
+            override fun isTooltipExpandable(tooltipParam: Any?) = false
+
+            override fun getTooltipWidth(tooltipParam: Any?) = 350f
+
+            override fun createTooltip(tooltip: TooltipMakerAPI, expanded: Boolean, tooltipParam: Any?) {
+                tooltip.addPara(Text.get("proc.window.blackMarketsTip"), 0f)
+            }
+        }, TooltipLocation.BELOW)
+        searchButtons += PolledButton(toggle, switch = true) {
+            allowBlackMarkets = toggle.isChecked
+            entriesById = entries.associateBy { it.lineId }
+            if (!allowBlackMarkets) {
+                for ((id, quantity) in cart.lines()) cart.set(id, quantity, entriesById[id]?.stock ?: 0)
+            }
+            applySearch()
+            buildCart()
+        }
         val who = element.addPara(Text.format("proc.window.buyingFor", fleetName), Misc.getGrayColor(), 0f)
-        who.position.inTL(SEARCH_LABEL_WIDTH + SEARCH_FIELD_WIDTH + GAP, 6f)
+        who.position.inTL(SEARCH_LABEL_WIDTH + SEARCH_FIELD_WIDTH + BLACK_MARKETS_WIDTH + GAP * 2, 6f)
         panel.addUIElement(element).inTL(0f, 0f)
     }
 
@@ -150,7 +175,7 @@ class ProcurementWindow(
         tabButtons.clear()
         val element = panel.createUIElement(width, TABS_HEIGHT, false)
         element.setForceProcessInput(true)
-        val counts = Catalog.counts(listing.entries, query)
+        val counts = Catalog.counts(entries, query)
         val sortText = Text.get("proc.window.sortLabel")
         val sortBlock = CatalogSort.entries.size * (SORT_WIDTH + 4f) + element.computeStringWidth(sortText) + 12f
         val tabs = CatalogTab.entries.size
@@ -206,7 +231,7 @@ class ProcurementWindow(
         listButtons.clear()
         val element = panel.createUIElement(listWidth, bodyHeight, true)
         element.setForceProcessInput(true)
-        val hits = Catalog.select(listing.entries, tab, query, sort)
+        val hits = Catalog.select(entries, tab, query, sort)
         if (hits.isEmpty()) element.addPara(Text.get("proc.window.none"), Misc.getGrayColor(), 0f)
         for (entry in hits.take(MAX_ROWS)) row(element, entry)
         if (hits.size > MAX_ROWS) element.addPara(Text.format("proc.window.more", MAX_ROWS, hits.size), Misc.getGrayColor(), GAP)
@@ -218,8 +243,8 @@ class ProcurementWindow(
     private fun row(list: TooltipMakerAPI, entry: CatalogEntry) {
         val rowWidth = listWidth - SCROLLBAR
         val row = panel.createCustomPanel(rowWidth, ROW_HEIGHT, null)
-        val ship = listing.ships[entry.lineId]
-        val goods = listing.goods[entry.lineId]
+        val ship = stock.ships[entry.lineId]
+        val goods = stock.goods[entry.lineId]
 
         val icon = row.createUIElement(ICON_SIZE, ROW_HEIGHT, false)
         icon.setForceProcessInput(true) // or the game's own hover card never shows
@@ -249,7 +274,12 @@ class ProcurementWindow(
             }
             else -> Text.format("proc.window.goodsDetail", Misc.getWithDGS(entry.stock.toFloat()), Counts.markets(entry.markets), Counts.days(entry.days))
         }
-        text.addPara(detail, Misc.getGrayColor(), 2f)
+        val source = when {
+            ship?.blackMarket == true -> Text.format("proc.blackMarket", detail)
+            goods != null && goods.offers.all { it.blackMarket } -> Text.format("proc.window.blackOnly", detail)
+            else -> detail
+        }
+        text.addPara(source, Misc.getGrayColor(), 2f)
         row.addUIElement(text).inTL(ICON_SIZE + GAP + TEXT_INDENT, 0f)
 
         val actions = row.createUIElement(actionsWidth, ROW_HEIGHT, false)
@@ -286,7 +316,7 @@ class ProcurementWindow(
 
     private fun steps(tab: CatalogTab): List<Int> = if (tab == CatalogTab.COMMODITIES) listOf(100, 1000) else listOf(1, 5)
 
-    private fun maxUnits(entry: CatalogEntry): Int = if (listing.ships.containsKey(entry.lineId)) 1 else entry.stock
+    private fun maxUnits(entry: CatalogEntry): Int = if (stock.ships.containsKey(entry.lineId)) 1 else entry.stock
 
     /** Which markets sell the goods, cheapest first. */
     private inner class MarketsTooltip(private val goods: GoodsListing) : TooltipCreator {
@@ -296,12 +326,15 @@ class ProcurementWindow(
 
         override fun createTooltip(tooltip: TooltipMakerAPI, expanded: Boolean, tooltipParam: Any?) {
             tooltip.addPara(Text.get("proc.window.marketsTitle"), Misc.getHighlightColor(), 0f)
-            val byMarket = goods.offers.groupBy { it.marketId }
-                .map { (id, offers) -> Triple(id, offers.sumOf { it.available }, offers.minOf { it.unitPrice }) }
+            val byMarket = goods.offers
+                .groupBy { it.marketId to it.blackMarket }
+                .map { (seller, offers) -> Triple(seller, offers.sumOf { it.available }, offers.minOf { it.unitPrice }) }
                 .sortedBy { it.third }
-            for ((id, units, price) in byMarket.take(MARKETS_IN_TOOLTIP)) {
+            for ((seller, units, price) in byMarket.take(MARKETS_IN_TOOLTIP)) {
+                val (id, black) = seller
                 val name = Markets.byId(id)?.name ?: id
-                Text.para(tooltip, 3f, "proc.window.marketLine", name, Misc.getWithDGS(units.toFloat()), Text.credits(price), Counts.days(listing.daysTo[id] ?: 0f))
+                val label = if (black) Text.format("proc.blackMarket", name) else name
+                Text.para(tooltip, 3f, "proc.window.marketLine", label, Misc.getWithDGS(units.toFloat()), Text.credits(price), Counts.days(stock.daysTo[id] ?: 0f))
             }
             if (byMarket.size > MARKETS_IN_TOOLTIP) Text.para(tooltip, 3f, "proc.window.marketsMore", byMarket.size - MARKETS_IN_TOOLTIP)
         }
@@ -324,7 +357,7 @@ class ProcurementWindow(
         for ((lineId, quantity) in cart.lines()) {
             val entry = entriesById[lineId] ?: continue
             total += entry.unitPrice * quantity
-            val goods = listing.goods[lineId]
+            val goods = stock.goods[lineId]
             if (goods == null) {
                 ships++
             } else {
@@ -349,7 +382,8 @@ class ProcurementWindow(
             )
             if (ships > 0) Text.para(element, 3f, "proc.window.towed", ships)
             val tolerance = (ModSettings.current.procurement.priceTolerance * 100f).roundToInt()
-            element.addPara(Text.format("proc.window.priceNote", tolerance), Misc.getGrayColor(), GAP)
+            val note = if (allowBlackMarkets) "proc.window.blackPriceNote" else "proc.window.priceNote"
+            element.addPara(Text.format(note, tolerance), Misc.getGrayColor(), GAP)
         }
         panel.addUIElement(element).inTL(listWidth + GAP, bodyTop)
         element.externalScroller?.yOffset = scroll
@@ -359,7 +393,7 @@ class ProcurementWindow(
     private fun cartRow(list: TooltipMakerAPI, entry: CatalogEntry, quantity: Int) {
         val rowWidth = cartWidth - SCROLLBAR
         val row = panel.createCustomPanel(rowWidth, CART_ROW_HEIGHT, null)
-        val ship = listing.ships.containsKey(entry.lineId)
+        val ship = stock.ships.containsKey(entry.lineId)
         // One step each way; the list's larger steps add in bulk, and the name needs the room.
         val step = steps(entry.tab).first()
         val changes = if (ship) emptyList() else listOf(-step, step)
@@ -402,6 +436,7 @@ class ProcurementWindow(
         const val SEARCH_HEIGHT = 28f
         const val SEARCH_LABEL_WIDTH = 70f
         const val SEARCH_FIELD_WIDTH = 300f
+        const val BLACK_MARKETS_WIDTH = 150f
         const val TABS_HEIGHT = 30f
         const val TAB_WIDTH = 150f
         const val SORT_WIDTH = 90f

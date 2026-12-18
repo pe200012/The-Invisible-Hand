@@ -14,9 +14,11 @@ import com.fs.starfarer.api.campaign.listeners.ListenerUtil
 import com.fs.starfarer.api.fleet.FleetMemberAPI
 import com.fs.starfarer.api.impl.campaign.DModManager
 import com.fs.starfarer.api.impl.campaign.fleets.RouteLocationCalculator
+import com.fs.starfarer.api.impl.campaign.submarkets.BlackMarketPlugin
 import com.fs.starfarer.api.impl.campaign.submarkets.MilitarySubmarketPlugin
 import com.fs.starfarer.api.impl.campaign.submarkets.OpenMarketPlugin
 import com.fs.starfarer.api.ui.HintPanelAPI
+import com.fs.starfarer.api.ui.UIPanelAPI
 import theinvisiblehand.core.dispatch.CargoKey
 import theinvisiblehand.core.dispatch.CargoKind
 import theinvisiblehand.core.dispatch.CargoRoom
@@ -29,8 +31,10 @@ import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.Markets
 import theinvisiblehand.text.Text
 
+internal val SubmarketAPI.blackMarket: Boolean get() = plugin is BlackMarketPlugin
+
 /** Goods of one kind on sale somewhere: what the window shows and the planner buys from. */
-class GoodsListing(
+data class GoodsListing(
     val key: CargoKey,
     /** A one-unit stack, for the icon and the game's own tooltip. */
     val sample: CargoAPI,
@@ -47,44 +51,51 @@ class ShipListing(
     val submarketId: String,
     val price: Float,
     val dMods: Int,
-)
-
-/** Everything the player's task groups may buy, read when the procurement window opens. Not saved. */
-class StockListing(
-    val entries: List<CatalogEntry>,
-    val goods: Map<String, GoodsListing>,
-    val ships: Map<String, ShipListing>,
-    /** Days from the task group to each market. */
-    val daysTo: Map<String, Float>,
+    val blackMarket: Boolean,
 )
 
 /**
- * Reads what markets sell, with the prices the player would pay there. Only open and military markets
- * count, each as far as it would open to the player with the transponder on; black markets never do.
+ * The legal catalog plus a combined catalog whose black-market stock is refreshed and read only
+ * when the player first checks the Black markets box.
  */
+class StockListing(private val legal: StockCatalog, withBlackMarkets: () -> StockCatalog) {
+    private val all by lazy(withBlackMarkets)
+
+    fun catalog(allowBlackMarkets: Boolean): StockCatalog = if (allowBlackMarkets) all else legal
+}
+
+class StockCatalog(
+    val entries: List<CatalogEntry>,
+    val goods: Map<String, GoodsListing>,
+    val ships: Map<String, ShipListing>,
+    /** Travel days from the task group to each market, keyed by market ID. */
+    val daysTo: Map<String, Float>,
+)
+
+/** Open, military and optional black-market offers at the prices the player pays with the transponder on. */
 object Stock {
     private val playerFaction get() = Global.getSector().playerFaction
     private val log = Global.getLogger(Stock::class.java)
 
-    /**
-     * The trade screen a submarket's isEnabled check expects, as the player would see it with the
-     * transponder on. It has no hint panel, so a check that asks for one counts as closed. A plain object:
-     * the game forbids reflection, java.lang.reflect.Proxy included, to mod code.
-     */
-    private val openTradeScreen = object : CoreUIAPI {
-        override fun getTradeMode(): CoreUITradeMode = CoreUITradeMode.OPEN
+    // CoreUIAPI extends UIPanelAPI as of 0.98.5a. The game forbids reflection-based proxies.
+    private val openTradeScreen: CoreUIAPI by lazy {
+        object : CoreUIAPI, UIPanelAPI by Global.getSettings().createCustom(1f, 1f, null) {
+            override fun getTradeMode(): CoreUITradeMode = CoreUITradeMode.OPEN
 
-        override fun getHintPanel(): HintPanelAPI = throw UnsupportedOperationException("no hint panel")
+            override fun getHintPanel(): HintPanelAPI = throw UnsupportedOperationException("no hint panel")
+        }
     }
 
     /** Markets an order may buy at. */
     fun markets(): List<MarketAPI> = Markets.tradeable(playerFaction)
 
     /** The submarkets of [market] an order may buy at. */
-    fun submarkets(market: MarketAPI): List<SubmarketAPI> = market.submarketsCopy.filter { sub ->
+    fun submarkets(market: MarketAPI, allowBlackMarkets: Boolean): List<SubmarketAPI> = market.submarketsCopy.filter { sub ->
         val plugin = sub.plugin
         when {
-            plugin.isBlackMarket || plugin.isHidden || plugin.isFreeTransfer -> false
+            plugin.isHidden || plugin.isFreeTransfer -> false
+            plugin is BlackMarketPlugin -> allowBlackMarkets
+            plugin.isBlackMarket -> false
             plugin !is OpenMarketPlugin && plugin !is MilitarySubmarketPlugin -> false
             else -> try {
                 plugin.isEnabled(openTradeScreen)
@@ -98,66 +109,80 @@ object Stock {
      * Brings the stock of [market] up to date, as the game does when the player opens its trade screen;
      * weapons and ships are restocked only once their interval has passed.
      */
-    fun refresh(market: MarketAPI) {
-        for (sub in submarkets(market)) {
-            // Some mods' listeners assume the player is docked; one failing must not cost the others their stock.
-            try {
-                sub.plugin.updateCargoPrePlayerInteraction()
-                ListenerUtil.reportSubmarketCargoAndShipsUpdated(sub)
-            } catch (e: RuntimeException) {
-                log.warn("Could not refresh ${sub.specId} at ${market.id}", e)
-            }
+    fun refresh(market: MarketAPI, allowBlackMarkets: Boolean) {
+        for (sub in submarkets(market, allowBlackMarkets)) refresh(sub)
+    }
+
+    private fun refresh(sub: SubmarketAPI) {
+        // Some mods' listeners assume the player is docked; one failing must not cost the others their stock.
+        try {
+            sub.plugin.updateCargoPrePlayerInteraction()
+            ListenerUtil.reportSubmarketCargoAndShipsUpdated(sub)
+        } catch (e: RuntimeException) {
+            log.warn("Could not refresh ${sub.specId} at ${sub.market.id}", e)
         }
     }
 
-    /** Refreshes every market and lists what they sell; days are measured from [fleet]. */
+    /** Refreshes open and military stock and measures travel from [fleet] once for both catalogs. */
     fun scan(fleet: CampaignFleetAPI): StockListing {
-        val daysTo = HashMap<String, Float>()
+        val markets = markets()
+        val daysTo = markets.associate { it.id to RouteLocationCalculator.getTravelDays(fleet, it.primaryEntity) }
+        val legal = catalog(markets, daysTo)
+        return StockListing(legal) { catalog(markets, daysTo, legal) }
+    }
+
+    private fun catalog(markets: List<MarketAPI>, daysTo: Map<String, Float>, legal: StockCatalog? = null): StockCatalog {
+        val black = legal != null
         val goodsOffers = LinkedHashMap<CargoKey, MutableList<Offer>>()
         val samples = HashMap<CargoKey, CargoStackAPI>()
         val ships = LinkedHashMap<String, ShipListing>()
         val started = System.nanoTime()
-        for (market in markets()) {
-            refresh(market)
-            daysTo[market.id] = RouteLocationCalculator.getTravelDays(fleet, market.primaryEntity)
-            for (sub in submarkets(market)) {
+        for (market in markets) {
+            for (sub in submarkets(market, allowBlackMarkets = black)) {
+                if (sub.blackMarket != black) continue
+                refresh(sub)
                 val cargo = sub.cargo
                 for (stack in cargo.stacksCopy) {
                     val key = CargoRules.keyOf(stack) ?: continue
                     if (stack.size < 1f || !mayBuy(sub, stack)) continue
                     val price = if (key.kind == CargoKind.COMMODITY) commodityPrice(market, sub, key.id, 1f) else itemUnitPrice(stack, sub)
-                    goodsOffers.getOrPut(key) { ArrayList() } += Offer(market.id, sub.specId, OrderLine.goodsLineId(key), stack.size.toInt(), price)
+                    goodsOffers.getOrPut(key) { ArrayList() } += Offer(
+                        market.id, sub.specId, OrderLine.goodsLineId(key), stack.size.toInt(), price, sub.blackMarket,
+                    )
                     samples.putIfAbsent(key, stack)
                 }
                 for (member in cargo.mothballedShips?.membersListCopy.orEmpty()) {
                     if (sub.plugin.isIllegalOnSubmarket(member, TransferAction.PLAYER_BUY)) continue
                     ships[OrderLine.shipLineId(member.id)] = ShipListing(
-                        member, market.id, market.name, sub.specId, shipPrice(member, sub), DModManager.getNumDMods(member.variant),
+                        member, market.id, market.name, sub.specId, shipPrice(member, sub), DModManager.getNumDMods(member.variant), sub.blackMarket,
                     )
                 }
             }
         }
-        val goods = LinkedHashMap<String, GoodsListing>()
-        val entries = ArrayList<CatalogEntry>()
-        for ((key, offers) in goodsOffers) {
-            val stack = samples.getValue(key)
-            val listing = GoodsListing(key, sampleCargo(key), stack.displayName, unitRoom(key), offers)
+        val goods = LinkedHashMap(legal?.goods.orEmpty())
+        val entries = legal?.entries.orEmpty().associateByTo(LinkedHashMap()) { it.lineId }
+        for ((key, added) in goodsOffers) {
             val lineId = OrderLine.goodsLineId(key)
+            val stack = samples.getValue(key)
+            val prior = goods[lineId]
+            val listing = prior?.copy(offers = prior.offers + added)
+                ?: GoodsListing(key, sampleCargo(key), stack.displayName, unitRoom(key), added)
+            val offers = listing.offers
             goods[lineId] = listing
-            entries += CatalogEntry(
-                lineId, tabOf(stack), listing.name, searchText(stack),
-                offers.minOf { it.unitPrice }, offers.sumOf { it.available }, offers.map { it.marketId }.distinct().size,
-                offers.minOf { daysTo.getValue(it.marketId) },
+            val price = entries[lineId]?.unitPrice ?: added.minOf { it.unitPrice }
+            entries[lineId] = CatalogEntry(
+                lineId, tabOf(stack), listing.name, searchText(stack), price, offers.sumOf { it.available },
+                offers.map { it.marketId }.distinct().size, offers.minOf { daysTo.getValue(it.marketId) },
             )
         }
         for ((lineId, ship) in ships) {
-            entries += CatalogEntry(
+            entries[lineId] = CatalogEntry(
                 lineId, CatalogTab.SHIPS, shipName(ship.member), searchText(ship.member),
                 ship.price, 1, 1, daysTo.getValue(ship.marketId),
             )
         }
         log.info("Scanned ${daysTo.size} markets in ${(System.nanoTime() - started) / 1_000_000} ms")
-        return StockListing(entries, goods, ships, daysTo)
+        return StockCatalog(entries.values.toList(), goods, legal?.ships.orEmpty() + ships, daysTo)
     }
 
     /**
@@ -165,21 +190,23 @@ object Stock {
      * would sell: what is still wanted, as far as it fits into [room]. A ship line is offered its own ship
      * while that is listed, otherwise the cheapest ship of the same base hull at each submarket.
      */
-    fun offers(lines: Collection<OrderLine>, room: CargoRoom, markets: Collection<MarketAPI> = markets()): List<Offer> {
+    fun offers(lines: Collection<OrderLine>, room: CargoRoom, allowBlackMarkets: Boolean): List<Offer> {
         val open = lines.filter { it.open > 0 }
         if (open.isEmpty()) return emptyList()
         val fits = open.associate { line -> line.id to (line.key?.let { PurchasePlanner.unitsFitting(room, unitRoom(it)) } ?: Int.MAX_VALUE) }
         // Ships another line picked are not anyone's replacement.
         val picked = lines.filter { it.isShip }.map { it.itemId }.toSet()
-        val listed = open.filter { it.isShip && listedShip(it) != null }.map { it.id }.toSet()
+        val listed = open.filter { it.isShip && listedShip(it, allowBlackMarkets) != null }.map { it.id }.toSet()
         val out = ArrayList<Offer>()
-        for (market in markets) {
-            for (sub in submarkets(market)) {
+        for (market in markets()) {
+            for (sub in submarkets(market, allowBlackMarkets)) {
                 for (line in open) {
                     val offer = when {
                         !line.isShip -> goodsOffer(market, sub, line, fits.getValue(line.id))
                         line.id in listed -> listedOffer(market, sub, line)
-                        else -> replacement(market, sub, line, picked)?.let { (_, price) -> Offer(market.id, sub.specId, line.id, 1, price) }
+                        else -> replacement(sub, line, picked)?.let { (_, price) ->
+                            Offer(market.id, sub.specId, line.id, 1, price, sub.blackMarket, replacement = true)
+                        }
                     }
                     offer?.let { out += it }
                 }
@@ -189,9 +216,9 @@ object Stock {
     }
 
     /** The ship [line] names, where it is listed, while the player may buy it there. */
-    fun listedShip(line: OrderLine): Pair<SubmarketAPI, FleetMemberAPI>? {
+    fun listedShip(line: OrderLine, allowBlackMarkets: Boolean): Pair<SubmarketAPI, FleetMemberAPI>? {
         val market = Markets.byId(line.marketId) ?: return null
-        for (sub in submarkets(market)) {
+        for (sub in submarkets(market, allowBlackMarkets)) {
             val member = ship(sub, line.itemId) ?: continue
             return if (sub.plugin.isIllegalOnSubmarket(member, TransferAction.PLAYER_BUY)) null else sub to member
         }
@@ -202,11 +229,11 @@ object Stock {
         if (line.marketId != market.id) return null
         val member = ship(sub, line.itemId) ?: return null
         if (sub.plugin.isIllegalOnSubmarket(member, TransferAction.PLAYER_BUY)) return null
-        return Offer(market.id, sub.specId, line.id, 1, shipPrice(member, sub))
+        return Offer(market.id, sub.specId, line.id, 1, shipPrice(member, sub), sub.blackMarket)
     }
 
     /** The cheapest ship of [line]'s base hull at [sub] the player may buy, and its price; ships in [picked] excluded. */
-    fun replacement(market: MarketAPI, sub: SubmarketAPI, line: OrderLine, picked: Set<String>): Pair<FleetMemberAPI, Float>? =
+    fun replacement(sub: SubmarketAPI, line: OrderLine, picked: Set<String>): Pair<FleetMemberAPI, Float>? =
         sub.cargo.mothballedShips?.membersListCopy.orEmpty()
             .filter { it.hullSpec.baseHullId == line.data && it.id !in picked && !sub.plugin.isIllegalOnSubmarket(it, TransferAction.PLAYER_BUY) }
             .map { it to shipPrice(it, sub) }
@@ -223,7 +250,7 @@ object Stock {
         } else {
             itemUnitPrice(stack, sub)
         }
-        return Offer(market.id, sub.specId, line.id, available, price)
+        return Offer(market.id, sub.specId, line.id, available, price, sub.blackMarket)
     }
 
     /** The price of [quantity] units of the goods of [stack] at [sub], tariff included. */
@@ -260,7 +287,8 @@ object Stock {
 
     fun shipPrice(member: FleetMemberAPI, sub: SubmarketAPI): Float = member.baseBuyValue * (1f + tariff(sub))
 
-    private fun tariff(sub: SubmarketAPI): Float = sub.tariff.coerceIn(0f, 1f)
+    private fun tariff(sub: SubmarketAPI): Float =
+        if (sub.blackMarket) BlackMarketTariff.withTransponder(sub.market) else sub.tariff.coerceIn(0f, 1f)
 
     // --- names and search ------------------------------------------------------------------------
 

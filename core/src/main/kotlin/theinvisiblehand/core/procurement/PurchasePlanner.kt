@@ -10,11 +10,13 @@ data class Offer(
     val lineId: String,
     val available: Int,
     val unitPrice: Float,
+    val blackMarket: Boolean = false,
+    val replacement: Boolean = false,
 )
 
 /**
  * What is still to buy of one line. [unitRoom] is the room one unit takes aboard (none for a towed ship);
- * [marketId] is set for a ship, which can only be bought where it was listed.
+ * [marketId] fixes a listed ship to its seller. Replacements can come from anywhere.
  */
 data class Want(
     val lineId: String,
@@ -56,10 +58,9 @@ class PlannedRoute(
 }
 
 /**
- * Picks the markets that buy an order cheapest, counting each detour at [costPerDay] and [costPerLy],
- * and the order to visit them in. A heuristic for the travelling purchaser problem: ships fix their
- * markets first; then each line, in the player's order, takes the offer whose price per unit plus its
- * share of the detour is lowest, until it is filled; a final 2-opt pass shortens the route.
+ * Listed ships fix their stops first. Goods and replacements take the cheapest legal offer including
+ * its share of the detour, turning to black markets only once the legal stock runs out. A final 2-opt
+ * pass shortens the route.
  */
 class PurchasePlanner(
     private val travel: TravelTimes,
@@ -84,7 +85,9 @@ class PurchasePlanner(
         fun buy(offer: Offer, quantity: Int) {
             stock[offer] = stock.getValue(offer) - quantity
             if (offer.marketId !in route) insert(route, offer.marketId, endMarketId)
-            bought.getOrPut(offer.marketId) { ArrayList() } += PlannedPurchase(offer.lineId, offer.submarketId, quantity, offer.unitPrice)
+            bought.getOrPut(offer.marketId) { ArrayList() } += PlannedPurchase(
+                offer.lineId, offer.submarketId, quantity, offer.unitPrice, offer.blackMarket, offer.replacement,
+            )
             goodsCost += offer.unitPrice * quantity
         }
 
@@ -100,13 +103,13 @@ class PurchasePlanner(
             var left = minOf(want.quantity, fits)
             if (want.quantity > fits) noRoom[want.lineId] = want.quantity - fits
             while (left > 0) {
-                val best = byLine[want.lineId].orEmpty()
-                    .filter { stock.getOrDefault(it, 0) > 0 }
-                    .minByOrNull { offer ->
-                        val take = minOf(left, stock.getValue(offer))
-                        val detour = if (offer.marketId in route) 0f else insertion(route, offer.marketId, endMarketId).second
-                        offer.unitPrice + detour / take
-                    }
+                val available = byLine[want.lineId].orEmpty().filter { stock.getOrDefault(it, 0) > 0 }
+                val legal = available.filterNot { it.blackMarket }
+                val best = legal.ifEmpty { available }.minByOrNull { offer ->
+                    val take = minOf(left, stock.getValue(offer))
+                    val detour = if (offer.marketId in route) 0f else insertion(route, offer.marketId, endMarketId).second
+                    offer.unitPrice + detour / take
+                }
                 if (best == null) {
                     unsold[want.lineId] = left
                     break

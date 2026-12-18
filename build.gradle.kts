@@ -74,6 +74,19 @@ dependencies {
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
+// Only the Java bribe calculation needs 0.98.5a signatures missing from 0.98a. Keep the declarations
+// off the Kotlin and runtime classpaths and out of the mod jar.
+val compileExtendedApi by tasks.registering(JavaCompile::class) {
+    source("src/extendedApi")
+    classpath = files(starsectorCoreDir.resolve("starfarer.api.jar"))
+    destinationDirectory.set(layout.buildDirectory.dir("extendedApi"))
+    options.release.set(17)
+}
+
+tasks.compileJava {
+    classpath = files(compileExtendedApi) + classpath
+}
+
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
     dependsOn(extractLunaLibJar)
 }
