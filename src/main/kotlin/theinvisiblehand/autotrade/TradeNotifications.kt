@@ -65,6 +65,7 @@ class TradeNotifications(private val intelFor: (String) -> AutoTradeIntel?) : Ag
     private fun offloaded(fleet: TradeFleet, e: AgentEvent.Offloaded) = titled(fleet).apply {
         marketLine(e.marketId)
         Text.line(this, "notify.offloaded", listOf(Text.credits(e.revenue) to hl()))
+        blackMarketLine(e.blackMarketGoods)
         Text.line(this, "notify.addedToIncome", emptyList())
     }
 
@@ -87,6 +88,9 @@ class TradeNotifications(private val intelFor: (String) -> AutoTradeIntel?) : Ag
             summary.underwayFleetIds.isNotEmpty() ->
                 Text.line(message, "notify.summary.noSalesUnderway", listOf(summary.underwayFleetIds.size to hl()))
             else -> Text.line(message, "notify.summary.noSales", emptyList())
+        }
+        if (summary.blackMarketSales > 0f) {
+            Text.line(message, "intel.blackMarketSales", listOf(Text.credits(summary.blackMarketSales) to hl()))
         }
         val best = summary.bestFleetId
         if (best != null && summary.fleets > 1) {
@@ -114,13 +118,20 @@ class TradeNotifications(private val intelFor: (String) -> AutoTradeIntel?) : Ag
     private fun MessageIntel.goodsLine(singleKey: String, mixedKey: String, goods: List<Goods>, price: Float) {
         val single = goods.singleOrNull()
         if (single != null) {
+            val name = Text.commodityName(single.commodityId)
+            val label = if (single.blackMarket) Text.format("proc.blackMarket", name) else name
             Text.line(
                 this, singleKey,
-                listOf(units(single.quantity) to hl(), Text.commodityName(single.commodityId) to hl(), Text.credits(price) to hl()),
+                listOf(units(single.quantity) to hl(), label to hl(), Text.credits(price) to hl()),
             )
         } else {
             Text.line(this, mixedKey, listOf(goods.size to hl(), units(goods.sumOf { it.quantity }) to hl(), Text.credits(price) to hl()))
+            blackMarketLine(goods.filter { it.blackMarket }.map { it.commodityId })
         }
+    }
+
+    private fun MessageIntel.blackMarketLine(ids: List<String>) {
+        if (ids.isNotEmpty()) Text.line(this, "notify.blackMarket", listOf(ids.joinToString(", ", transform = Text::commodityName) to hl()))
     }
 
     private fun MessageIntel.marketLine(marketId: String) =

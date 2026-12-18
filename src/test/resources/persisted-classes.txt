@@ -13,7 +13,7 @@ theinvisiblehand.procurement.TowedShips: holds
 theinvisiblehand.transfer.TransferManager: orders +standing
 theinvisiblehand.transfer.TransferTask: actionText previousTask
 theinvisiblehand.transfer.TransferIntel: orderId fleetName endKey result
-theinvisiblehand.autotrade.TradeReportLine: fleetId sales salesCost offloaded unsold
+theinvisiblehand.autotrade.TradeReportLine: fleetId sales salesCost offloaded unsold blackMarketSales
 theinvisiblehand.autotrade.TradeReportTooltip:
 theinvisiblehand.abilities.LootDispatchAbilityPlugin:
 theinvisiblehand.TIHTradeCoordinator:

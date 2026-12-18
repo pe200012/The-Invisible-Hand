@@ -8,10 +8,12 @@ import com.fs.starfarer.api.impl.campaign.ids.Tags
 import com.fs.starfarer.api.impl.campaign.intel.BaseIntelPlugin
 import com.fs.starfarer.api.ui.Alignment
 import com.fs.starfarer.api.ui.Fonts
+import com.fs.starfarer.api.ui.IntelUIAPI
 import com.fs.starfarer.api.ui.SectorMapAPI
 import com.fs.starfarer.api.ui.TooltipMakerAPI
 import com.fs.starfarer.api.util.Misc
 import theinvisiblehand.config.ModSettings
+import theinvisiblehand.core.autotrade.AgentPhase
 import theinvisiblehand.core.autotrade.AutoTradeAgent
 import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.Fleets
@@ -89,18 +91,50 @@ class AutoTradeIntel(val fleetId: String, fleetName: String) : BaseIntelPlugin()
 
         heading(info, "intel.section.status")
         info.addPara(ActivityText.forAgent(a), opad)
+        val blackLots = a.leg?.lots.orEmpty().filter {
+            when (a.phase) {
+                AgentPhase.TO_SOURCE -> it.blackMarketBuy
+                AgentPhase.TO_DEST -> it.blackMarketSale
+                else -> false
+            }
+        }
+        if (blackLots.isNotEmpty()) {
+            Text.para(info, pad, "notify.blackMarket", blackLots.joinToString(", ") { Text.commodityName(it.commodityId) })
+        }
         if (a.unsettledCost > 0f) Text.para(info, pad, "intel.onAccount", Text.credits(a.unsettledCost))
         Text.para(info, pad, "intel.minProfit", Text.credits(ModSettings.current.search.minProfitPerDay))
 
+        info.addPara(Text.get("intel.playerTrade"), opad)
+        if (fleet != null) {
+            val faction = Global.getSector().playerFaction
+            val toggle = info.addAreaCheckbox(
+                Text.get("intel.blackMarkets"), BUTTON_BLACK_MARKETS, faction.baseUIColor, faction.darkUIColor,
+                faction.brightUIColor, width, 20f, opad,
+            )
+            toggle.isChecked = AutoTradeManager.get().allowsBlackMarkets(fleet)
+            info.addTooltipToPrevious(object : TooltipMakerAPI.TooltipCreator {
+                override fun isTooltipExpandable(tooltipParam: Any?) = false
+
+                override fun getTooltipWidth(tooltipParam: Any?) = 350f
+
+                override fun createTooltip(tooltip: TooltipMakerAPI, expanded: Boolean, tooltipParam: Any?) {
+                    tooltip.addPara(Text.get("intel.blackMarketsTip"), 0f)
+                }
+            }, TooltipMakerAPI.TooltipLocation.BELOW)
+        }
+
         heading(info, "intel.section.statistics")
         Text.para(info, opad, "intel.totalProfit", Text.credits(a.totalProfit.toFloat()))
+        if (a.blackMarketSales > 0) Text.para(info, pad, "intel.blackMarketSales", Text.credits(a.blackMarketSales.toFloat()))
         TradeReport.pending(fleetId)?.let {
             val color = if (it >= 0f) Misc.getPositiveHighlightColor() else Misc.getNegativeHighlightColor()
             Text.para(info, pad, "intel.month", listOf(Text.credits(it) to color))
         }
         Text.para(info, pad, "intel.tradesCompleted", a.tradesCompleted)
         a.bestTrade?.let {
-            Text.para(info, pad, "intel.bestTrade", Text.commodityName(it.commodityId), it.sourceName, it.destName, Text.credits(it.profit))
+            val source = if (it.blackMarketBuy) Text.format("proc.blackMarket", it.sourceName) else it.sourceName
+            val dest = if (it.blackMarketSale) Text.format("proc.blackMarket", it.destName) else it.destName
+            Text.para(info, pad, "intel.bestTrade", Text.commodityName(it.commodityId), source, dest, Text.credits(it.profit))
         }
         val history = a.tradeHistory
         a.averageProfit(CampaignClock)?.let {
@@ -116,7 +150,11 @@ class AutoTradeIntel(val fleetId: String, fleetName: String) : BaseIntelPlugin()
         val entries = history.takeLast(ModSettings.current.behavior.historyDisplayCount).asReversed()
         val columns = listOf(
             entries.map { Text.commodityName(it.commodityId) },
-            entries.map { Text.format("intel.routeCell", it.sourceName, it.destName) },
+            entries.map {
+                val source = if (it.blackMarketBuy) "*${it.sourceName}" else it.sourceName
+                val dest = if (it.blackMarketSale) "*${it.destName}" else it.destName
+                Text.format("intel.routeCell", source, dest)
+            },
             entries.map { Misc.getWithDGS(it.quantity.toFloat()) },
             entries.map { Text.credits(it.profit) },
         )
@@ -137,6 +175,16 @@ class AutoTradeIntel(val fleetId: String, fleetName: String) : BaseIntelPlugin()
             )
         }
         info.addTable("", 0, opad)
+        if (entries.any { it.blackMarketBuy || it.blackMarketSale }) info.addPara(Text.get("intel.blackMarketKey"), pad)
+    }
+
+    override fun doesButtonHaveConfirmDialog(buttonId: Any?) = false
+
+    override fun buttonPressConfirmed(buttonId: Any?, ui: IntelUIAPI) {
+        if (buttonId != BUTTON_BLACK_MARKETS || stopReasonKey != null) return
+        val fleet = Fleets.byId(fleetId) ?: return
+        val manager = AutoTradeManager.get()
+        manager.setBlackMarkets(fleet, !manager.allowsBlackMarkets(fleet))
     }
 
     /**
@@ -174,6 +222,7 @@ class AutoTradeIntel(val fleetId: String, fleetName: String) : BaseIntelPlugin()
 
     companion object {
         private const val serialVersionUID = 1L
+        private const val BUTTON_BLACK_MARKETS = "tih_auto_trade_black_markets"
 
         /** Room a table cell needs beside its text. */
         private const val CELL_PADDING = 16f

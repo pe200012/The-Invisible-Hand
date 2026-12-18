@@ -3,6 +3,7 @@ package theinvisiblehand
 import com.thoughtworks.xstream.XStream
 import com.thoughtworks.xstream.io.xml.DomDriver
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -10,6 +11,7 @@ import theinvisiblehand.core.autotrade.AgentPhase
 import theinvisiblehand.core.autotrade.AutoTradeAgent
 import theinvisiblehand.core.autotrade.PlannedLeg
 import theinvisiblehand.core.autotrade.PlannedLot
+import theinvisiblehand.core.autotrade.TradeHistoryEntry
 import theinvisiblehand.core.dispatch.CarrierKind
 import theinvisiblehand.core.dispatch.CargoKey
 import theinvisiblehand.core.dispatch.CargoKind
@@ -183,15 +185,35 @@ class SaveCompatibilityTest {
     }
 
     @Test
-    fun `a leg with several commodities survives a save and load`() {
+    fun `a mixed leg keeps each planned sale venue on load`() {
         val xs = gameLikeXStream()
-        val leg = PlannedLeg("a", "b", listOf(PlannedLot("food", 500, 5_000f), PlannedLot("metals", 300, 6_000f)), 26_000f, 15_000f, 4f)
+        val lots = listOf(PlannedLot("food", 500, 5_000f, blackMarketBuy = true), PlannedLot("metals", 300, 6_000f, blackMarketSale = true))
+        val leg = PlannedLeg("a", "b", lots, 26_000f, 15_000f, 4f)
         val agent = AutoTradeAgent("f", AgentPhase.TO_DEST, startedAt = 0L).apply { restoreFromLegacy(leg, 11_000f, 0.0, 0, emptyList()) }
 
         val copy = xs.fromXML(xs.toXML(agent)) as AutoTradeAgent
 
         assertEquals(mapOf("food" to 500, "metals" to 300), copy.leg!!.goods())
         assertEquals(11_000f, copy.leg!!.buyCost)
+        assertEquals(lots, copy.leg!!.lots)
+    }
+
+    @Test
+    fun `old cargo and receipts carry no black market trades`() {
+        val xs = gameLikeXStream()
+        val lot = xs.fromXML("<theinvisiblehand.core.autotrade.PlannedLot><commodityId>food</commodityId></theinvisiblehand.core.autotrade.PlannedLot>") as PlannedLot
+        val entry = xs.fromXML("<theinvisiblehand.core.autotrade.TradeHistoryEntry/>") as TradeHistoryEntry
+        val report = xs.fromXML("<theinvisiblehand.autotrade.TradeReportLine><sales>600.0</sales></theinvisiblehand.autotrade.TradeReportLine>") as TradeReportLine
+
+        assertFalse(lot.blackMarketBuy || lot.blackMarketSale)
+        assertFalse(entry.blackMarketBuy || entry.blackMarketSale)
+        assertEquals(0f, report.blackMarketSales)
+        report.addSale(300f, 90f, 200f)
+        report.addOffload(120f, 70f)
+        val copy = xs.fromXML(xs.toXML(report)) as TradeReportLine
+        assertEquals(270f, copy.blackMarketSales)
+        assertEquals(900f, copy.sales)
+        assertEquals(120f, copy.offloaded)
     }
 
     @Test
@@ -205,6 +227,7 @@ class SaveCompatibilityTest {
 
         assertEquals(AgentPhase.EVALUATING, agent.phase)
         assertNotNull(agent.tradeHistory)
+        assertEquals(0.0, agent.blackMarketSales)
         assertEquals(DispatchStage.STANDING_DOWN, record.stage)
         assertEquals(0, record.manifestUnits())
     }

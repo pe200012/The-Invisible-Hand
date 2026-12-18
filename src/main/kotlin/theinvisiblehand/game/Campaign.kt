@@ -156,11 +156,17 @@ object Markets {
     fun tariff(market: MarketAPI): Float =
         (market.getSubmarket(Submarkets.SUBMARKET_OPEN)?.tariff ?: market.tariff.modifiedValue).coerceIn(0f, 1f)
 
-    /** The cost of buying [quantity] of [commodityId] at [market]'s open market, tariff included when [withTariff]. */
-    fun buyPrice(market: MarketAPI, commodityId: String, quantity: Float, withTariff: Boolean): Float =
-        market.getSupplyPrice(commodityId, quantity.toDouble(), true) * (1f + if (withTariff) tariff(market) else 0f)
+    private fun rate(market: MarketAPI, withTariff: Boolean, blackMarket: Boolean): Float = when {
+        !withTariff -> 0f
+        blackMarket -> BlackMarketTariff.withTransponder(market)
+        else -> tariff(market)
+    }
 
-    /** The proceeds of selling [quantity] of [commodityId] at [market]'s open market, after tariff when [withTariff]. */
-    fun sellPrice(market: MarketAPI, commodityId: String, quantity: Float, withTariff: Boolean): Float =
-        market.getDemandPrice(commodityId, quantity.toDouble(), true) * (1f - if (withTariff) tariff(market) else 0f)
+    /** Both venues share the supply price. [withTariff] covers the open market tariff or the black market bribe. */
+    fun buyPrice(market: MarketAPI, commodityId: String, quantity: Float, withTariff: Boolean, blackMarket: Boolean = false): Float =
+        market.getSupplyPrice(commodityId, quantity.toDouble(), true) * (1f + rate(market, withTariff, blackMarket))
+
+    /** Proceeds after the venue's cut. Loot dispatch always uses the open market. */
+    fun sellPrice(market: MarketAPI, commodityId: String, quantity: Float, withTariff: Boolean, blackMarket: Boolean = false): Float =
+        market.getDemandPrice(commodityId, quantity.toDouble(), true) * (1f - rate(market, withTariff, blackMarket))
 }

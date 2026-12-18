@@ -15,8 +15,6 @@ import com.fs.starfarer.api.campaign.econ.SubmarketAPI
 import com.fs.starfarer.api.fleet.FleetMemberAPI
 import com.fs.starfarer.api.impl.campaign.fleets.RouteLocationCalculator
 import com.fs.starfarer.api.impl.campaign.intel.MessageIntel
-import com.fs.starfarer.api.impl.campaign.shared.PlayerTradeDataForSubmarket
-import com.fs.starfarer.api.impl.campaign.shared.SharedData
 import com.fs.starfarer.api.util.IntervalUtil
 import com.fs.starfarer.api.util.Misc
 import theinvisiblehand.autotrade.AutoTradeManager
@@ -42,6 +40,7 @@ import theinvisiblehand.game.Markets
 import theinvisiblehand.game.NexBridge
 import theinvisiblehand.game.PlayerTreasury
 import theinvisiblehand.game.StarsectorTradeMarkets
+import theinvisiblehand.game.TradeBooks
 import theinvisiblehand.game.TravelCache
 import theinvisiblehand.logistics.Handover
 import theinvisiblehand.logistics.Hauls
@@ -558,50 +557,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         transaction.creditValue = -receipt.total
         transaction.bought = receipt.bought
         transaction.shipsBought.addAll(receipt.ships)
-        val sub = receipt.sub
-        val tracker = if (sub.plugin.isParticipatesInEconomy && !Global.getSector().playerFleet.isTransponderOn) {
-            SharedData.getData().playerActivityTracker.getPlayerTradeData(sub)
-        } else {
-            null
-        }
-        // Reporting consumes the player's recent sales, so net them out before either listener runs.
-        val missing = if (tracker == null) 0f else {
-            tradeImpact(receipt, tracker) * (1f - Global.getSettings().getFloat("transponderOffMarketAwarenessMult"))
-        }
-        try {
-            sub.plugin.reportPlayerMarketTransaction(transaction)
-            Global.getSector().reportPlayerMarketTransaction(transaction)
-        } catch (e: RuntimeException) {
-            log.warn("A listener failed on the procurement purchase at ${market.id}", e)
-        }
-        if (tracker != null) {
-            tracker.totalPlayerTradeValue += missing
-            tracker.accumulatedPlayerTradeValueForPositive += missing
-            tracker.accumulatedPlayerTradeValueForNegative += missing
-        }
-    }
-
-    /** The vanilla tracker reads the player's transponder even though the task group's is always on. */
-    private fun tradeImpact(receipt: Receipt, tracker: PlayerTradeDataForSubmarket): Float {
-        var impact = 0f
-        val soldGoods = tracker.recentPlayerSold.createCopy()
-        for (stack in receipt.bought.stacksCopy) {
-            val quantity = stack.size - soldGoods.getQuantity(stack.type, stack.data)
-            soldGoods.removeItems(stack.type, stack.data, stack.size)
-            impact += PlayerTradeDataForSubmarket.computeImpactOfHavingAlreadyBought(
-                receipt.sub.market, stack.type, stack.data, stack.baseValuePerUnit.toFloat(), quantity,
-            )
-        }
-        if (receipt.ships.isEmpty()) return impact
-        val mult = Global.getSettings().getFloat("economyPlayerTradeImpactMult")
-        val sold = tracker.recentlyPlayerSoldShips.associate { it.variantId to it.numShips }.toMutableMap()
-        for (sale in receipt.ships) {
-            val id = sale.member.variant.hullSpec.hullId
-            val offset = minOf(1f, sold[id] ?: 0f)
-            impact += sale.price * mult * (1f - offset)
-            if (offset > 0f) sold[id] = sold.getValue(id) - offset
-        }
-        return impact
+        TradeBooks.reportProcurement(transaction)
     }
 
     // --- towing --------------------------------------------------------------------------------

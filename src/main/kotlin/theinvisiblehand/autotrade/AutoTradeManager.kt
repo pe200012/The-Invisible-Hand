@@ -107,6 +107,13 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
         if (market == null) memory.unset(MEM_IDLE_MARKET) else memory.set(MEM_IDLE_MARKET, market.id)
     }
 
+    fun allowsBlackMarkets(fleet: CampaignFleetAPI): Boolean = fleet.memoryWithoutUpdate.getBoolean(MEM_BLACK_MARKETS)
+
+    fun setBlackMarkets(fleet: CampaignFleetAPI, allowed: Boolean) {
+        val memory = fleet.memoryWithoutUpdate
+        if (allowed) memory.set(MEM_BLACK_MARKETS, true) else memory.unset(MEM_BLACK_MARKETS)
+    }
+
     fun stop(fleetId: String, reason: StopReason) {
         val agent = agents.remove(fleetId) ?: return
         agent.stop(runtime().ledger)
@@ -157,6 +164,7 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
                 events = rt.notifications,
                 diagnosticsLog = { f, d -> log.info("${f.name}: no route; $d") },
                 windDown = Logistics.waitsFor(fleet.id),
+                allowBlackMarkets = allowsBlackMarkets(fleet),
             )
             val started = System.nanoTime()
             try {
@@ -204,6 +212,8 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
 
         /** Fleet memory: the id of the market set as the task group's idle location. Outlives auto-trading. */
         const val MEM_IDLE_MARKET = "\$tih_idle_market"
+
+        private const val MEM_BLACK_MARKETS = "\$tih_auto_trade_black_markets"
 
         /** Updates at least this slow are logged; route planning is the expensive part. */
         private const val SLOW_TICK_MILLIS = 20L

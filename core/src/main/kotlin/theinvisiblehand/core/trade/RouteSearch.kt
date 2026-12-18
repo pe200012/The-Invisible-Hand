@@ -10,6 +10,8 @@ data class Lot(
     val quantity: Int,
     val buyCost: Float,
     val sellRevenue: Float,
+    val blackMarketBuy: Boolean = false,
+    val blackMarketSale: Boolean = false,
 ) {
     val margin: Float get() = sellRevenue - buyCost
 }
@@ -98,6 +100,7 @@ class RouteSearch(
     private val logistics: FleetLogistics,
     private val fuelUnitCost: Float,
     private val settings: SearchSettings,
+    private val allowBlackMarkets: Boolean = false,
 ) {
     private val markets: List<MarketView> = markets.filter { it.id !in settings.marketBlacklist }
     private val marketsById: Map<String, MarketView> = this.markets.associateBy { it.id }
@@ -107,6 +110,8 @@ class RouteSearch(
     }
 
     fun market(id: String): MarketView? = marketsById[id]
+
+    private fun MarketView.allowedQuote(id: String) = quote(id)?.takeIf { allowBlackMarkets || !it.blackMarket }
 
     /**
      * Returns up to [limit] legs ranked by risk-adjusted profit per day.
@@ -133,19 +138,19 @@ class RouteSearch(
             val sources: Collection<MarketView>
             val dests: Collection<MarketView>
             if (originMarket == null) {
-                val sellers = markets.filter { m -> m.quote(c)?.let { it.unitBuyPrice > 0f } == true && sourceLeft(m, c, flow) > 0 }
+                val sellers = markets.filter { m -> m.allowedQuote(c)?.let { it.unitBuyPrice > 0f } == true && sourceLeft(m, c, flow) > 0 }
                 if (sellers.isEmpty()) continue
                 sources = cheapestPlusNearest(sellers, c, nearestToOrigin, settings.maxSourcesPerCommodity) { m ->
-                    m.quote(c)?.let { it.unitBuyPrice > 0f } == true && sourceLeft(m, c, flow) > 0
+                    m.allowedQuote(c)?.let { it.unitBuyPrice > 0f } == true && sourceLeft(m, c, flow) > 0
                 }
                 dests = topDestinations(markets, c, flow).take(settings.maxDestsPerCommodity)
             } else {
-                val q = originMarket.quote(c) ?: continue
+                val q = originMarket.allowedQuote(c) ?: continue
                 if (q.unitBuyPrice <= 0f || sourceLeft(originMarket, c, flow) <= 0) continue
                 sources = listOf(originMarket)
                 val candidatesDests = topDestinations(markets.filter { it.id != originMarket.id }, c, flow)
                 dests = topPlusNearest(candidatesDests, settings.maxDestsPerCommodity, nearestToOrigin) { m ->
-                    m.quote(c)?.let { it.unitSellPrice > 0f } == true && destLeft(m, c, flow) > 0
+                    m.allowedQuote(c)?.let { it.unitSellPrice > 0f } == true && destLeft(m, c, flow) > 0
                 }
             }
             if (dests.isEmpty()) continue
@@ -191,14 +196,18 @@ class RouteSearch(
         val market = marketsById[marketId] ?: return null
         var revenue = 0f
         for ((c, quantity) in cargo) {
-            if (quantity <= 0 || (market.quote(c)?.unitSellPrice ?: 0f) <= 0f) continue
+            if (quantity <= 0 || (market.allowedQuote(c)?.unitSellPrice ?: 0f) <= 0f) continue
             revenue += prices.sellTotal(market.id, c, quantity)
         }
         if (revenue <= 0f) return null
         val days = travel.daysFromFleet(market.id)
-        val net = revenue - cargoCost - travelCost(travel.lyFromFleet(market.id))
+        val net = saleProfit(market.id, revenue, cargoCost)
         return SaleCandidate(market.id, revenue, net, net / max(days, 1f), max(days, 1f))
     }
+
+    /** An existing leg can still sell its cargo at a black market closed to new routes. */
+    fun saleProfit(marketId: String, revenue: Float, cargoCost: Float): Float =
+        revenue - cargoCost - travelCost(travel.lyFromFleet(marketId))
 
     private fun saleScore(sale: SaleCandidate): Float = if (sale.netProfit >= 0f) sale.profitPerDay else sale.netProfit
 
@@ -271,8 +280,8 @@ class RouteSearch(
         }
         val c = commodity.id
         if (source.id == dest.id) return reject("same_market")
-        val sourceQuote = source.quote(c) ?: return reject("no_quote")
-        val destQuote = dest.quote(c) ?: return reject("no_quote")
+        val sourceQuote = source.allowedQuote(c) ?: return reject("no_quote")
+        val destQuote = dest.allowedQuote(c) ?: return reject("no_quote")
         if (destQuote.unitSellPrice - sourceQuote.unitBuyPrice <= 0f) return reject("no_margin")
 
         val maxByCapacity = logistics.unitsFor(commodity)
@@ -297,7 +306,7 @@ class RouteSearch(
             quantity = max(priceTraded, min(quantity, imbalance))
             if (quantity <= 0) return reject("thin_price_margin")
         }
-        return Lot(c, quantity, buy(quantity), prices.sellTotal(dest.id, c, quantity))
+        return Lot(c, quantity, buy(quantity), prices.sellTotal(dest.id, c, quantity), sourceQuote.blackMarket, destQuote.blackMarket)
     }
 
     /** [lot] cut down to [maxUnits] and [budget]. Below its peak a lot earns less the smaller it is, so the largest that fits is best. */
@@ -308,7 +317,7 @@ class RouteSearch(
         var quantity = min(lot.quantity, maxUnits)
         if (quantity > 0 && buy(quantity) > budget) quantity = QuantitySearch.largest(quantity) { buy(it) <= budget }
         if (quantity <= 0) return null
-        return Lot(c, quantity, buy(quantity), prices.sellTotal(trip.dest.id, c, quantity))
+        return lot.copy(quantity = quantity, buyCost = buy(quantity), sellRevenue = prices.sellTotal(trip.dest.id, c, quantity))
     }
 
     /** 1 plus the bonuses for buying where [c] is in excess and selling where it is short. */
@@ -335,10 +344,10 @@ class RouteSearch(
     private fun sizeCap(size: Int): Int = size * size * settings.quantityQuadratic + size * settings.quantityLinear
 
     private fun excessLeft(m: MarketView, c: String, flow: FlowUsage): Int =
-        (m.quote(c)?.excess ?: 0).coerceAtLeast(0) - flow.excessUsed(m.id, c)
+        (m.allowedQuote(c)?.excess ?: 0).coerceAtLeast(0) - flow.excessUsed(m.id, c)
 
     private fun deficitLeft(m: MarketView, c: String, flow: FlowUsage): Int =
-        (m.quote(c)?.deficit ?: 0).coerceAtLeast(0) - flow.deficitUsed(m.id, c)
+        (m.allowedQuote(c)?.deficit ?: 0).coerceAtLeast(0) - flow.deficitUsed(m.id, c)
 
     /**
      * Units [m] can still sell: its excess, or up to its size cap when it has the goods, price trades are
@@ -346,21 +355,21 @@ class RouteSearch(
      */
     private fun sourceLeft(m: MarketView, c: String, flow: FlowUsage): Int {
         val fromExcess = excessLeft(m, c, flow)
-        if (settings.imbalancesOnly || m.quote(c)?.supplied != true || flow.excessUsed(m.id, c) > 0) return fromExcess
+        if (settings.imbalancesOnly || m.allowedQuote(c)?.supplied != true || flow.excessUsed(m.id, c) > 0) return fromExcess
         return maxOf(fromExcess, sizeCap(m.size))
     }
 
     /** Units [m] can still buy; the mirror of [sourceLeft] with shortage and demand. */
     private fun destLeft(m: MarketView, c: String, flow: FlowUsage): Int {
         val fromDeficit = deficitLeft(m, c, flow)
-        if (settings.imbalancesOnly || m.quote(c)?.demanded != true || flow.deficitUsed(m.id, c) > 0) return fromDeficit
+        if (settings.imbalancesOnly || m.allowedQuote(c)?.demanded != true || flow.deficitUsed(m.id, c) > 0) return fromDeficit
         return maxOf(fromDeficit, sizeCap(m.size))
     }
 
     private fun topDestinations(candidates: List<MarketView>, c: String, flow: FlowUsage): List<MarketView> =
         candidates
-            .filter { m -> m.quote(c)?.let { it.unitSellPrice > 0f } == true && destLeft(m, c, flow) > 0 }
-            .sortedByDescending { it.quote(c)!!.unitSellPrice }
+            .filter { m -> m.allowedQuote(c)?.let { it.unitSellPrice > 0f } == true && destLeft(m, c, flow) > 0 }
+            .sortedByDescending { it.allowedQuote(c)!!.unitSellPrice }
 
     /** The [count] cheapest sources plus up to [NEAREST_SAMPLES] of the nearest ones. */
     private fun cheapestPlusNearest(
@@ -370,7 +379,7 @@ class RouteSearch(
         count: Int,
         eligible: (MarketView) -> Boolean,
     ): Collection<MarketView> =
-        topPlusNearest(sources.sortedBy { it.quote(c)!!.unitBuyPrice }, count, nearest, eligible)
+        topPlusNearest(sources.sortedBy { it.allowedQuote(c)!!.unitBuyPrice }, count, nearest, eligible)
 
     private fun topPlusNearest(
         ranked: List<MarketView>,

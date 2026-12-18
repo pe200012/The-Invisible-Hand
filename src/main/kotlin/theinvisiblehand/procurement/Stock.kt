@@ -27,6 +27,7 @@ import theinvisiblehand.core.procurement.CatalogTab
 import theinvisiblehand.core.procurement.Offer
 import theinvisiblehand.core.procurement.OrderLine
 import theinvisiblehand.core.procurement.PurchasePlanner
+import theinvisiblehand.game.BlackMarketTariff
 import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.Markets
 import theinvisiblehand.text.Text

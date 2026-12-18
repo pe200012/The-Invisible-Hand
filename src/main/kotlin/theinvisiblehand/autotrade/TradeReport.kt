@@ -21,15 +21,15 @@ class TradeLedger(private val fleetName: (String) -> String?) : Ledger {
 
     // Whole credits, so that the tooltip's figures add up to the line's as the game displays them.
 
-    override fun bookSale(fleetId: String, revenue: Float, cost: Float) {
+    override fun bookSale(fleetId: String, revenue: Float, cost: Float, blackMarketSales: Float) {
         val r = whole(revenue)
         val c = whole(cost)
-        TradeReport.book(fleetId, fleetName(fleetId), r - c) { addSale(r, c) }
+        TradeReport.book(fleetId, fleetName(fleetId), r - c) { addSale(r, c, whole(blackMarketSales)) }
     }
 
-    override fun bookOffload(fleetId: String, revenue: Float) {
+    override fun bookOffload(fleetId: String, revenue: Float, blackMarketSales: Float) {
         val r = whole(revenue)
-        TradeReport.book(fleetId, fleetName(fleetId), r) { addOffload(r) }
+        TradeReport.book(fleetId, fleetName(fleetId), r) { addOffload(r, whole(blackMarketSales)) }
     }
 
     override fun bookUnsold(fleetId: String, cost: Float) {
@@ -106,12 +106,18 @@ class TradeReportLine(val fleetId: String) {
     var unsold: Float = 0f
         private set
 
-    fun addSale(revenue: Float, cost: Float) {
+    /** Included in [sales] and [offloaded]. */
+    var blackMarketSales: Float = 0f
+        private set
+
+    fun addSale(revenue: Float, cost: Float, blackMarket: Float) {
+        blackMarketSales += blackMarket
         sales += revenue
         salesCost += cost
     }
 
-    fun addOffload(revenue: Float) {
+    fun addOffload(revenue: Float, blackMarket: Float) {
+        blackMarketSales += blackMarket
         offloaded += revenue
     }
 
@@ -137,6 +143,7 @@ class TradeReportTooltip : TooltipMakerAPI.TooltipCreator {
                 add("report.tooltip.salesCost" to (Text.credits(-line.salesCost) to bad))
             }
             if (line.offloaded > 0f) add("report.tooltip.offloaded" to (Text.credits(line.offloaded) to good))
+            if (line.blackMarketSales > 0f) add("report.tooltip.blackMarketSales" to (Text.credits(line.blackMarketSales) to Misc.getHighlightColor()))
             if (line.unsold > 0f) add("report.tooltip.unsold" to (Text.credits(-line.unsold) to bad))
         }
         rows.forEachIndexed { i, (key, value) -> Text.para(tooltip, if (i == 0) 0f else PAD, key, listOf(value)) }

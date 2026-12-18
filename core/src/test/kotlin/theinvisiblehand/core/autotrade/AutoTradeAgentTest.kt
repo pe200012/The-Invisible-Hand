@@ -37,6 +37,8 @@ class AutoTradeAgentTest {
         assertEquals(listOf(FakeWorld.Booking("f1", "sale", 7_500f)), world.booked)
         assertEquals(1, agent.tradesCompleted)
         assertEquals("A", agent.tradeHistory.single().sourceName)
+        assertEquals(listOf(false, false), world.trades.map { it.blackMarket })
+        assertEquals(listOf(false, true), world.trades.map { it.sale })
         assertEquals(listOf("a" to 500f), world.buyImpacts)
         assertEquals(listOf("b" to 500f), world.sellImpacts)
         assertEquals(0f, fleet.quantityOf("food"))
@@ -46,6 +48,82 @@ class AutoTradeAgentTest {
     private fun foodAndMetalsRun(world: FakeWorld = FakeWorld()): FakeWorld = foodRun(world).apply {
         quote("a", "metals", buy = 20f, sell = 18f, excess = 300)
         quote("b", "metals", buy = 50f, sell = 45f, deficit = 300)
+    }
+
+    @Test
+    fun `a mixed cargo records each side at its own venue`() {
+        val world = foodAndMetalsRun().apply {
+            quote("a", "food", 10f, 8f, excess = 500, blackMarket = true)
+            quote("b", "metals", 50f, 45f, deficit = 300, blackMarket = true)
+        }
+        val sim = Simulation(world)
+        sim.blackMarkets += "f1"
+        val agent = sim.add(FakeFleet("f1", world, x = 0f))
+        sim.run(2)
+
+        assertEquals(
+            setOf(
+                CommodityTrade("a", "food", 500f, 5000f, sale = false, blackMarket = true),
+                CommodityTrade("a", "metals", 300f, 6000f, sale = false, blackMarket = false),
+                CommodityTrade("b", "food", 500f, 12500f, sale = true, blackMarket = false),
+                CommodityTrade("b", "metals", 300f, 13500f, sale = true, blackMarket = true),
+            ),
+            world.trades.toSet(),
+        )
+        assertEquals(4, world.trades.size)
+        assertEquals(listOf("a" to 500f), world.blackMarketBuys)
+        assertEquals(listOf("a" to 300f), world.buyImpacts)
+        assertEquals(13500.0, agent.blackMarketSales)
+        assertEquals(13500f, world.booked.single().blackMarketSales)
+        assertEquals(13500f, TradeSummary.of(listOf(agent), 0L, world).blackMarketSales)
+        assertEquals("food", agent.tradeHistory.single { it.blackMarketBuy }.commodityId)
+        assertEquals("metals", agent.tradeHistory.single { it.blackMarketSale }.commodityId)
+        assertEquals("food", sim.eventsOf<AgentEvent.Bought>().single().goods.single { it.blackMarket }.commodityId)
+        assertEquals("metals", sim.eventsOf<AgentEvent.Sold>().single().goods.single { it.blackMarket }.commodityId)
+    }
+
+    @Test
+    fun `disabling black markets after loading honors the sale but closes the next route`() {
+        val world = foodRun().apply { quote("b", "food", 30f, 25f, deficit = 500, blackMarket = true) }
+        val sim = Simulation(world)
+        sim.blackMarkets += "f1"
+        val agent = sim.add(FakeFleet("f1", world, x = 0f))
+        sim.step()
+        sim.blackMarkets.clear()
+        sim.step()
+        sim.step(days = 4f)
+        assertEquals(AgentPhase.IDLE, agent.phase)
+        assertTrue(world.trades.single { it.sale }.blackMarket)
+    }
+
+    @Test
+    fun `a price drop after disabling black markets does not divert cargo to a worse buyer`() {
+        val world = foodRun().apply { quote("b", "food", 30f, 25f, deficit = 500, blackMarket = true) }
+        val sim = Simulation(world)
+        sim.blackMarkets += "f1"
+        sim.add(FakeFleet("f1", world, x = 0f))
+        sim.step()
+
+        sim.blackMarkets.clear()
+        world.quote("b", "food", 30f, 8f, deficit = 500, blackMarket = true)
+        sim.step()
+
+        assertEquals("b", world.trades.single { it.sale }.marketId)
+        assertTrue(sim.eventsOf<AgentEvent.Rerouted>().isEmpty())
+    }
+
+    @Test
+    fun `an unbought lot loses access even when the source has excess and the destination has a shortage`() {
+        val world = foodRun().apply { quote("b", "food", 30f, 25f, deficit = 500, blackMarket = true) }
+        val sim = Simulation(world)
+        sim.blackMarkets += "f1"
+        val agent = sim.add(FakeFleet("f1", world, x = 4f))
+        sim.step()
+        assertEquals(AgentPhase.TO_SOURCE, agent.phase)
+        sim.blackMarkets.clear()
+        sim.step()
+        assertTrue(world.trades.isEmpty())
+        assertEquals(AgentPhase.EVALUATING, agent.phase)
     }
 
     private fun AgentEvent.Bought.units() = goods.associate { it.commodityId to it.quantity }
@@ -204,17 +282,29 @@ class AutoTradeAgentTest {
     }
 
     @Test
-    fun `fleet offloads loose cargo before planning`() {
-        val world = foodRun()
-        val sim = Simulation(world)
-        val fleet = FakeFleet("f1", world, x = 0f).apply { looseCargo = 50f }
-        sim.add(fleet, AgentPhase.OFFLOADING)
+    fun `offload records only the goods the fleet may sell and credits their proceeds once`() {
+        for (allowed in listOf(false, true)) {
+            val world = foodRun().apply { quote("a", "metals", 20f, 18f, blackMarket = true) }
+            val sim = Simulation(world)
+            if (allowed) sim.blackMarkets += "f1"
+            val fleet = FakeFleet("f1", world, x = 0f).apply {
+                looseCargo["food"] = 50f
+                looseCargo["metals"] = 10f
+            }
+            val agent = sim.add(fleet, AgentPhase.OFFLOADING)
 
-        sim.step()
+            sim.step()
 
-        assertEquals(AgentEvent.Offloaded("a", 500f), sim.eventsOf<AgentEvent.Offloaded>().single())
-        assertEquals(listOf(FakeWorld.Booking("f1", "offload", 500f)), world.booked)
-        assertEquals(0f, fleet.looseCargo)
+            val black = if (allowed) 180f else 0f
+            val ids = if (allowed) listOf("metals") else emptyList()
+            assertEquals(AgentEvent.Offloaded("a", 400f + black, ids), sim.eventsOf<AgentEvent.Offloaded>().single())
+            assertEquals(listOf(FakeWorld.Booking("f1", "offload", 400f + black, black)), world.booked)
+            assertEquals(black.toDouble(), agent.blackMarketSales)
+            assertEquals(setOf("food") + ids, world.trades.map { it.commodityId }.toSet())
+            assertEquals(ids, world.trades.filter { it.blackMarket }.map { it.commodityId })
+            assertEquals(1 + ids.size, world.sellImpacts.size)
+            assertTrue(fleet.looseCargo.isEmpty())
+        }
     }
 
     @Test

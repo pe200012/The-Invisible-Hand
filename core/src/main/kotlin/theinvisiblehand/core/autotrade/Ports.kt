@@ -1,6 +1,7 @@
 package theinvisiblehand.core.autotrade
 
 import theinvisiblehand.core.trade.CommodityInfo
+import theinvisiblehand.core.trade.CommodityQuote
 import theinvisiblehand.core.trade.FleetLogistics
 import theinvisiblehand.core.trade.MarketView
 import theinvisiblehand.core.trade.PriceModel
@@ -71,27 +72,32 @@ interface TradeMarkets {
     /** Live check: not hidden, has an open market, not hostile. */
     fun isAccessible(marketId: String): Boolean
 
-    fun excess(marketId: String, commodityId: String): Int
-
-    fun deficit(marketId: String, commodityId: String): Int
-
-    /** Live: the market has the commodity and may trade it legally. */
-    fun hasSupply(marketId: String, commodityId: String): Boolean
-
-    /** Live: the market uses the commodity and may trade it legally. */
-    fun hasDemand(marketId: String, commodityId: String): Boolean
+    /** Checks the venue again on arrival, including for goods in excess or in shortage. */
+    fun liveQuote(marketId: String, commodityId: String, allowBlackMarkets: Boolean): CommodityQuote?
 
     fun nearestAccessible(fleet: TradeFleet): String?
 
     fun marketName(marketId: String): String
 
-    fun applyBuyImpact(marketId: String, commodityId: String, quantity: Float)
+    /** Records the player's activity before the supply change can affect the price used by the game. */
+    fun recordTrade(trade: CommodityTrade)
+
+    fun applyBuyImpact(marketId: String, commodityId: String, quantity: Float, blackMarket: Boolean)
 
     fun applySellImpact(marketId: String, commodityId: String, quantity: Float)
 
-    /** Sells or stores everything [TradeFleet.hasCargoToOffload] counts; returns the proceeds, which nobody has been paid yet. */
-    fun offload(fleet: TradeFleet, marketId: String): Float
+    /** Clears the holds and returns sales for the agent to record. Stored cargo earns nothing. */
+    fun offload(fleet: TradeFleet, marketId: String, allowBlackMarkets: Boolean): List<CommodityTrade>
 }
+
+data class CommodityTrade(
+    val marketId: String,
+    val commodityId: String,
+    val quantity: Float,
+    val credits: Float,
+    val sale: Boolean,
+    val blackMarket: Boolean,
+)
 
 /**
  * Auto-trade's money. Each booking goes on the fleet's line of the month's income report, which the
@@ -103,10 +109,10 @@ interface Ledger {
     fun credits(): Float
 
     /** A leg's cargo sold for [revenue], bought for [cost]. */
-    fun bookSale(fleetId: String, revenue: Float, cost: Float)
+    fun bookSale(fleetId: String, revenue: Float, cost: Float, blackMarketSales: Float)
 
     /** Cargo the player already owned, sold from the hold for [revenue]. */
-    fun bookOffload(fleetId: String, revenue: Float)
+    fun bookOffload(fleetId: String, revenue: Float, blackMarketSales: Float)
 
     /** A leg's cargo given up unsold, charged at its purchase [cost]: kept aboard when trading stops, or lost. */
     fun bookUnsold(fleetId: String, cost: Float)
@@ -116,7 +122,7 @@ interface Ledger {
 }
 
 /** Units of one commodity bought or sold. */
-data class Goods(val commodityId: String, val quantity: Int)
+data class Goods(val commodityId: String, val quantity: Int, val blackMarket: Boolean = false)
 
 /** Things worth telling the player or writing to the log. */
 sealed interface AgentEvent {
@@ -144,7 +150,7 @@ sealed interface AgentEvent {
      * the leg cost, charged to the month's report when [booked], otherwise paid at purchase.
      */
     data class CargoLost(val goods: List<Goods>, val cost: Float, val booked: Boolean) : AgentEvent
-    data class Offloaded(val marketId: String, val revenue: Float) : AgentEvent
+    data class Offloaded(val marketId: String, val revenue: Float, val blackMarketGoods: List<String> = emptyList()) : AgentEvent
     /** The fleet found no trade; sent once per idle spell, see [AutoTradeAgent]. */
     data class Idle(val reason: IdleReason) : AgentEvent
     data class Relocating(val marketId: String) : AgentEvent

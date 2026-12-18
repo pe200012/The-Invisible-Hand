@@ -12,7 +12,12 @@ data class CommodityQuote(
     val deficit: Int,
     val supplied: Boolean = false,
     val demanded: Boolean = false,
-)
+    val blackMarket: Boolean = false,
+) {
+    fun hasSupply(imbalancesOnly: Boolean) = excess > 0 || (!imbalancesOnly && supplied)
+
+    fun hasDemand(imbalancesOnly: Boolean) = deficit > 0 || (!imbalancesOnly && demanded)
+}
 
 /**
  * A market a fleet may trade at, captured when the economy snapshot was taken.

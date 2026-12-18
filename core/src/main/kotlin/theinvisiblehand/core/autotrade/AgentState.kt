@@ -32,10 +32,13 @@ enum class AgentPhase {
 enum class IdleReason { NO_ROUTE, CLAIMED_BY_OTHERS, NO_MARKETS }
 
 /** One commodity of a leg. [buyCost] is the expected price until the purchase, and the price paid after it. */
-class PlannedLot(
+data class PlannedLot(
     val commodityId: String,
     val quantity: Int,
     val buyCost: Float,
+    val blackMarketBuy: Boolean = false,
+    /** Cargo already aboard can finish its planned sale after the player turns black markets off. */
+    val blackMarketSale: Boolean = false,
 ) : Serializable {
     override fun toString(): String = "$commodityId x$quantity"
 
@@ -71,9 +74,6 @@ class PlannedLeg(
     /** The commodities, the costliest lot first. */
     fun commodities(): List<String> = lots.sortedByDescending { it.buyCost }.map { it.commodityId }
 
-    fun withDestination(destId: String, expectedRevenue: Float, expectedNetProfit: Float, estimatedDays: Float) =
-        PlannedLeg(sourceId, destId, lots, expectedRevenue, expectedNetProfit, estimatedDays)
-
     fun withLots(lots: List<PlannedLot>) = PlannedLeg(sourceId, destId, lots, expectedRevenue, expectedNetProfit, estimatedDays)
 
     override fun toString(): String = "${lots.joinToString(", ")} $sourceId->$destId"
@@ -89,7 +89,7 @@ class PlannedLeg(
         private const val serialVersionUID = 1L
 
         fun of(leg: TradeLeg) = PlannedLeg(
-            leg.sourceId, leg.destId, leg.lots.map { PlannedLot(it.commodityId, it.quantity, it.buyCost) },
+            leg.sourceId, leg.destId, leg.lots.map { PlannedLot(it.commodityId, it.quantity, it.buyCost, it.blackMarketBuy, it.blackMarketSale) },
             leg.sellRevenue, leg.netProfit, leg.days,
         )
     }
@@ -116,6 +116,8 @@ class TradeHistoryEntry(
     val quantity: Int,
     val revenue: Float,
     val profit: Float,
+    val blackMarketBuy: Boolean = false,
+    val blackMarketSale: Boolean = false,
 ) : Serializable {
     companion object {
         private const val serialVersionUID = 1L

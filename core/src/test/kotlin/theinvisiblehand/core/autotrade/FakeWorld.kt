@@ -23,7 +23,6 @@ class FakeWorld(var settings: TIHSettings = TIHSettings.DEFAULTS) : GameClock, T
     ) {
         val quotes = HashMap<String, CommodityQuote>()
         var accessible = true
-        var offloadRevenuePerUnit = 10f
     }
 
     // --- clock ---------------------------------------------------------------------------------
@@ -42,16 +41,16 @@ class FakeWorld(var settings: TIHSettings = TIHSettings.DEFAULTS) : GameClock, T
     val booked = ArrayList<Booking>()
 
     /** [net]: what the booking adds to the month's result. */
-    data class Booking(val fleetId: String, val kind: String, val net: Float)
+    data class Booking(val fleetId: String, val kind: String, val net: Float, val blackMarketSales: Float = 0f)
 
     override fun credits(): Float = wallet + booked.sumOf { it.net.toDouble() }.toFloat()
 
-    override fun bookSale(fleetId: String, revenue: Float, cost: Float) {
-        booked += Booking(fleetId, "sale", revenue - cost)
+    override fun bookSale(fleetId: String, revenue: Float, cost: Float, blackMarketSales: Float) {
+        booked += Booking(fleetId, "sale", revenue - cost, blackMarketSales)
     }
 
-    override fun bookOffload(fleetId: String, revenue: Float) {
-        booked += Booking(fleetId, "offload", revenue)
+    override fun bookOffload(fleetId: String, revenue: Float, blackMarketSales: Float) {
+        booked += Booking(fleetId, "offload", revenue, blackMarketSales)
     }
 
     override fun bookUnsold(fleetId: String, cost: Float) {
@@ -69,6 +68,8 @@ class FakeWorld(var settings: TIHSettings = TIHSettings.DEFAULTS) : GameClock, T
         "metals" to CommodityInfo("metals", 1f, storedAsFuel = false),
         "fuel" to CommodityInfo("fuel", 0f, storedAsFuel = true),
     )
+    val trades = ArrayList<CommodityTrade>()
+    val blackMarketBuys = ArrayList<Pair<String, Float>>()
     val buyImpacts = ArrayList<Pair<String, Float>>()
     val sellImpacts = ArrayList<Pair<String, Float>>()
     var snapshotInvalidations = 0
@@ -85,8 +86,9 @@ class FakeWorld(var settings: TIHSettings = TIHSettings.DEFAULTS) : GameClock, T
         deficit: Int = 0,
         supplied: Boolean = false,
         demanded: Boolean = false,
+        blackMarket: Boolean = false,
     ) {
-        markets.getValue(marketId).quotes[commodity] = CommodityQuote(buy, sell, excess, deficit, supplied, demanded)
+        markets.getValue(marketId).quotes[commodity] = CommodityQuote(buy, sell, excess, deficit, supplied, demanded, blackMarket)
     }
 
     override fun snapshot(): List<MarketView> = markets.values.filter { it.accessible }.map {
@@ -124,15 +126,8 @@ class FakeWorld(var settings: TIHSettings = TIHSettings.DEFAULTS) : GameClock, T
 
     override fun isAccessible(marketId: String): Boolean = markets[marketId]?.accessible == true
 
-    override fun excess(marketId: String, commodityId: String): Int = markets[marketId]?.quotes?.get(commodityId)?.excess ?: 0
-
-    override fun deficit(marketId: String, commodityId: String): Int = markets[marketId]?.quotes?.get(commodityId)?.deficit ?: 0
-
-    override fun hasSupply(marketId: String, commodityId: String): Boolean =
-        markets[marketId]?.quotes?.get(commodityId)?.supplied == true
-
-    override fun hasDemand(marketId: String, commodityId: String): Boolean =
-        markets[marketId]?.quotes?.get(commodityId)?.demanded == true
+    override fun liveQuote(marketId: String, commodityId: String, allowBlackMarkets: Boolean): CommodityQuote? =
+        markets[marketId]?.quotes?.get(commodityId)?.takeIf { !it.blackMarket || allowBlackMarkets }
 
     override fun nearestAccessible(fleet: TradeFleet): String? {
         val f = fleet as FakeFleet
@@ -141,19 +136,24 @@ class FakeWorld(var settings: TIHSettings = TIHSettings.DEFAULTS) : GameClock, T
 
     override fun marketName(marketId: String): String = marketId.uppercase()
 
-    override fun applyBuyImpact(marketId: String, commodityId: String, quantity: Float) {
-        buyImpacts += marketId to quantity
+    override fun recordTrade(trade: CommodityTrade) {
+        trades += trade
+    }
+
+    override fun applyBuyImpact(marketId: String, commodityId: String, quantity: Float, blackMarket: Boolean) {
+        if (blackMarket) blackMarketBuys += marketId to quantity else buyImpacts += marketId to quantity
     }
 
     override fun applySellImpact(marketId: String, commodityId: String, quantity: Float) {
         sellImpacts += marketId to quantity
     }
 
-    override fun offload(fleet: TradeFleet, marketId: String): Float {
-        val f = fleet as FakeFleet
-        val units = f.looseCargo
-        f.looseCargo = 0f
-        return units * markets.getValue(marketId).offloadRevenuePerUnit
+    override fun offload(fleet: TradeFleet, marketId: String, allowBlackMarkets: Boolean): List<CommodityTrade> {
+        val cargo = (fleet as FakeFleet).looseCargo
+        return cargo.mapNotNull { (id, units) ->
+            val quote = liveQuote(marketId, id, allowBlackMarkets) ?: return@mapNotNull null
+            CommodityTrade(marketId, id, units, units * quote.unitSellPrice, sale = true, blackMarket = quote.blackMarket)
+        }.also { cargo.clear() }
     }
 
     private fun ly(x: Float, y: Float, m: Market): Float {
@@ -181,7 +181,7 @@ class FakeFleet(
     val cargo = HashMap<String, Float>()
 
     /** Non-trade cargo waiting to be offloaded. */
-    var looseCargo: Float = 0f
+    val looseCargo = HashMap<String, Float>()
     var destination: String? = null
     var heldAt: String? = null
     var lastActivity: Activity? = null
@@ -194,7 +194,7 @@ class FakeFleet(
     val location: String? get() = world.markets.values.firstOrNull { it.x == x && it.y == y }?.id
 
     override fun logistics(): FleetLogistics {
-        val used = cargo.filterKeys { world.commodityInfo[it]?.storedAsFuel != true }.values.sum() + looseCargo
+        val used = cargo.filterKeys { world.commodityInfo[it]?.storedAsFuel != true }.values.sum() + looseCargo.values.sum()
         val fuel = cargo.filterKeys { world.commodityInfo[it]?.storedAsFuel == true }.values.sum()
         return FleetLogistics(cargoCapacity - used, fuelCapacity - fuel, fuelPerLy = 2f)
     }
@@ -210,7 +210,7 @@ class FakeFleet(
         if (left <= 0f) cargo.remove(commodityId) else cargo[commodityId] = left
     }
 
-    override fun hasCargoToOffload(): Boolean = looseCargo > 0f
+    override fun hasCargoToOffload(): Boolean = looseCargo.isNotEmpty()
 
     override fun cargoFull(): Boolean = logistics().cargoSpaceLeft <= 0f
 
@@ -252,9 +252,11 @@ class Simulation(val world: FakeWorld) {
 
     /** Fleets whose agents are told to wind down, as when a procurement order waits for them. */
     val windingDown = HashSet<String>()
+    val blackMarkets = HashSet<String>()
 
     private fun context(fleetId: String) = AgentContext(
         world, world.settings, world, world, coordinator, { f, e -> events += f.id to e }, windDown = fleetId in windingDown,
+        allowBlackMarkets = fleetId in blackMarkets,
     )
 
     fun add(fleet: FakeFleet, phase: AgentPhase = AgentPhase.EVALUATING, staging: String? = null): AutoTradeAgent =

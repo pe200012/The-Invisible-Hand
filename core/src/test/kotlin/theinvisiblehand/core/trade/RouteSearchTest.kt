@@ -41,10 +41,11 @@ class RouteSearchTest {
         logistics: FleetLogistics = FleetLogistics(1_000f, 0f, 2f),
         commodities: List<CommodityInfo> = listOf(food, fuel),
         prices: PriceModel = linearPrices,
+        allowBlackMarkets: Boolean = false,
     ): RouteSearch {
         val byId = markets.associateBy { it.id }
         linearPrices.markets = byId
-        return RouteSearch(markets, commodities, travel(byId), prices, logistics, 25f, settings)
+        return RouteSearch(markets, commodities, travel(byId), prices, logistics, 25f, settings, allowBlackMarkets)
     }
 
     /** Each unit bought costs more than the last, and each unit sold fetches less: totals are quadratic in the quantity. */
@@ -55,6 +56,32 @@ class RouteSearchTest {
 
     private val a = market("a", 0f, quotes = arrayOf("food" to CommodityQuote(10f, 8f, excess = 500, deficit = 0)))
     private val b = market("b", 2f, quotes = arrayOf("food" to CommodityQuote(30f, 25f, excess = 0, deficit = 400)))
+
+    @Test
+    fun `permission applies at both ends of a trade and when rerouting cargo`() {
+        for (blackBuy in listOf(false, true)) {
+            val source = market("a", 0f, quotes = arrayOf("food" to a.quote("food")!!.copy(blackMarket = blackBuy)))
+            val dest = market("b", 2f, quotes = arrayOf("food" to b.quote("food")!!.copy(blackMarket = !blackBuy)))
+            val markets = listOf(source, dest)
+            val closed = search(markets)
+            val open = search(markets, allowBlackMarkets = true)
+            for (origin in listOf(SearchOrigin.Fleet, SearchOrigin.AtMarket("a"))) {
+                assertTrue(closed.candidates(origin, 1e6f, FlowUsage(), 5).isEmpty())
+                val lot = open.candidates(origin, 1e6f, FlowUsage(), 5).single().leg.lots.single()
+                assertEquals(blackBuy, lot.blackMarketBuy)
+                assertEquals(!blackBuy, lot.blackMarketSale)
+            }
+            val cargo = mapOf("food" to 500)
+            assertNull(closed.saleAt(if (blackBuy) "a" else "b", cargo, 5000f))
+            assertEquals("b", open.bestSaleFor(cargo, 5000f)!!.marketId)
+        }
+    }
+
+    @Test
+    fun `legal goods keep both open market quotes when black markets are enabled`() {
+        val leg = search(listOf(a, b), allowBlackMarkets = true).candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5).single().leg
+        assertEquals(Lot("food", 400, 4_000f, 10_000f), leg.lots.single())
+    }
 
     @Test
     fun `quantity is capped by market flow and profit is net of the fuel the trip burns`() {

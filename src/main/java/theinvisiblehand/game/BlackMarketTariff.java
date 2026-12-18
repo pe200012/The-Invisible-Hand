@@ -1,15 +1,15 @@
-package theinvisiblehand.procurement;
+package theinvisiblehand.game;
 
 import com.fs.starfarer.api.Global;
 import com.fs.starfarer.api.campaign.econ.MarketAPI;
 import com.fs.starfarer.api.impl.campaign.submarkets.BaseSubmarketPlugin;
 import com.fs.starfarer.api.util.Misc;
 
-final class BlackMarketTariff {
+public final class BlackMarketTariff {
     private static boolean legacy;
 
     // BlackMarketPlugin.getTariff assumes the player sneaked in when the trade screen is closed.
-    static float withTransponder(MarketAPI market) {
+    public static float withTransponder(MarketAPI market) {
         if (legacy) return 0f;
         try {
             if (!Misc.isExtended()) return 0f;
