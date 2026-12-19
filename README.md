@@ -10,13 +10,14 @@ The mod requires Starsector 0.98a, Nexerelin and LazyLib; LunaLib is optional. F
 
 ## Building
 
-The mod compiles against jars that cannot be redistributed: the game itself, Nexerelin, LazyLib and LunaLib. `gradle.properties` says where to find them. The defaults point at folders in the repository root that git ignores. To use a game install instead, override the paths in `~/.gradle/gradle.properties`:
+The mod compiles against jars that cannot be redistributed: the game itself, Nexerelin, LazyLib, LunaLib and LTV-Economy. `gradle.properties` says where to find them. The defaults point at folders in the repository root that git ignores. To use a game install instead, override the paths in `~/.gradle/gradle.properties`:
 
 ```properties
 starsector.coreDir=/path/to/Starsector
 starsector.nexerelinJar=/path/to/Starsector/mods/Nexerelin/jars/ExerelinCore.jar
 starsector.lazylibDir=/path/to/Starsector/mods/LazyLib/jars
 starsector.lunalib=/path/to/Starsector/mods/LunaLib/jars/LunaLib.jar
+starsector.ltvJar=/path/to/Starsector/mods/LTV_Economy/jars/main/ltv_economy.jar
 ```
 
 | Command | Result |

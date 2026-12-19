@@ -2,10 +2,13 @@ package theinvisiblehand.dispatch
 
 import com.fs.starfarer.api.Global
 import com.fs.starfarer.api.campaign.CampaignFleetAPI
+import com.fs.starfarer.api.campaign.CampaignUIAPI.CoreUITradeMode
 import com.fs.starfarer.api.campaign.CargoAPI
+import com.fs.starfarer.api.campaign.PlayerMarketTransaction
 import com.fs.starfarer.api.campaign.SectorEntityToken
 import com.fs.starfarer.api.campaign.econ.MarketAPI
 import com.fs.starfarer.api.impl.campaign.fleets.RouteLocationCalculator
+import com.fs.starfarer.api.impl.campaign.ids.Submarkets
 import com.fs.starfarer.api.impl.campaign.submarkets.BaseSubmarketPlugin
 import com.fs.starfarer.api.util.Misc
 import theinvisiblehand.config.ModSettings
@@ -18,6 +21,7 @@ import theinvisiblehand.core.dispatch.DispatchRules
 import theinvisiblehand.core.dispatch.ManifestLine
 import theinvisiblehand.core.dispatch.MarketChoice
 import theinvisiblehand.game.CargoRules
+import theinvisiblehand.game.Economy
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.PlayerTreasury
 import theinvisiblehand.game.StarsectorTradeMarkets
@@ -115,6 +119,10 @@ object DispatchPricing {
      */
     fun sell(fleet: CampaignFleetAPI, market: MarketAPI, manifest: List<ManifestLine>, feeRate: Float): Sale {
         val rules = saleRules()
+        // The ledger rounds each entry down, so book the whole sale before the carrier takes its cut.
+        val transaction = if (Economy.usesLtv) market.getSubmarket(Submarkets.SUBMARKET_OPEN)?.let {
+            PlayerMarketTransaction(market, it, CoreUITradeMode.OPEN)
+        } else null
         var gross = 0f
         var units = 0
         val names = ArrayList<String>()
@@ -126,6 +134,7 @@ object DispatchPricing {
             if (held <= 0f || value <= 0f) continue
             fleet.cargo.removeItems(CargoRules.itemType(key.kind), CargoRules.itemData(key), held)
             if (key.kind == CargoKind.COMMODITY) {
+                transaction?.sold?.addCommodity(key.id, held)
                 market.getCommodityData(key.id).addTradeModPlus(
                     "tih_dispatch_sell_${Misc.genUID()}", held, BaseSubmarketPlugin.TRADE_IMPACT_DAYS,
                 )
@@ -136,6 +145,10 @@ object DispatchPricing {
             names += displayName(key)
         }
         fleet.cargo.removeEmptyStacks()
+        if (transaction != null && gross > 0f) {
+            transaction.creditValue = gross
+            Economy.recordOpenTrade(transaction)
+        }
         val fee = gross * feeRate.coerceIn(0f, 1f)
         val paid = gross - fee
         if (paid > 0f) PlayerTreasury.deposit(paid)

@@ -10,6 +10,7 @@ import theinvisiblehand.config.ModSettings
 import theinvisiblehand.dispatch.LootDispatchCampaignPlugin
 import theinvisiblehand.dispatch.LootDispatchIntel
 import theinvisiblehand.dispatch.LootDispatchManager
+import theinvisiblehand.game.Economy
 import theinvisiblehand.game.IntelEnding
 import theinvisiblehand.game.StarsectorTradeMarkets
 import theinvisiblehand.migration.SaveMigrationV1
@@ -28,6 +29,7 @@ class InvisibleHandModPlugin : BaseModPlugin() {
     }
 
     override fun onGameLoad(newGame: Boolean) {
+        Economy.load()
         StarsectorTradeMarkets.resetCaches()
         AutoTradeManager.install()
         LootDispatchManager.install()

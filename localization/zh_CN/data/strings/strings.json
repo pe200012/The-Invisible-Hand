@@ -985,6 +985,7 @@
     "xfer.notify.stockpiledAt": "送进 %1$s 的资源库存",
     "xfer.dialog.option.toStockpile": "送进殖民地的资源库存……",
     "xfer.dialog.option.toStockpileTip": "殖民地短缺时会免费动用特遣队送来的货物。仅限商品。",
+    "xfer.dialog.option.toStockpileTipLtv": "特遣队送来的商品会纳入殖民地储备，自动用于维持生产和填补短缺。仅限商品。",
     "xfer.dialog.option.toStockpileNone": "你的殖民地都没有资源库存。",
     "xfer.dialog.option.toStockpileSet": "目的地：%1$s 的资源库存……",
     "xfer.dialog.destinationStockpile": "特遣队会把货物送进 %1$s 的资源库存。",

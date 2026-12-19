@@ -85,14 +85,14 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
     private fun quote(market: MarketAPI, id: String, allowBlackMarkets: Boolean): CommodityQuote? {
         val black = market.isIllegal(id)
         if (black && !acceptsContraband(market, allowBlackMarkets)) return null
-        val data = market.getCommodityData(id)
+        val stock = Economy.stock(market.getCommodityData(id))
         return CommodityQuote(
             unitBuyPrice = Markets.buyPrice(market, id, 1f, payTariffs(), black),
             unitSellPrice = Markets.sellPrice(market, id, 1f, payTariffs(), black),
-            excess = data.excessQuantity,
-            deficit = data.deficitQuantity,
-            supplied = data.available > 0,
-            demanded = data.maxDemand > 0,
+            excess = stock.excess,
+            deficit = stock.deficit,
+            supplied = stock.supplied,
+            demanded = stock.demanded,
             blackMarket = black,
         )
     }
@@ -110,6 +110,7 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
         cargo.addCommodity(trade.commodityId, trade.quantity)
         transaction.creditValue = if (trade.sale) trade.credits else -trade.credits
         TradeBooks.recordAutoTrade(transaction)
+        if (!trade.blackMarket) Economy.recordOpenTrade(transaction)
     }
 
     /**

@@ -66,6 +66,7 @@ val gameJars = files(
 dependencies {
     implementation(project(":core"))
     compileOnly(gameJars)
+    compileOnly(files(pathProperty("starsector.ltvJar")))
 
     testImplementation(gameJars)
     testImplementation(testFixtures(project(":core")))
@@ -74,8 +75,20 @@ dependencies {
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
-// Only the Java bribe calculation needs 0.98.5a signatures missing from 0.98a. Keep the declarations
-// off the Kotlin and runtime classpaths and out of the mod jar.
+// EconomyEngine implements this 0.98.5a listener. The default 0.98a API lacks its declaration.
+val compileLtvApi by tasks.registering(JavaCompile::class) {
+    source("src/ltvApi")
+    classpath = files(starsectorCoreDir.resolve("starfarer.api.jar"))
+    destinationDirectory.set(layout.buildDirectory.dir("ltvApi"))
+    options.release.set(17)
+}
+
+dependencies {
+    compileOnly(files(compileLtvApi))
+}
+
+// The Java bribe calculation needs newer signatures on existing classes. Keep those partial
+// declarations off the Kotlin and runtime classpaths and out of the mod jar.
 val compileExtendedApi by tasks.registering(JavaCompile::class) {
     source("src/extendedApi")
     classpath = files(starsectorCoreDir.resolve("starfarer.api.jar"))
@@ -93,6 +106,9 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach 
 
 tasks.test {
     useJUnitPlatform()
+    val modJar = tasks.jar.flatMap { it.archiveFile }
+    inputs.file(modJar)
+    systemProperty("tih.modJar", modJar.get().asFile.absolutePath)
     systemProperty("tih.repoRoot", projectDir.absolutePath)
     // The game launches with these so XStream 1.4.10 can read collections on Java 17.
     jvmArgs(

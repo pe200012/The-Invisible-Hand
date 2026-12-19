@@ -164,9 +164,9 @@ object Markets {
 
     /** Both venues share the supply price. [withTariff] covers the open market tariff or the black market bribe. */
     fun buyPrice(market: MarketAPI, commodityId: String, quantity: Float, withTariff: Boolean, blackMarket: Boolean = false): Float =
-        market.getSupplyPrice(commodityId, quantity.toDouble(), true) * (1f + rate(market, withTariff, blackMarket))
+        Economy.price(market, commodityId, quantity, selling = false) * (1f + rate(market, withTariff, blackMarket))
 
     /** Proceeds after the venue's cut. Loot dispatch always uses the open market. */
     fun sellPrice(market: MarketAPI, commodityId: String, quantity: Float, withTariff: Boolean, blackMarket: Boolean = false): Float =
-        market.getDemandPrice(commodityId, quantity.toDouble(), true) * (1f - rate(market, withTariff, blackMarket))
+        Economy.price(market, commodityId, quantity, selling = true) * (1f - rate(market, withTariff, blackMarket))
 }

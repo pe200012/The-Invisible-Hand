@@ -556,6 +556,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         }
         go(fleet, market.primaryEntity, Text.format("xfer.activity.toStockpile", market.name))
         if (!Fleets.arrived(fleet, market.primaryEntity, ARRIVAL_DISTANCE)) return
+        if (Stockpiles.awaitingUpdate(market)) return
         val fee = Hauls.chargeTow(order)
         Hauls.reconcile(order, fleet)
         val units = Stockpiles.deliver(order.manifest, fleet, market)

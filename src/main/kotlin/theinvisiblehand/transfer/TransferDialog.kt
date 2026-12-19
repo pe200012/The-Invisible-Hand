@@ -344,7 +344,7 @@ class TransferDialog(
             TransferDestination.SELL -> Text.para(text, "xfer.dialog.destinationMarket", market?.name ?: "?")
             TransferDestination.STOCKPILE -> {
                 Text.para(text, "xfer.dialog.destinationStockpile", market?.name ?: "?")
-                if (market != null && !market.isUseStockpilesForShortages) {
+                if (market != null && Stockpiles.needsShortageWarning(market)) {
                     Text.para(text, "xfer.dialog.stockpileUnused", market.name, highlight = Misc.getNegativeHighlightColor())
                 }
             }
@@ -366,7 +366,7 @@ class TransferDialog(
         for (market in Stockpiles.markets().take(MAX_STOCKPILES)) {
             val option = PickStockpile(market.id)
             options.addOption(Text.format("xfer.dialog.option.stockpileAt", market.name, Counts.days(daysVia(market.primaryEntity))), option)
-            if (!market.isUseStockpilesForShortages) options.setTooltip(option, Text.format("xfer.dialog.stockpileUnused", market.name))
+            if (Stockpiles.needsShortageWarning(market)) options.setTooltip(option, Text.format("xfer.dialog.stockpileUnused", market.name))
         }
         options.addOption(Text.get("xfer.dialog.option.back"), Option.DESTINATION)
         options.setShortcut(Option.DESTINATION, Keyboard.KEY_ESCAPE, false, false, false, true)
@@ -394,7 +394,7 @@ class TransferDialog(
         override fun leadingOptions(options: OptionPanelAPI) {
             options.addOption(Text.get("xfer.dialog.option.deliverToMe"), Option.TO_PLAYER, Text.get("xfer.dialog.option.deliverToMeTip"))
             val blocked = stockpileBlocked()
-            options.addOption(Text.get("xfer.dialog.option.toStockpile"), Option.TO_STOCKPILE, blocked ?: Text.get("xfer.dialog.option.toStockpileTip"))
+            options.addOption(Text.get("xfer.dialog.option.toStockpile"), Option.TO_STOCKPILE, blocked ?: TransferText.stockpileTip("xfer.dialog.option.toStockpileTip"))
             if (blocked != null) options.setEnabled(Option.TO_STOCKPILE, false)
         }
 
@@ -505,7 +505,9 @@ class TransferDialog(
                     Text.para(info, LINE, "xfer.dialog.receipt.sale", Text.credits(it))
                 }
             }
-            if (to == TransferDestination.STOCKPILE) info.addPara(Text.get("xfer.dialog.receipt.stockpile"), LINE)
+            if (to == TransferDestination.STOCKPILE && destinationMarket?.let(Stockpiles::usesLtv) == false) {
+                info.addPara(Text.get("xfer.dialog.receipt.stockpile"), LINE)
+            }
             for (name in p.leftBehind.take(LIST_LINES)) Text.para(info, LINE, "xfer.dialog.receipt.leftBehind", name, highlight = bad)
             info.addPara(Text.get("xfer.dialog.receipt.onArrival"), Misc.getGrayColor(), PARAGRAPH)
         }

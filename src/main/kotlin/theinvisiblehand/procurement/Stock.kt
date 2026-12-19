@@ -29,6 +29,7 @@ import theinvisiblehand.core.procurement.OrderLine
 import theinvisiblehand.core.procurement.PurchasePlanner
 import theinvisiblehand.game.BlackMarketTariff
 import theinvisiblehand.game.CargoRules
+import theinvisiblehand.game.Economy
 import theinvisiblehand.game.Markets
 import theinvisiblehand.text.Text
 
@@ -274,7 +275,7 @@ object Stock {
     // --- prices: the formulas of the game's trade screen, tariff added -------------------------
 
     fun commodityPrice(market: MarketAPI, sub: SubmarketAPI, commodityId: String, quantity: Float): Float =
-        market.getSupplyPrice(commodityId, quantity.toDouble(), true) * (1f + tariff(sub))
+        Economy.price(market, commodityId, quantity, selling = false) * (1f + tariff(sub))
 
     fun itemUnitPrice(stack: CargoStackAPI, sub: SubmarketAPI): Float {
         val settings = Global.getSettings()

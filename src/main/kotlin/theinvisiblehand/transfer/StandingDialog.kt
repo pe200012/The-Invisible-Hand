@@ -263,7 +263,7 @@ class StandingDialog(private val fleet: CampaignFleetAPI, private val back: () -
             if (d.intoStockpile) {
                 options.addOption(Text.get("xfer.standing.dialog.option.pickStorage"), Build.STOCKPILE)
             } else {
-                options.addOption(Text.get("xfer.standing.dialog.option.pickStockpile"), Build.STOCKPILE, Text.get("xfer.standing.dialog.option.pickStockpileTip"))
+                options.addOption(Text.get("xfer.standing.dialog.option.pickStockpile"), Build.STOCKPILE, TransferText.stockpileTip("xfer.standing.dialog.option.pickStockpileTip"))
                 if (Stockpiles.markets().isEmpty()) {
                     options.setEnabled(Build.STOCKPILE, false)
                     options.setTooltip(Build.STOCKPILE, Text.get("xfer.dialog.option.toStockpileNone"))
@@ -378,10 +378,10 @@ class StandingDialog(private val fleet: CampaignFleetAPI, private val back: () -
         for (market in Stockpiles.markets().take(MAX_LISTED)) {
             val option = PickStockpile(market.id)
             val label = Text.format("xfer.standing.dialog.option.stockpileAt", market.name, Counts.units(Stockpiles.held(market).values.sum().toInt()))
-            if (market.isUseStockpilesForShortages) {
-                options.addOption(label, option)
-            } else {
+            if (Stockpiles.needsShortageWarning(market)) {
                 options.addOption(label, option, Text.format("xfer.dialog.stockpileUnused", market.name))
+            } else {
+                options.addOption(label, option)
             }
         }
         options.addOption(Text.get("xfer.dialog.option.back"), BuilderMenu)

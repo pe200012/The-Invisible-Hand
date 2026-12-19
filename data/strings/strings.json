@@ -985,6 +985,7 @@
     "xfer.notify.stockpiledAt": "Into the stockpile at %1$s",
     "xfer.dialog.option.toStockpile": "Fill a colony's stockpile...",
     "xfer.dialog.option.toStockpileTip": "When the colony runs short, it uses what the task group delivered at no cost. Commodities only.",
+    "xfer.dialog.option.toStockpileTipLtv": "The colony adds delivered commodities to its reserves and draws on them to maintain production and cover shortages. Commodities only.",
     "xfer.dialog.option.toStockpileNone": "None of your colonies keeps a stockpile.",
     "xfer.dialog.option.toStockpileSet": "Destination: stockpile at %1$s...",
     "xfer.dialog.destinationStockpile": "The task group will put it into the stockpile at %1$s.",
