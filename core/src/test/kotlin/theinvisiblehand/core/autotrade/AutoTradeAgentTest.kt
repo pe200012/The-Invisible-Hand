@@ -18,6 +18,96 @@ class AutoTradeAgentTest {
     }
 
     @Test
+    fun `arrival refresh shrinks a black market lot and books just the units bought`() {
+        val world = foodRun().apply {
+            quote("a", "food", 10f, 8f, excess = 500, blackMarket = true, shelf = 260)
+            onRefresh = { id ->
+                if (id == "a") quote("a", "food", 11f, 8f, excess = 500, blackMarket = true, shelf = 120)
+            }
+        }
+        val sim = Simulation(world)
+        sim.blackMarkets += "f1"
+        val fleet = FakeFleet("f1", world, x = 4f)
+        val agent = sim.add(fleet)
+        sim.step()
+        assertEquals(260, agent.leg!!.lots.single().quantity)
+        sim.step()
+        assertEquals(120f, fleet.quantityOf("food"))
+        assertEquals(0, world.markets.getValue("a").quotes.getValue("food").shelf)
+        assertEquals(CommodityTrade("a", "food", 120f, 1320f, sale = false, blackMarket = true), world.trades.single())
+        sim.step()
+        assertEquals(1680f, world.booked.single().net)
+        assertEquals(120f, world.trades.last().quantity)
+    }
+
+    @Test
+    fun `the group waits for docking before judging an empty shelf`() {
+        val world = foodRun()
+        val visits = ArrayList<String>()
+        world.onRefresh = { id ->
+            visits += id
+            world.quote("a", "food", 10f, 8f, excess = 500, shelf = 90)
+        }
+        val sim = Simulation(world)
+        val fleet = FakeFleet("f1", world, x = 4f).apply { stuck = true }
+        val agent = sim.add(fleet)
+        sim.step()
+        world.quote("a", "food", 10f, 8f, excess = 500, shelf = 0)
+        sim.step()
+        assertTrue(visits.isEmpty())
+        assertEquals(AgentPhase.TO_SOURCE, agent.phase)
+        fleet.stuck = false
+        sim.step()
+        assertEquals(listOf("a"), visits)
+        assertEquals(90f, fleet.quantityOf("food"))
+    }
+
+    @Test
+    fun `an empty shelf on arrival drops just that commodity`() {
+        val world = foodAndMetalsRun().apply {
+            onRefresh = { quote("a", "food", 10f, 8f, excess = 500, shelf = 0) }
+        }
+        val sim = Simulation(world)
+        val agent = sim.add(FakeFleet("f1", world, x = 0f))
+        sim.step()
+        assertEquals(mapOf("metals" to 300), agent.leg!!.goods())
+        assertEquals(6000f, sim.eventsOf<AgentEvent.Bought>().single().cost)
+    }
+
+    @Test
+    fun `a smaller lot cannot hide a spike in its unit price`() {
+        val world = foodRun().apply {
+            onRefresh = { quote("a", "food", 20f, 8f, excess = 500, shelf = 100) }
+        }
+        val sim = Simulation(world)
+        sim.add(FakeFleet("f1", world, x = 0f))
+        sim.step()
+        assertTrue(world.trades.isEmpty())
+        assertEquals(AgentEvent.Replanned("buy price rose above plan"), sim.eventsOf<AgentEvent.Replanned>().single())
+    }
+
+    @Test
+    fun `groups reserve distinct stock even with separate budgets`() {
+        for (coordinated in listOf(true, false)) {
+            val world = foodRun().apply {
+                settings = settings.copy(coordination = settings.coordination.copy(enabled = coordinated, planningSlotSpacingDays = 0f))
+                quote("a", "food", 10f, 8f, excess = 500, shelf = 300)
+            }
+            val sim = Simulation(world)
+            val first = sim.add(FakeFleet("f1", world, x = 3f, cargoCapacity = 180f))
+            val second = sim.add(FakeFleet("f2", world, x = 3f))
+            val third = sim.add(FakeFleet("f3", world, x = 3f))
+            sim.step()
+            assertEquals(180, first.leg!!.lots.single().quantity)
+            assertEquals(120, second.leg!!.lots.single().quantity)
+            assertEquals(IdleReason.CLAIMED_BY_OTHERS, third.idleReason)
+            sim.step()
+            assertEquals(300f, world.trades.sumOf { it.quantity.toDouble() }.toFloat())
+            assertEquals(0, sim.coordinator.flowFor("other").reserved("a", "food"))
+        }
+    }
+
+    @Test
     fun `staged fleet travels to the chosen market, buys, sells and records the trade`() {
         val world = foodRun().apply { market("c", x = 10f) }
         val sim = Simulation(world)
@@ -39,8 +129,6 @@ class AutoTradeAgentTest {
         assertEquals("A", agent.tradeHistory.single().sourceName)
         assertEquals(listOf(false, false), world.trades.map { it.blackMarket })
         assertEquals(listOf(false, true), world.trades.map { it.sale })
-        assertEquals(listOf("a" to 500f), world.buyImpacts)
-        assertEquals(listOf("b" to 500f), world.sellImpacts)
         assertEquals(0f, fleet.quantityOf("food"))
     }
 
@@ -71,8 +159,6 @@ class AutoTradeAgentTest {
             world.trades.toSet(),
         )
         assertEquals(4, world.trades.size)
-        assertEquals(listOf("a" to 500f), world.blackMarketBuys)
-        assertEquals(listOf("a" to 300f), world.buyImpacts)
         assertEquals(13500.0, agent.blackMarketSales)
         assertEquals(13500f, world.booked.single().blackMarketSales)
         assertEquals(13500f, TradeSummary.of(listOf(agent), 0L, world).blackMarketSales)
@@ -302,7 +388,6 @@ class AutoTradeAgentTest {
             assertEquals(black.toDouble(), agent.blackMarketSales)
             assertEquals(setOf("food") + ids, world.trades.map { it.commodityId }.toSet())
             assertEquals(ids, world.trades.filter { it.blackMarket }.map { it.commodityId })
-            assertEquals(1 + ids.size, world.sellImpacts.size)
             assertTrue(fleet.looseCargo.isEmpty())
         }
     }
@@ -599,6 +684,7 @@ class AutoTradeAgentTest {
         val flow = coordinator.flowFor("f2")
         assertEquals("b", first.leg?.destId)
         assertEquals(300, flow.excessUsed("b", "metals"))
+        assertEquals(300, flow.reserved("b", "metals"))
         assertEquals(300, flow.deficitUsed("c", "metals"))
         assertEquals(0, coordinator.flowFor("f1").excessUsed("b", "metals"))
     }

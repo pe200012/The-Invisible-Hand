@@ -9,7 +9,6 @@ import com.fs.starfarer.api.campaign.SectorEntityToken
 import com.fs.starfarer.api.campaign.econ.MarketAPI
 import com.fs.starfarer.api.impl.campaign.fleets.RouteLocationCalculator
 import com.fs.starfarer.api.impl.campaign.ids.Submarkets
-import com.fs.starfarer.api.impl.campaign.submarkets.BaseSubmarketPlugin
 import com.fs.starfarer.api.util.Misc
 import theinvisiblehand.config.ModSettings
 import theinvisiblehand.core.dispatch.CargoKey
@@ -21,10 +20,10 @@ import theinvisiblehand.core.dispatch.DispatchRules
 import theinvisiblehand.core.dispatch.ManifestLine
 import theinvisiblehand.core.dispatch.MarketChoice
 import theinvisiblehand.game.CargoRules
-import theinvisiblehand.game.Economy
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.PlayerTreasury
 import theinvisiblehand.game.StarsectorTradeMarkets
+import theinvisiblehand.game.TradeBooks
 
 /** Prices and sales for dispatched loot, using the same prices the player would get in person. */
 object DispatchPricing {
@@ -112,17 +111,12 @@ object DispatchPricing {
     /** Result of selling a manifest; lines that found no buyer keep their remaining quantity. */
     class Sale(val revenue: Float, val fee: Float, val units: Int, val goodsNames: List<String>)
 
-    /**
-     * Sells every [sellable] manifest line [market] buys: removes the goods from [fleet], pays the player
-     * what is left after the carrier's [feeRate] cut and, for commodities, applies the market impact a
-     * player's own sale would (vanilla `addTradeModPlus`). [Sale.revenue] is what the player received.
-     */
+    /** The market records the full sale. Only the player's proceeds are reduced by the carrier's fee. */
     fun sell(fleet: CampaignFleetAPI, market: MarketAPI, manifest: List<ManifestLine>, feeRate: Float): Sale {
         val rules = saleRules()
-        // The ledger rounds each entry down, so book the whole sale before the carrier takes its cut.
-        val transaction = if (Economy.usesLtv) market.getSubmarket(Submarkets.SUBMARKET_OPEN)?.let {
-            PlayerMarketTransaction(market, it, CoreUITradeMode.OPEN)
-        } else null
+        val sub = market.getSubmarket(Submarkets.SUBMARKET_OPEN) ?: return Sale(0f, 0f, 0, emptyList())
+        TradeBooks.refresh(sub)
+        val transaction = PlayerMarketTransaction(market, sub, CoreUITradeMode.OPEN)
         var gross = 0f
         var units = 0
         val names = ArrayList<String>()
@@ -132,22 +126,17 @@ object DispatchPricing {
             val held = minOf(line.quantity, CargoRules.quantity(fleet.cargo, key))
             val value = saleValue(market, key, held)
             if (held <= 0f || value <= 0f) continue
-            fleet.cargo.removeItems(CargoRules.itemType(key.kind), CargoRules.itemData(key), held)
-            if (key.kind == CargoKind.COMMODITY) {
-                transaction?.sold?.addCommodity(key.id, held)
-                market.getCommodityData(key.id).addTradeModPlus(
-                    "tih_dispatch_sell_${Misc.genUID()}", held, BaseSubmarketPlugin.TRADE_IMPACT_DAYS,
-                )
-            }
-            line.quantity -= held
+            val moved = CargoRules.move(fleet.cargo, sub.cargo, key, held)
+            transaction.sold.addItems(CargoRules.itemType(key.kind), CargoRules.itemData(key), moved)
+            line.quantity -= moved
             gross += value
-            units += held.toInt()
+            units += moved.toInt()
             names += displayName(key)
         }
         fleet.cargo.removeEmptyStacks()
-        if (transaction != null && gross > 0f) {
+        if (gross > 0f) {
             transaction.creditValue = gross
-            Economy.recordOpenTrade(transaction)
+            TradeBooks.report(transaction)
         }
         val fee = gross * feeRate.coerceIn(0f, 1f)
         val paid = gross - fee

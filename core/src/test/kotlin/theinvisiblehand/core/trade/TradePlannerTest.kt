@@ -12,8 +12,8 @@ class TradePlannerTest {
     @Test
     fun `chains legs that start where the previous one ended`() {
         val markets = listOf(
-            market("a", 0f, "food" to CommodityQuote(10f, 8f, 300, 0)),
-            market("b", 2f, "food" to CommodityQuote(30f, 25f, 0, 300), "metals" to CommodityQuote(20f, 15f, 300, 0)),
+            market("a", 0f, "food" to CommodityQuote(10f, 8f, 300, 0, shelf = 300)),
+            market("b", 2f, "food" to CommodityQuote(30f, 25f, 0, 300), "metals" to CommodityQuote(20f, 15f, 300, 0, shelf = 300)),
             market("c", 4f, "metals" to CommodityQuote(60f, 50f, 0, 300)),
         )
         val byId = markets.associateBy { it.id }

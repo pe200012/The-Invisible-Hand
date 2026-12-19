@@ -23,6 +23,7 @@ import theinvisiblehand.core.procurement.PlannedPurchase
 import theinvisiblehand.core.procurement.ProcurementOrder
 import theinvisiblehand.core.procurement.Shortfall
 import theinvisiblehand.core.procurement.Stop
+import theinvisiblehand.core.trade.Coordination
 import theinvisiblehand.core.transfer.StandingKind
 import theinvisiblehand.core.transfer.StandingLine
 import theinvisiblehand.core.transfer.StandingSchedule
@@ -182,6 +183,25 @@ class SaveCompatibilityTest {
         val lot = agent.leg!!.lots.single()
         assertEquals(listOf("food", 500, 5_000f), listOf(lot.commodityId, lot.quantity, lot.buyCost))
         assertEquals(mapOf("food" to 500), agent.commitment()!!.goods)
+    }
+
+    @Test
+    fun `an old leg on its way to buy still reserves stock after loading`() {
+        val agent = gameLikeXStream().fromXML(
+            """
+            <theinvisiblehand.core.autotrade.AutoTradeAgent>
+              <fleetId>f</fleetId>
+              <phase>TO_SOURCE</phase>
+              <leg>
+                <sourceId>a</sourceId><destId>b</destId><commodityId>food</commodityId>
+                <quantity>500</quantity><expectedBuyCost>5000.0</expectedBuyCost>
+              </leg>
+            </theinvisiblehand.core.autotrade.AutoTradeAgent>
+            """.trimIndent(),
+        ) as AutoTradeAgent
+
+        val flow = Coordination.flowClaimedByOthers(agent.flowClaims(), "other", coordinated = false)
+        assertEquals(500, flow.reserved("a", "food"))
     }
 
     @Test

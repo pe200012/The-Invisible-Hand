@@ -58,15 +58,17 @@ object Coordination {
         return min(max(allowed - paid - reservedByOthers, 0f), credits)
     }
 
-    /** Market flow claimed by every fleet except [forFleetId]. */
+    /** Even fleets with independent budgets must leave other groups their share of the shelf. */
     fun flowClaimedByOthers(commitments: Collection<Commitment>, forFleetId: String, coordinated: Boolean): FlowUsage {
         val usage = FlowUsage()
-        if (!coordinated) return usage
         for (c in commitments) {
             if (c.fleetId == forFleetId) continue
             for ((commodityId, quantity) in c.goods) {
-                if (!c.bought) usage.claimExcess(c.sourceId, commodityId, quantity)
-                usage.claimDeficit(c.destId, commodityId, quantity)
+                if (!c.bought) {
+                    usage.reserve(c.sourceId, commodityId, quantity)
+                    if (coordinated) usage.claimExcess(c.sourceId, commodityId, quantity)
+                }
+                if (coordinated) usage.claimDeficit(c.destId, commodityId, quantity)
             }
         }
         return usage

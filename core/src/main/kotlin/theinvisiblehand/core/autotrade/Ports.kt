@@ -72,21 +72,19 @@ interface TradeMarkets {
     /** Live check: not hidden, has an open market, not hostile. */
     fun isAccessible(marketId: String): Boolean
 
-    /** Checks the venue again on arrival, including for goods in excess or in shortage. */
+    /** Refresh each venue once for all the lots in this stop. */
+    fun refresh(marketId: String, commodities: List<String>, allowBlackMarkets: Boolean)
+
     fun liveQuote(marketId: String, commodityId: String, allowBlackMarkets: Boolean): CommodityQuote?
 
     fun nearestAccessible(fleet: TradeFleet): String?
 
     fun marketName(marketId: String): String
 
-    /** Records the player's activity before the supply change can affect the price used by the game. */
-    fun recordTrade(trade: CommodityTrade)
+    /** Moves a stop's goods and reports each venue separately. False leaves all cargo where it was. */
+    fun trade(fleet: TradeFleet, trades: List<CommodityTrade>): Boolean
 
-    fun applyBuyImpact(marketId: String, commodityId: String, quantity: Float, blackMarket: Boolean)
-
-    fun applySellImpact(marketId: String, commodityId: String, quantity: Float)
-
-    /** Clears the holds and returns sales for the agent to record. Stored cargo earns nothing. */
+    /** Clears the holds and returns completed sales. Stored cargo earns nothing. */
     fun offload(fleet: TradeFleet, marketId: String, allowBlackMarkets: Boolean): List<CommodityTrade>
 }
 

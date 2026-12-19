@@ -69,9 +69,7 @@ class FakeWorld(var settings: TIHSettings = TIHSettings.DEFAULTS) : GameClock, T
         "fuel" to CommodityInfo("fuel", 0f, storedAsFuel = true),
     )
     val trades = ArrayList<CommodityTrade>()
-    val blackMarketBuys = ArrayList<Pair<String, Float>>()
-    val buyImpacts = ArrayList<Pair<String, Float>>()
-    val sellImpacts = ArrayList<Pair<String, Float>>()
+    var onRefresh: (String) -> Unit = {}
     var snapshotInvalidations = 0
 
     fun market(id: String, system: String = "sys_$id", x: Float, y: Float = 0f, size: Int = 6): Market =
@@ -87,8 +85,9 @@ class FakeWorld(var settings: TIHSettings = TIHSettings.DEFAULTS) : GameClock, T
         supplied: Boolean = false,
         demanded: Boolean = false,
         blackMarket: Boolean = false,
+        shelf: Int = 10_000,
     ) {
-        markets.getValue(marketId).quotes[commodity] = CommodityQuote(buy, sell, excess, deficit, supplied, demanded, blackMarket)
+        markets.getValue(marketId).quotes[commodity] = CommodityQuote(buy, sell, excess, deficit, supplied, demanded, blackMarket, shelf)
     }
 
     override fun snapshot(): List<MarketView> = markets.values.filter { it.accessible }.map {
@@ -126,6 +125,8 @@ class FakeWorld(var settings: TIHSettings = TIHSettings.DEFAULTS) : GameClock, T
 
     override fun isAccessible(marketId: String): Boolean = markets[marketId]?.accessible == true
 
+    override fun refresh(marketId: String, commodities: List<String>, allowBlackMarkets: Boolean) = onRefresh(marketId)
+
     override fun liveQuote(marketId: String, commodityId: String, allowBlackMarkets: Boolean): CommodityQuote? =
         markets[marketId]?.quotes?.get(commodityId)?.takeIf { !it.blackMarket || allowBlackMarkets }
 
@@ -136,16 +137,23 @@ class FakeWorld(var settings: TIHSettings = TIHSettings.DEFAULTS) : GameClock, T
 
     override fun marketName(marketId: String): String = marketId.uppercase()
 
-    override fun recordTrade(trade: CommodityTrade) {
-        trades += trade
-    }
-
-    override fun applyBuyImpact(marketId: String, commodityId: String, quantity: Float, blackMarket: Boolean) {
-        if (blackMarket) blackMarketBuys += marketId to quantity else buyImpacts += marketId to quantity
-    }
-
-    override fun applySellImpact(marketId: String, commodityId: String, quantity: Float) {
-        sellImpacts += marketId to quantity
+    override fun trade(fleet: TradeFleet, trades: List<CommodityTrade>): Boolean {
+        for (trade in trades) {
+            val quote = markets.getValue(trade.marketId).quotes.getValue(trade.commodityId)
+            if (!trade.sale && trade.quantity > quote.shelf) return false
+        }
+        for (trade in trades) {
+            val quote = markets.getValue(trade.marketId).quotes.getValue(trade.commodityId)
+            if (trade.sale) {
+                fleet.removeCargo(trade.commodityId, trade.quantity)
+                quote.shelf += trade.quantity.toInt()
+            } else {
+                fleet.addCargo(trade.commodityId, trade.quantity)
+                quote.shelf -= trade.quantity.toInt()
+            }
+        }
+        this.trades += trades
+        return true
     }
 
     override fun offload(fleet: TradeFleet, marketId: String, allowBlackMarkets: Boolean): List<CommodityTrade> {
@@ -153,7 +161,10 @@ class FakeWorld(var settings: TIHSettings = TIHSettings.DEFAULTS) : GameClock, T
         return cargo.mapNotNull { (id, units) ->
             val quote = liveQuote(marketId, id, allowBlackMarkets) ?: return@mapNotNull null
             CommodityTrade(marketId, id, units, units * quote.unitSellPrice, sale = true, blackMarket = quote.blackMarket)
-        }.also { cargo.clear() }
+        }.also {
+            trades += it
+            cargo.clear()
+        }
     }
 
     private fun ly(x: Float, y: Float, m: Market): Float {

@@ -9,13 +9,9 @@ import theinvisiblehand.core.dispatch.CargoKind
 import theinvisiblehand.game.MarketEconomy
 import theinvisiblehand.game.MarketStock
 import theinvisiblehand.game.VanillaEconomy
-import wfg.ltv_econ.config.EconConfig
-import wfg.ltv_econ.constant.strings.Income
 import wfg.ltv_econ.economy.commodity.CommodityCell
 import wfg.ltv_econ.economy.engine.EconomyEngine
-import wfg.ltv_econ.economy.registry.MarketFinanceRegistry
 import wfg.ltv_econ.serializable.LtvEconSaveData
-import kotlin.math.abs
 
 internal object LtvBridge {
     fun create(): MarketEconomy = LtvEconomy()
@@ -68,23 +64,5 @@ private class LtvEconomy : MarketEconomy {
 
     override fun reportDeposit(transaction: PlayerMarketTransaction) {
         transaction.submarket.plugin.reportPlayerMarketTransaction(transaction)
-    }
-
-    // OpenSubmarketPlugin calls vanilla's tracker first. TIH has already applied those trade mods.
-    override fun recordOpenTrade(transaction: PlayerMarketTransaction) {
-        val engine = engine() ?: return
-        val market = transaction.market
-        val tariff = transaction.submarket.plugin.tariff
-        if (tariff > 0f) {
-            val key = Income.PLAYER_MARKET_TRANSACTION_KEY
-            val amount = abs(transaction.creditValue * tariff)
-            MarketFinanceRegistry.instance().getLedger(market.id).add(key, amount.toDouble(), Income.getDesc(key))
-        }
-        for (stack in transaction.sold.stacksCopy) {
-            val id = stack.commodityId ?: continue
-            if (!engine.hasCommodity(id)) continue
-            val added = stack.size * EconConfig.OPEN_MARKET_TO_STOCKPILES_RATIO
-            engine.getComCell(id, market.id)?.addStoredAmount(added.toDouble())
-        }
     }
 }

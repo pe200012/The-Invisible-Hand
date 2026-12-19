@@ -10,7 +10,6 @@ import com.fs.starfarer.api.campaign.SectorEntityToken
 import com.fs.starfarer.api.campaign.SubmarketPlugin.TransferAction
 import com.fs.starfarer.api.campaign.econ.MarketAPI
 import com.fs.starfarer.api.campaign.econ.SubmarketAPI
-import com.fs.starfarer.api.campaign.listeners.ListenerUtil
 import com.fs.starfarer.api.fleet.FleetMemberAPI
 import com.fs.starfarer.api.impl.campaign.DModManager
 import com.fs.starfarer.api.impl.campaign.fleets.RouteLocationCalculator
@@ -31,6 +30,7 @@ import theinvisiblehand.game.BlackMarketTariff
 import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.Economy
 import theinvisiblehand.game.Markets
+import theinvisiblehand.game.TradeBooks
 import theinvisiblehand.text.Text
 
 internal val SubmarketAPI.blackMarket: Boolean get() = plugin is BlackMarketPlugin
@@ -112,17 +112,7 @@ object Stock {
      * weapons and ships are restocked only once their interval has passed.
      */
     fun refresh(market: MarketAPI, allowBlackMarkets: Boolean) {
-        for (sub in submarkets(market, allowBlackMarkets)) refresh(sub)
-    }
-
-    private fun refresh(sub: SubmarketAPI) {
-        // Some mods' listeners assume the player is docked; one failing must not cost the others their stock.
-        try {
-            sub.plugin.updateCargoPrePlayerInteraction()
-            ListenerUtil.reportSubmarketCargoAndShipsUpdated(sub)
-        } catch (e: RuntimeException) {
-            log.warn("Could not refresh ${sub.specId} at ${sub.market.id}", e)
-        }
+        for (sub in submarkets(market, allowBlackMarkets)) TradeBooks.refresh(sub)
     }
 
     /** Refreshes open and military stock and measures travel from [fleet] once for both catalogs. */
@@ -142,7 +132,7 @@ object Stock {
         for (market in markets) {
             for (sub in submarkets(market, allowBlackMarkets = black)) {
                 if (sub.blackMarket != black) continue
-                refresh(sub)
+                TradeBooks.refresh(sub)
                 val cargo = sub.cargo
                 for (stack in cargo.stacksCopy) {
                     val key = CargoRules.keyOf(stack) ?: continue

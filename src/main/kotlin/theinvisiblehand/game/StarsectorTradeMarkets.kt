@@ -8,13 +8,14 @@ import com.fs.starfarer.api.campaign.FactionAPI
 import com.fs.starfarer.api.campaign.PlayerMarketTransaction
 import com.fs.starfarer.api.campaign.SectorEntityToken
 import com.fs.starfarer.api.campaign.SubmarketPlugin
-import com.fs.starfarer.api.campaign.SubmarketPlugin.PlayerEconomyImpactMode
+import com.fs.starfarer.api.campaign.econ.CommodityOnMarketAPI
 import com.fs.starfarer.api.campaign.econ.MarketAPI
 import com.fs.starfarer.api.campaign.econ.SubmarketAPI
 import com.fs.starfarer.api.impl.campaign.fleets.RouteLocationCalculator
 import com.fs.starfarer.api.impl.campaign.ids.Commodities
 import com.fs.starfarer.api.impl.campaign.ids.Conditions
 import com.fs.starfarer.api.impl.campaign.ids.Submarkets
+import com.fs.starfarer.api.impl.campaign.submarkets.BaseSubmarketPlugin
 import com.fs.starfarer.api.impl.campaign.submarkets.BlackMarketPlugin
 import com.fs.starfarer.api.util.Misc
 import theinvisiblehand.config.ModSettings
@@ -76,16 +77,25 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
         it.plugin is BlackMarketPlugin && !it.plugin.isHidden && !it.plugin.isFreeTransfer
     }
 
-    private fun acceptsContraband(market: MarketAPI, allowBlackMarkets: Boolean) =
-        allowBlackMarkets && blackMarket(market) != null
+    private fun venue(market: MarketAPI, black: Boolean): SubmarketAPI? =
+        if (black) blackMarket(market) else market.getSubmarket(Submarkets.SUBMARKET_OPEN)
+
+    override fun refresh(marketId: String, commodities: List<String>, allowBlackMarkets: Boolean) {
+        val market = Markets.byId(marketId) ?: return
+        if (commodities.any { !market.isIllegal(it) }) venue(market, false)?.let(TradeBooks::refresh)
+        if (allowBlackMarkets && commodities.any { market.isIllegal(it) }) blackMarket(market)?.let(TradeBooks::refresh)
+    }
 
     override fun liveQuote(marketId: String, commodityId: String, allowBlackMarkets: Boolean): CommodityQuote? =
-        Markets.byId(marketId)?.let { quote(it, commodityId, allowBlackMarkets) }
+        Markets.byId(marketId)?.let { quote(it, commodityId, allowBlackMarkets, estimate = false) }
 
-    private fun quote(market: MarketAPI, id: String, allowBlackMarkets: Boolean): CommodityQuote? {
+    private fun quote(market: MarketAPI, id: String, allowBlackMarkets: Boolean, estimate: Boolean): CommodityQuote? {
         val black = market.isIllegal(id)
-        if (black && !acceptsContraband(market, allowBlackMarkets)) return null
-        val stock = Economy.stock(market.getCommodityData(id))
+        if (black && !allowBlackMarkets) return null
+        val sub = venue(market, black) ?: return null
+        val data = market.getCommodityData(id)
+        val stock = Economy.stock(data)
+        val current = sub.cargo.getCommodityQuantity(id)
         return CommodityQuote(
             unitBuyPrice = Markets.buyPrice(market, id, 1f, payTariffs(), black),
             unitSellPrice = Markets.sellPrice(market, id, 1f, payTariffs(), black),
@@ -94,6 +104,9 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
             supplied = stock.supplied,
             demanded = stock.demanded,
             blackMarket = black,
+            shelf = if (estimate) {
+                estimatedShelf(sub.plugin, data, current, ShelfAvailability.multiplier(sub, id))
+            } else current.toInt(),
         )
     }
 
@@ -102,41 +115,42 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
 
     override fun marketName(marketId: String): String = Markets.byId(marketId)?.name ?: marketId
 
-    override fun recordTrade(trade: CommodityTrade) {
-        val market = Markets.byId(trade.marketId) ?: return
-        val sub = if (trade.blackMarket) blackMarket(market) else market.getSubmarket(Submarkets.SUBMARKET_OPEN)
-        val transaction = PlayerMarketTransaction(market, sub ?: return, CoreUITradeMode.OPEN)
-        val cargo = if (trade.sale) transaction.sold else transaction.bought
-        cargo.addCommodity(trade.commodityId, trade.quantity)
-        transaction.creditValue = if (trade.sale) trade.credits else -trade.credits
-        TradeBooks.recordAutoTrade(transaction)
-        if (!trade.blackMarket) Economy.recordOpenTrade(transaction)
-    }
-
-    /**
-     * Open-market purchases count in full even though vanilla limits the player's impact to
-     * surplus. Up to that point this matches v1's cap. Beyond it, prices rise so the fleet cannot
-     * keep trading the same price gap forever.
-     *
-     * On the black market vanilla allows purchases to consume surplus only. A plugin that also
-     * counts purchases against supply can let the fleet cause a shortage.
-     */
-    override fun applyBuyImpact(marketId: String, commodityId: String, quantity: Float, blackMarket: Boolean) {
-        if (quantity <= 0f) return
-        val market = Markets.byId(marketId) ?: return
-        val data = market.getCommodityData(commodityId) ?: return
-        val id = impactId("buy", commodityId)
-        if (blackMarket && !countsPurchases(blackMarket(market)?.plugin)) {
-            data.addTradeModPlus(id, -quantity, impactDays())
-        } else {
-            data.addTradeModMinus(id, -quantity, impactDays())
+    override fun trade(fleet: TradeFleet, trades: List<CommodityTrade>): Boolean {
+        if (trades.isEmpty()) return true
+        val market = Markets.byId(trades.first().marketId) ?: return false
+        val receipts = trades.groupBy { it.blackMarket }.map { (black, lines) ->
+            val sub = venue(market, black) ?: return false
+            val transaction = PlayerMarketTransaction(market, sub, CoreUITradeMode.OPEN)
+            for (line in lines) {
+                val cargo = if (line.sale) transaction.sold else transaction.bought
+                cargo.addCommodity(line.commodityId, line.quantity)
+                transaction.creditValue += if (line.sale) line.credits else -line.credits
+            }
+            transaction
         }
-    }
-
-    /** Both venues add the full sale to the market's supply. */
-    override fun applySellImpact(marketId: String, commodityId: String, quantity: Float) {
-        val data = Markets.byId(marketId)?.getCommodityData(commodityId) ?: return
-        if (quantity > 0f) data.addTradeModPlus(impactId("sell", commodityId), quantity, impactDays())
+        // Check both venues before moving anything. A listener may change stock when it sees a receipt.
+        for (receipt in receipts) {
+            for (stack in receipt.bought.stacksCopy) {
+                if (receipt.submarket.cargo.getCommodityQuantity(stack.commodityId) < stack.size) return false
+            }
+            for (stack in receipt.sold.stacksCopy) {
+                if (fleet.quantityOf(stack.commodityId) < stack.size) return false
+            }
+        }
+        for (receipt in receipts) {
+            val shelf = receipt.submarket.cargo
+            for (stack in receipt.bought.stacksCopy) {
+                shelf.removeCommodity(stack.commodityId, stack.size)
+                fleet.addCargo(stack.commodityId, stack.size)
+            }
+            for (stack in receipt.sold.stacksCopy) {
+                fleet.removeCargo(stack.commodityId, stack.size)
+                shelf.addCommodity(stack.commodityId, stack.size)
+            }
+            shelf.removeEmptyStacks()
+        }
+        receipts.forEach(TradeBooks::report)
+        return true
     }
 
     override fun offload(fleet: TradeFleet, marketId: String, allowBlackMarkets: Boolean): List<CommodityTrade> {
@@ -145,23 +159,23 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
         val cargo = campaignFleet.cargo
         val storage = storageNear(campaignFleet, market) ?: Global.getSector().playerFleet.cargo
         val sales = ArrayList<CommodityTrade>()
-        for (stack in cargo.stacksCopy) {
-            if (!CargoRules.isLooseCommodity(stack)) continue
+        val loose = cargo.stacksCopy.filter(CargoRules::isLooseCommodity)
+        refresh(marketId, loose.mapNotNull { it.commodityId }, allowBlackMarkets)
+        for (stack in loose) {
             val id = stack.commodityId ?: continue
             val quantity = stack.size
             val black = market.isIllegal(id)
-            if (black && !acceptsContraband(market, allowBlackMarkets)) {
+            if ((black && !allowBlackMarkets) || venue(market, black) == null) {
                 storage.addCommodity(id, quantity)
                 cargo.removeCommodity(id, quantity)
                 continue
             }
             val price = Markets.sellPrice(market, id, quantity, payTariffs(), black)
-            cargo.removeCommodity(id, quantity)
             sales += CommodityTrade(marketId, id, quantity, price, sale = true, blackMarket = black)
         }
         CargoRules.moveItems(cargo, storage)
         cargo.removeEmptyStacks()
-        return sales
+        return if (trade(fleet, sales)) sales else emptyList()
     }
 
     // --- snapshot ------------------------------------------------------------------------------
@@ -172,7 +186,7 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
         return Markets.tradeable(faction).map { market ->
             val quotes = HashMap<String, CommodityQuote>(commodities.size)
             for (id in commodities) {
-                quotes[id] = quote(market, id, allowBlackMarkets = true) ?: continue
+                quotes[id] = quote(market, id, allowBlackMarkets = true, estimate = true) ?: continue
             }
             val hyper = market.locationInHyperspace
             MarketView(
@@ -195,10 +209,6 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
             .minByOrNull { Misc.getDistanceLY(fleet, it.primaryEntity) }
             ?.getSubmarket(Submarkets.SUBMARKET_STORAGE)?.cargo
     }
-
-    private fun impactId(action: String, commodityId: String) = "tih_trade_${action}_${commodityId}_${Misc.genUID()}"
-
-    private fun impactDays() = ModSettings.current.behavior.tradeModDurationDays
 
     /** Player prices for whole quantities, read live. */
     private object LivePrices : PriceModel {
@@ -232,9 +242,27 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
         internal const val UNREACHABLE = 1e6f
         private val byFaction = HashMap<String, StarsectorTradeMarkets>()
 
-        internal fun countsPurchases(plugin: SubmarketPlugin?): Boolean = when (plugin?.playerEconomyImpactMode) {
-            PlayerEconomyImpactMode.BOTH, PlayerEconomyImpactMode.PLAYER_BUY_ONLY -> true
-            else -> false
+        // Opening a market resets its restock clock even when less than one unit has accrued.
+        internal fun estimatedShelf(
+            plugin: SubmarketPlugin, data: CommodityOnMarketAPI, current: Float, availability: Float,
+        ): Int {
+            if (plugin !is BaseSubmarketPlugin || !plugin.shouldHaveCommodity(data)) return current.toInt()
+            val limit = plugin.getStockpileLimit(data) * availability
+            val rate = limit / 30f * plugin.getStockpilingAddRateMult(data)
+            val projected = current + plugin.sinceLastCargoUpdate * rate
+            return if (projected < 1f) current.toInt() else minOf(projected, limit).toInt()
+        }
+
+        // Completed buys no longer reserve stock. Patch every faction's snapshot before the next group plans.
+        internal fun updateShelf(sub: SubmarketAPI) {
+            val black = sub.plugin is BlackMarketPlugin
+            if (!black && sub.specId != Submarkets.SUBMARKET_OPEN) return
+            for (markets in byFaction.values) {
+                val view = markets.snapshot?.firstOrNull { it.id == sub.market.id } ?: continue
+                for ((id, quote) in view.quotes) {
+                    if (quote.blackMarket == black) quote.shelf = sub.cargo.getCommodityQuantity(id).toInt()
+                }
+            }
         }
 
         private fun payTariffs() = ModSettings.current.behavior.payTariffs

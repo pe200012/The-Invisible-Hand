@@ -219,7 +219,6 @@ class AutoTradeAgent(
             return
         }
         val sales = ctx.markets.offload(fleet, market, ctx.allowBlackMarkets)
-        for (sale in sales) ctx.markets.applyTrade(sale)
         val revenue = sales.sumOf { it.credits.toDouble() }.toFloat()
         if (revenue > 0f) {
             val black = sales.filter { it.blackMarket }
@@ -267,9 +266,9 @@ class AutoTradeAgent(
         ctx.diagnosticsLog(fleet, diagnostics)
         val unconstrained = ctx.coordinator.credits() * ctx.settings.search.creditsUsageFraction
         // A plan exists exactly when a first leg exists, so one search answers "would it work without the others?".
-        val budgetLimited = budget < unconstrained &&
+        val claimed = (budget < unconstrained || flow.hasReservations()) &&
             search.candidates(SearchOrigin.Fleet, unconstrained, FlowUsage(), limit = 1).isNotEmpty()
-        becomeIdle(fleet, ctx, if (budgetLimited) IdleReason.CLAIMED_BY_OTHERS else IdleReason.NO_ROUTE)
+        becomeIdle(fleet, ctx, if (claimed) IdleReason.CLAIMED_BY_OTHERS else IdleReason.NO_ROUTE)
     }
 
     private fun relocate(fleet: TradeFleet, ctx: AgentContext) {
@@ -290,7 +289,9 @@ class AutoTradeAgent(
         val l = leg ?: return enter(AgentPhase.EVALUATING, target = null)
         val m = ctx.markets
         if (!m.isAccessible(l.sourceId) || !m.isAccessible(l.destId)) return replan(fleet, ctx, "market became inaccessible")
-        val offered = l.lots.mapNotNull { stillOffered(ctx, l, it) }
+        val arrived = fleet.isAt(l.sourceId)
+        if (arrived) m.refresh(l.sourceId, l.commodities(), ctx.allowBlackMarkets)
+        val offered = l.lots.mapNotNull { stillOffered(ctx, l, it, arrived) }
         if (offered.isEmpty()) return replan(fleet, ctx, "goods no longer offered or wanted")
         val purchases = offered
             .map { it to m.prices().buyTotal(l.sourceId, it.commodityId, it.quantity) }
@@ -300,7 +301,7 @@ class AutoTradeAgent(
             return replan(fleet, ctx, "purchase exceeds trade budget")
         }
 
-        if (!fleet.isAt(l.sourceId)) return fleet.travelTo(l.sourceId, Activity.Buying(l.commodities(), l.sourceId))
+        if (!arrived) return fleet.travelTo(l.sourceId, Activity.Buying(l.commodities(), l.sourceId))
         // Less room than planned, e.g. after losing a ship: the game dumps whatever does not fit.
         if (!fits(fleet, ctx, purchases.map { it.first })) return replan(fleet, ctx, "less room in the hold than planned")
         buy(fleet, ctx, l, purchases)
@@ -309,10 +310,11 @@ class AutoTradeAgent(
     /** Buys each lot of [purchases] at its price; the leg keeps the lots bought, at what they cost. */
     private fun buy(fleet: TradeFleet, ctx: AgentContext, l: PlannedLeg, purchases: List<Pair<PlannedLot, Float>>) {
         val now = ctx.clock.now()
+        val trades = purchases.map { (lot, price) ->
+            CommodityTrade(l.sourceId, lot.commodityId, lot.quantity.toFloat(), price, sale = false, blackMarket = lot.blackMarketBuy)
+        }
+        if (!ctx.markets.trade(fleet, trades)) return replan(fleet, ctx, "stock changed during purchase")
         val bought = purchases.map { (lot, price) ->
-            val quantity = lot.quantity.toFloat()
-            fleet.addCargo(lot.commodityId, quantity)
-            ctx.markets.applyTrade(CommodityTrade(l.sourceId, lot.commodityId, quantity, price, sale = false, blackMarket = lot.blackMarketBuy))
             remember(ctx, RecentTrade(l.sourceId, lot.commodityId, lot.quantity, sale = false, timestamp = now))
             lot.copy(buyCost = price)
         }
@@ -339,6 +341,8 @@ class AutoTradeAgent(
             }
             return
         }
+        val arrived = fleet.isAt(l.destId)
+        if (arrived) ctx.markets.refresh(l.destId, held.keys.toList(), ctx.allowBlackMarkets || l.lots.any { it.blackMarketSale })
         val prices = ctx.markets.prices()
         val sales = l.lots.mapNotNull { lot ->
             val quantity = held[lot.commodityId] ?: return@mapNotNull null
@@ -350,7 +354,7 @@ class AutoTradeAgent(
         val revenue = sales.sumOf { it.revenue.toDouble() }.toFloat()
         if (isSignificantLoss(revenue, heldCost(l, held)) && reroute(fleet, ctx, "sale would lose money", currentRevenue = revenue)) return
 
-        if (fleet.isAt(l.destId)) sell(fleet, ctx, l, sales, revenue)
+        if (arrived) sell(fleet, ctx, l, sales, revenue)
         else fleet.travelTo(l.destId, Activity.Selling(l.commodities(), l.sourceId, l.destId))
     }
 
@@ -369,6 +373,10 @@ class AutoTradeAgent(
             enter(AgentPhase.EVALUATING, target = null)
             return
         }
+        val trades = sales.map {
+            CommodityTrade(l.destId, it.lot.commodityId, it.quantity.toFloat(), it.revenue, sale = true, blackMarket = it.blackMarket)
+        }
+        if (!ctx.markets.trade(fleet, trades)) return
         val blackSales = sales.filter { it.blackMarket }.sumOf { it.revenue.toDouble() }.toFloat()
         val soldCost = sales.sumOf { it.cost.toDouble() }.toFloat()
         val unsold = l.lots.filter { lot -> sales.none { it.lot === lot } }
@@ -387,9 +395,6 @@ class AutoTradeAgent(
         blackMarketSales += blackSales
         for (sale in sales) {
             val c = sale.lot.commodityId
-            val quantity = sale.quantity.toFloat()
-            fleet.removeCargo(c, quantity)
-            ctx.markets.applyTrade(CommodityTrade(l.destId, c, quantity, sale.revenue, sale = true, blackMarket = sale.blackMarket))
             remember(ctx, RecentTrade(l.destId, c, sale.quantity, sale = true, timestamp = now))
             record(ctx, l, sale)
         }
@@ -415,12 +420,6 @@ class AutoTradeAgent(
     private class Sale(val lot: PlannedLot, val quantity: Int, val revenue: Float, val cost: Float, val blackMarket: Boolean)
 
     // --- Helpers -------------------------------------------------------------------------------
-
-    private fun TradeMarkets.applyTrade(trade: CommodityTrade) {
-        recordTrade(trade)
-        if (trade.sale) applySellImpact(trade.marketId, trade.commodityId, trade.quantity)
-        else applyBuyImpact(trade.marketId, trade.commodityId, trade.quantity, trade.blackMarket)
-    }
 
     private fun newSearch(fleet: TradeFleet, ctx: AgentContext) = RouteSearch(
         markets = ctx.markets.snapshot(),
@@ -608,12 +607,17 @@ class AutoTradeAgent(
     }
 
     /** Recheck both ends before buying. Even a large shortage can be off limits after a change of faction. */
-    private fun stillOffered(ctx: AgentContext, leg: PlannedLeg, lot: PlannedLot): PlannedLot? {
+    private fun stillOffered(ctx: AgentContext, leg: PlannedLeg, lot: PlannedLot, arrived: Boolean): PlannedLot? {
         val source = ctx.markets.liveQuote(leg.sourceId, lot.commodityId, ctx.allowBlackMarkets) ?: return null
         val dest = ctx.markets.liveQuote(leg.destId, lot.commodityId, ctx.allowBlackMarkets) ?: return null
         val strict = ctx.settings.search.imbalancesOnly
         if (!source.hasSupply(strict) || !dest.hasDemand(strict)) return null
-        return lot.copy(blackMarketBuy = source.blackMarket, blackMarketSale = dest.blackMarket)
+        // Before docking, the shelf can still be empty even though a restock is due.
+        val units = if (arrived) min(lot.quantity, source.shelf) else lot.quantity
+        if (units <= 0) return null
+        // A smaller lot must still pass the price-spike check at its planned unit price.
+        val plannedCost = if (units == lot.quantity) lot.buyCost else lot.buyCost * units / lot.quantity
+        return lot.copy(quantity = units, buyCost = plannedCost, blackMarketBuy = source.blackMarket, blackMarketSale = dest.blackMarket)
     }
 
     private fun remember(ctx: AgentContext, trade: RecentTrade) {

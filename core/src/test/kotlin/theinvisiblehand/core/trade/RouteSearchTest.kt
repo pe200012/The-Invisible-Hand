@@ -54,8 +54,24 @@ class RouteSearchTest {
         override fun sellTotal(marketId: String, commodityId: String, quantity: Int) = sell * quantity - sellDrop * quantity * quantity
     }
 
-    private val a = market("a", 0f, quotes = arrayOf("food" to CommodityQuote(10f, 8f, excess = 500, deficit = 0)))
+    private val a = market("a", 0f, quotes = arrayOf("food" to CommodityQuote(10f, 8f, excess = 500, deficit = 0, shelf = 500)))
     private val b = market("b", 2f, quotes = arrayOf("food" to CommodityQuote(30f, 25f, excess = 0, deficit = 400)))
+
+    @Test
+    fun `both imbalance and price routes fit the unreserved shelf even on later legs`() {
+        for (strict in listOf(false, true)) {
+            val food = a.quote("food")!!.copy(shelf = 170, supplied = true, excess = if (strict) 500 else 0)
+            val seller = market("a", 0f, quotes = arrayOf("food" to food))
+            val search = search(listOf(seller, b), defaults.copy(imbalancesOnly = strict))
+            for (origin in listOf(SearchOrigin.Fleet, SearchOrigin.AtMarket("a"))) {
+                val flow = FlowUsage().apply { reserve("a", "food", 50) }
+                val leg = search.candidates(origin, 1e6f, flow.copy(), 5).single().leg
+                assertEquals(120, leg.lots.single().quantity)
+                flow.reserve("a", "food", 120)
+                assertTrue(search.candidates(origin, 1e6f, flow, 5).isEmpty())
+            }
+        }
+    }
 
     @Test
     fun `permission applies at both ends of a trade and when rerouting cargo`() {
@@ -93,7 +109,7 @@ class RouteSearchTest {
 
     @Test
     fun `a trade buys the quantity that earns most when a full hold would sell at a loss`() {
-        val seller = market("a", 0f, quotes = arrayOf("food" to CommodityQuote(10f, 8f, 0, 0, supplied = true)))
+        val seller = market("a", 0f, quotes = arrayOf("food" to CommodityQuote(10f, 8f, 0, 0, supplied = true, shelf = 1_000)))
         val buyer = market("b", 2f, quotes = arrayOf("food" to CommodityQuote(30f, 25f, 0, 0, demanded = true)))
         // margin = 15q - 0.02q²: negative for the full 1000 units, largest at 375
         val prices = curvedPrices(buy = 10f, buyRise = 0.01f, sell = 25f, sellDrop = 0.01f)
@@ -105,7 +121,7 @@ class RouteSearchTest {
 
     @Test
     fun `a price trade shrinks until its margin clears the safety margin`() {
-        val seller = market("a", 0f, quotes = arrayOf("food" to CommodityQuote(100f, 90f, 0, 0, supplied = true)))
+        val seller = market("a", 0f, quotes = arrayOf("food" to CommodityQuote(100f, 90f, 0, 0, supplied = true, shelf = 1_000)))
         val buyer = market("b", 0.1f, quotes = arrayOf("food" to CommodityQuote(130f, 120f, 0, 0, demanded = true)))
         // margin = 20q - 0.11q² peaks at 91 units, where it is under 10 percent of the cost; 83 units clear it
         val prices = curvedPrices(buy = 100f, buyRise = 0.1f, sell = 120f, sellDrop = 0.01f)
@@ -117,7 +133,7 @@ class RouteSearchTest {
 
     @Test
     fun `price differences count when there is no excess or shortage`() {
-        val seller = market("a", 0f, quotes = arrayOf("food" to CommodityQuote(10f, 8f, 0, 0, supplied = true)))
+        val seller = market("a", 0f, quotes = arrayOf("food" to CommodityQuote(10f, 8f, 0, 0, supplied = true, shelf = 1_000)))
         val buyer = market("b", 2f, quotes = arrayOf("food" to CommodityQuote(30f, 25f, 0, 0, demanded = true)))
 
         assertEquals(1_000, search(listOf(seller, buyer)).candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5).single().leg.lots.single().quantity)
@@ -136,7 +152,7 @@ class RouteSearchTest {
 
     @Test
     fun `a claimed market side is closed to price trades`() {
-        val seller = market("a", 0f, quotes = arrayOf("food" to CommodityQuote(10f, 8f, 0, 0, supplied = true)))
+        val seller = market("a", 0f, quotes = arrayOf("food" to CommodityQuote(10f, 8f, 0, 0, supplied = true, shelf = 1_000)))
         val buyer = market("b", 2f, quotes = arrayOf("food" to CommodityQuote(30f, 25f, 0, 0, demanded = true)))
         val claimed = FlowUsage().apply { claimDeficit("b", "food", 1) }
 
@@ -145,7 +161,7 @@ class RouteSearchTest {
 
     @Test
     fun `price trades need the minimum margin, trades within the imbalance do not`() {
-        val seller = market("a", 0f, quotes = arrayOf("food" to CommodityQuote(10f, 8f, 0, 0, supplied = true)))
+        val seller = market("a", 0f, quotes = arrayOf("food" to CommodityQuote(10f, 8f, 0, 0, supplied = true, shelf = 1_000)))
         val buyer = market("b", 2f, quotes = arrayOf("food" to CommodityQuote(12f, 10.5f, 0, 0, demanded = true)))
         val diagnostics = SearchDiagnostics()
 
@@ -153,7 +169,7 @@ class RouteSearchTest {
         assertTrue(search(listOf(seller, buyer)).candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5, diagnostics).isEmpty())
         assertEquals(1, diagnostics.rejections["thin_price_margin"])
 
-        val flowSeller = market("a", 0f, quotes = arrayOf("food" to CommodityQuote(10f, 8f, 1_000, 0)))
+        val flowSeller = market("a", 0f, quotes = arrayOf("food" to CommodityQuote(10f, 8f, 1_000, 0, shelf = 1_000)))
         val flowBuyer = market("b", 2f, quotes = arrayOf("food" to CommodityQuote(12f, 10.5f, 0, 1_000)))
         // margin 500 less 100 for fuel
         assertEquals(400f, search(listOf(flowSeller, flowBuyer)).candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5).single().leg.netProfit)
@@ -162,8 +178,8 @@ class RouteSearchTest {
     /** A sells food at 10 and metals at 20, B pays 25 and 45; [units] of each is in excess at A and short at B. */
     private fun foodAndMetals(units: Int): List<MarketView> = listOf(
         market("a", 0f, quotes = arrayOf(
-            "food" to CommodityQuote(10f, 8f, excess = units, deficit = 0),
-            "metals" to CommodityQuote(20f, 18f, excess = units, deficit = 0),
+            "food" to CommodityQuote(10f, 8f, excess = units, deficit = 0, shelf = units),
+            "metals" to CommodityQuote(20f, 18f, excess = units, deficit = 0, shelf = units),
         )),
         market("b", 2f, quotes = arrayOf(
             "food" to CommodityQuote(30f, 25f, excess = 0, deficit = units),
@@ -194,7 +210,7 @@ class RouteSearchTest {
     @Test
     fun `a commodity adding under 5 percent of the trip's margin is left out`() {
         val markets = listOf(
-            market("a", 0f, quotes = arrayOf("food" to CommodityQuote(10f, 8f, 20, 0), "metals" to CommodityQuote(20f, 18f, 300, 0))),
+            market("a", 0f, quotes = arrayOf("food" to CommodityQuote(10f, 8f, 20, 0, shelf = 20), "metals" to CommodityQuote(20f, 18f, 300, 0, shelf = 300))),
             market("b", 2f, quotes = arrayOf("food" to CommodityQuote(30f, 25f, 0, 20), "metals" to CommodityQuote(50f, 45f, 0, 300))),
         )
 
@@ -207,7 +223,7 @@ class RouteSearchTest {
     @Test
     fun `fuel travels in the tanks alongside the cargo`() {
         val markets = listOf(
-            market("a", 0f, quotes = arrayOf("food" to CommodityQuote(10f, 8f, 400, 0), "fuel" to CommodityQuote(10f, 8f, 500, 0))),
+            market("a", 0f, quotes = arrayOf("food" to CommodityQuote(10f, 8f, 400, 0, shelf = 400), "fuel" to CommodityQuote(10f, 8f, 500, 0, shelf = 500))),
             market("b", 2f, quotes = arrayOf("food" to CommodityQuote(30f, 25f, 0, 400), "fuel" to CommodityQuote(30f, 25f, 0, 500))),
         )
         val logistics = FleetLogistics(cargoSpaceLeft = 1_000f, fuelSpaceLeft = 150f, fuelPerLy = 2f)
@@ -245,7 +261,7 @@ class RouteSearchTest {
 
     @Test
     fun `a trip must earn the minimum margin for every day it takes`() {
-        val source = market("a", 0f, quotes = arrayOf("food" to CommodityQuote(100f, 90f, excess = 500, deficit = 0)))
+        val source = market("a", 0f, quotes = arrayOf("food" to CommodityQuote(100f, 90f, excess = 500, deficit = 0, shelf = 500)))
         val far = market("far", 10f, quotes = arrayOf("food" to CommodityQuote(120f, 115f, excess = 0, deficit = 400)))
 
         // 20 days: 6,000 of margin less 500 of fuel is 13.75 percent of the 40,000 cargo; 1 percent a day asks 20.
@@ -275,7 +291,7 @@ class RouteSearchTest {
 
     @Test
     fun `fuel fills tank space, not cargo space`() {
-        val fa = market("a", 0f, quotes = arrayOf("fuel" to CommodityQuote(10f, 8f, 500, 0)))
+        val fa = market("a", 0f, quotes = arrayOf("fuel" to CommodityQuote(10f, 8f, 500, 0, shelf = 500)))
         val fb = market("b", 2f, quotes = arrayOf("fuel" to CommodityQuote(30f, 25f, 0, 500)))
         val logistics = FleetLogistics(cargoSpaceLeft = 1_000f, fuelSpaceLeft = 150f, fuelPerLy = 2f)
 
@@ -287,7 +303,7 @@ class RouteSearchTest {
 
     @Test
     fun `search from a market only buys there`() {
-        val c = market("c", 1f, quotes = arrayOf("food" to CommodityQuote(5f, 4f, excess = 500, deficit = 0)))
+        val c = market("c", 1f, quotes = arrayOf("food" to CommodityQuote(5f, 4f, excess = 500, deficit = 0, shelf = 500)))
 
         val legs = search(listOf(a, b, c)).candidates(SearchOrigin.AtMarket("a"), 1e6f, FlowUsage(), 5)
 

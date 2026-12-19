@@ -72,10 +72,9 @@ class SearchDiagnostics {
 /**
  * Finds profitable legs among [markets].
  *
- * A source sells up to its excess; unless [SearchSettings.imbalancesOnly] is set, a source that has the
- * commodity at all may also sell up to its market-size cap. Destinations work the same way with
- * shortage and demand. What other legs already claimed (the [FlowUsage] passed to each query) is
- * subtracted from both. Within those limits a lot is the quantity with the largest margin: buying more
+ * A purchase cannot exceed the unreserved stock on its venue's shelf. Within that limit the fleet
+ * can trade against excess and shortage, or up to the market-size cap on price differences when
+ * [SearchSettings.imbalancesOnly] is off. A lot is the quantity with the largest margin. Buying more
  * raises the price paid and selling more lowers the price received, so a full hold can earn less than part of one.
  *
  * Pairs of markets are ranked by their best single lot. For the best pairs, the room in the holds and fuel
@@ -349,17 +348,15 @@ class RouteSearch(
     private fun deficitLeft(m: MarketView, c: String, flow: FlowUsage): Int =
         (m.allowedQuote(c)?.deficit ?: 0).coerceAtLeast(0) - flow.deficitUsed(m.id, c)
 
-    /**
-     * Units [m] can still sell: its excess, or up to its size cap when it has the goods, price trades are
-     * allowed and nobody has claimed this market's supply of [c].
-     */
     private fun sourceLeft(m: MarketView, c: String, flow: FlowUsage): Int {
-        val fromExcess = excessLeft(m, c, flow)
-        if (settings.imbalancesOnly || m.allowedQuote(c)?.supplied != true || flow.excessUsed(m.id, c) > 0) return fromExcess
-        return maxOf(fromExcess, sizeCap(m.size))
+        val quote = m.allowedQuote(c) ?: return 0
+        val shelf = quote.shelf - flow.reserved(m.id, c)
+        if (shelf <= 0) return 0
+        val excess = excessLeft(m, c, flow)
+        val priceTrade = !settings.imbalancesOnly && quote.supplied && flow.excessUsed(m.id, c) == 0
+        return min(shelf, if (priceTrade) max(excess, sizeCap(m.size)) else excess)
     }
 
-    /** Units [m] can still buy; the mirror of [sourceLeft] with shortage and demand. */
     private fun destLeft(m: MarketView, c: String, flow: FlowUsage): Int {
         val fromDeficit = deficitLeft(m, c, flow)
         if (settings.imbalancesOnly || m.allowedQuote(c)?.demanded != true || flow.deficitUsed(m.id, c) > 0) return fromDeficit

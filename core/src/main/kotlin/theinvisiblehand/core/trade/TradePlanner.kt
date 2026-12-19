@@ -69,6 +69,7 @@ class TradePlanner(private val settings: PlanningSettings) {
                     val leg = candidate.leg
                     val flowAfter = partial.flow.copy().apply {
                         for (lot in leg.lots) {
+                            reserve(leg.sourceId, lot.commodityId, lot.quantity)
                             claimExcess(leg.sourceId, lot.commodityId, lot.quantity)
                             claimDeficit(leg.destId, lot.commodityId, lot.quantity)
                         }

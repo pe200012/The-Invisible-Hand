@@ -87,7 +87,7 @@ dependencies {
     compileOnly(files(compileLtvApi))
 }
 
-// The Java bribe calculation needs newer signatures on existing classes. Keep those partial
+// Bribes and commodity availability use newer signatures on existing classes. Keep those partial
 // declarations off the Kotlin and runtime classpaths and out of the mod jar.
 val compileExtendedApi by tasks.registering(JavaCompile::class) {
     source("src/extendedApi")

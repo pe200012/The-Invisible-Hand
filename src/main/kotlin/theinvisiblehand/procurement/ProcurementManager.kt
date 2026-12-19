@@ -557,7 +557,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         transaction.creditValue = -receipt.total
         transaction.bought = receipt.bought
         transaction.shipsBought.addAll(receipt.ships)
-        TradeBooks.reportProcurement(transaction)
+        TradeBooks.report(transaction)
     }
 
     // --- towing --------------------------------------------------------------------------------

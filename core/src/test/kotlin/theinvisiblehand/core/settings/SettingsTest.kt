@@ -56,7 +56,15 @@ class SettingsTest {
     }
 
     @Test
-    fun `v1 LunaLib ids are kept`() {
+    fun `old impact durations do not override other fleet settings`() {
+        val old = source("fleetBehavior.tradeModDuration" to 20, "fleetBehavior.arrivalDistance" to 450)
+        val settings = TIHSettings.from(SettingsSnapshot.resolve(old))
+        assertEquals(450f, settings.behavior.arrivalDistance)
+        assertTrue(SettingDefs.ALL.none { it.lunaId == "tih_tradeModDuration" })
+    }
+
+    @Test
+    fun `remaining v1 settings keep their LunaLib ids`() {
         val ids = SettingDefs.ALL.map { it.lunaId }.toSet()
         val v1 = listOf(
             "tih_minProfitPerDay", "tih_cacheRefreshDays", "tih_maxCreditsUsagePercent", "tih_multiHopLookaheadDepth",
@@ -67,7 +75,7 @@ class SettingsTest {
             "tih_quantityScalingLinear", "tih_excessBonusMax", "tih_deficitBonusMax", "tih_disruptionBonus",
             // The tih_resupply* settings went in v2.1.0 with the feature: task groups use no supplies or fuel.
             "tih_maxHistorySize", "tih_displayHistoryCount",
-            "tih_tradeModDuration", "tih_arrivalDistance", "tih_taskTimeLimit",
+            "tih_arrivalDistance", "tih_taskTimeLimit",
         )
         assertEquals(emptyList<String>(), v1.filter { it !in ids })
     }

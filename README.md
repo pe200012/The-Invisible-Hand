@@ -2,7 +2,7 @@
 
 A Starsector mod that gives Nexerelin special task groups work to do:
 
-- **Auto-trade**. The group buys commodities where they are in excess, several at a time, and sells them where they are short; profits and losses settle with your monthly income.
+- **Auto-trade**. The group buys from the same stock you see at the market. Groups reserve goods while en route and buy only what remains on arrival. Their trades count as yours and settle with your monthly income.
 - **Logistics**. The group buys ships, weapons, fighters, hullmods, items and commodities at markets across the sector, and moves what the player's storages hold: to another storage, to the player, into a colony's resource stockpile, or to a market for sale, once or on a schedule.
 - **Loot Dispatch**. The ability seals the loot the player chooses into a cache. A hired courier or one of the player's task groups collects it, then sells it at a market or takes it to one of the player's storages.
 

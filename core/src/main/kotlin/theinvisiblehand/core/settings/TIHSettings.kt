@@ -100,7 +100,6 @@ data class BehaviorSettings(
     val travelCacheMaxEntries: Int,
     val historyMaxSize: Int,
     val historyDisplayCount: Int,
-    val tradeModDurationDays: Float,
     val arrivalDistance: Float,
     val taskTimeLimitDays: Float,
 )
@@ -194,7 +193,6 @@ data class TIHSettings(
                     travelCacheMaxEntries = s[D.TRAVEL_CACHE_MAX_ENTRIES],
                     historyMaxSize = historyMax,
                     historyDisplayCount = minOf(s[D.HISTORY_DISPLAY_COUNT], historyMax),
-                    tradeModDurationDays = s[D.TRADE_MOD_DURATION].toFloat(),
                     arrivalDistance = s[D.ARRIVAL_DISTANCE].toFloat(),
                     taskTimeLimitDays = s[D.TASK_TIME_LIMIT].toFloat(),
                 ),

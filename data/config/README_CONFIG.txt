@@ -14,7 +14,7 @@ maxCreditsUsagePercent  (default: 100)
   Credit Usage Cap (percent): Share of your credits auto-trading may tie up in cargo. These credits include this month's trade results, not yet paid out, less any debt from last month. With multi-fleet coordination, cargo already aboard counts toward the cap.
 
 multiFleetCoordinationEnabled  (default: true)
-  Multi-fleet Coordination: Trade fleets share the credit cap and market supply so they do not compete for the same route.
+  Multi-fleet Coordination: Groups share the credit cap and divide up market surpluses and shortages. They still reserve stock for each other when this is off.
 
 payTariffs  (default: true)
   Pay Tariffs: Trade fleets pay open market tariffs and any black market bribes on purchases and sales. Turn this off to waive both, making more routes profitable.
@@ -104,7 +104,7 @@ procurement.detourCostPerDay  (default: 1000)
   Detour Cost per Day: A task group buys at a cheaper market farther away only if that saves at least this many credits for each day it adds to the trip. Lower it to save credits, raise it for faster deliveries.
 
 cacheRefreshDays  (default: 1)
-  Market Data Refresh (days): How often market prices and supply are re-read for route planning. Lower values are more accurate and use more CPU.
+  Market Data Refresh (days): How often to estimate stock and check prices, supply and demand for planning. Shorter intervals use more CPU.
 
 routeSearchMaxSourcesPerCommodity  (default: 8)
   Sources per Commodity: How many of the cheapest markets are considered as sources for each commodity. Raise it in sectors with many markets.
@@ -174,9 +174,6 @@ history.maxSize  (default: 50)
 
 history.displayCount  (default: 10)
   Trades Shown in Intel: Number of recent trades listed in the fleet's intel entry.
-
-fleetBehavior.tradeModDuration  (default: 30)
-  Market Impact Duration (days): How many days a fleet's purchases and sales affect market supply.
 
 fleetBehavior.arrivalDistance  (default: 300)
   Arrival Distance: Distance at which a fleet counts as having reached a market.

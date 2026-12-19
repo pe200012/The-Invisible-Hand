@@ -2,22 +2,26 @@ package theinvisiblehand.game
 
 import com.fs.starfarer.api.Global
 import com.fs.starfarer.api.campaign.PlayerMarketTransaction
+import com.fs.starfarer.api.campaign.econ.SubmarketAPI
+import com.fs.starfarer.api.campaign.listeners.ListenerUtil
 import com.fs.starfarer.api.impl.campaign.shared.PlayerTradeDataForSubmarket
 import com.fs.starfarer.api.impl.campaign.shared.SharedData
 
-/** The vanilla tracker reads the player's transponder even though the task group's is always on. */
 internal object TradeBooks {
-    fun reportProcurement(transaction: PlayerMarketTransaction) = report(transaction) {
-        transaction.submarket.plugin.reportPlayerMarketTransaction(transaction)
-        Global.getSector().reportPlayerMarketTransaction(transaction)
+    private val log = Global.getLogger(TradeBooks::class.java)
+
+    fun refresh(sub: SubmarketAPI) {
+        // Some mods' listeners assume the player is docked. Keep the stock the plugin generated.
+        try {
+            sub.plugin.updateCargoPrePlayerInteraction()
+            ListenerUtil.reportSubmarketCargoAndShipsUpdated(sub)
+        } catch (e: RuntimeException) {
+            log.warn("Could not refresh ${sub.specId} at ${sub.market.id}", e)
+        }
     }
 
-    // The submarket plugin would apply auto-trade's supply changes a second time.
-    fun recordAutoTrade(transaction: PlayerMarketTransaction) = report(transaction) { tracker ->
-        tracker?.addTransaction(transaction)
-    }
-
-    private inline fun report(transaction: PlayerMarketTransaction, record: (PlayerTradeDataForSubmarket?) -> Unit) {
+    /** The vanilla tracker reads the player's transponder even though the task group's is always on. */
+    fun report(transaction: PlayerMarketTransaction) {
         val sub = transaction.submarket
         val tracker = if (sub.plugin.isParticipatesInEconomy) {
             SharedData.getData().playerActivityTracker.getPlayerTradeData(sub)
@@ -29,10 +33,16 @@ internal object TradeBooks {
             tradeImpact(transaction, tracker) * (1f - Global.getSettings().getFloat("transponderOffMarketAwarenessMult"))
         }
         try {
-            record(tracker)
+            sub.plugin.reportPlayerMarketTransaction(transaction)
         } catch (e: RuntimeException) {
-            Global.getLogger(TradeBooks::class.java).warn("Failed to report a trade at ${transaction.market.id}", e)
+            log.warn("Failed to report a trade to ${sub.specId} at ${transaction.market.id}", e)
         }
+        try {
+            Global.getSector().reportPlayerMarketTransaction(transaction)
+        } catch (e: RuntimeException) {
+            log.warn("Failed to notify trade listeners at ${transaction.market.id}", e)
+        }
+        StarsectorTradeMarkets.updateShelf(sub)
         if (tracker != null && missing != 0f) {
             tracker.totalPlayerTradeValue += missing
             tracker.accumulatedPlayerTradeValueForPositive += missing

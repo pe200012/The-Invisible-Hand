@@ -13,6 +13,8 @@ data class CommodityQuote(
     val supplied: Boolean = false,
     val demanded: Boolean = false,
     val blackMarket: Boolean = false,
+    /** Snapshots include pending restocks. At the dock, only the units on the shelf can be bought. */
+    var shelf: Int = 0,
 ) {
     fun hasSupply(imbalancesOnly: Boolean) = excess > 0 || (!imbalancesOnly && supplied)
 
@@ -79,12 +81,21 @@ interface PriceModel {
     fun sellTotal(marketId: String, commodityId: String, quantity: Int): Float
 }
 
-/** Excess (at sources) and deficit (at destinations) that other legs already claimed. */
+/** Pending purchases reserve shelf stock. Recent purchases only claim flow, as the goods are already gone. */
 class FlowUsage private constructor(
+    private val reserved: MutableMap<String, Int>,
     private val excessUsed: MutableMap<String, Int>,
     private val deficitUsed: MutableMap<String, Int>,
 ) {
-    constructor() : this(HashMap(), HashMap())
+    constructor() : this(HashMap(), HashMap(), HashMap())
+
+    fun hasReservations() = reserved.isNotEmpty()
+
+    fun reserved(marketId: String, commodityId: String): Int = reserved[key(marketId, commodityId)] ?: 0
+
+    fun reserve(marketId: String, commodityId: String, amount: Int) {
+        if (amount > 0) reserved.merge(key(marketId, commodityId), amount) { a, b -> a + b }
+    }
 
     fun excessUsed(marketId: String, commodityId: String): Int = excessUsed[key(marketId, commodityId)] ?: 0
 
@@ -98,7 +109,7 @@ class FlowUsage private constructor(
         if (amount > 0) deficitUsed.merge(key(marketId, commodityId), amount) { a, b -> a + b }
     }
 
-    fun copy(): FlowUsage = FlowUsage(HashMap(excessUsed), HashMap(deficitUsed))
+    fun copy(): FlowUsage = FlowUsage(HashMap(reserved), HashMap(excessUsed), HashMap(deficitUsed))
 
     private fun key(marketId: String, commodityId: String) = "$marketId|$commodityId"
 }

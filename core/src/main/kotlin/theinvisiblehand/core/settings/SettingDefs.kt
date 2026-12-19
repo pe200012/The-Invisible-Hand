@@ -90,7 +90,6 @@ object SettingDefs {
     // --- Advanced: history and fleet behaviour -------------------------------------------------
     val HISTORY_MAX_SIZE = IntSetting("history.maxSize", 50, 1, 1000, ADVANCED, "tih_maxHistorySize")
     val HISTORY_DISPLAY_COUNT = IntSetting("history.displayCount", 10, 1, 100, ADVANCED, "tih_displayHistoryCount")
-    val TRADE_MOD_DURATION = DoubleSetting("fleetBehavior.tradeModDuration", 30.0, 0.0, 365.0, ADVANCED)
     val ARRIVAL_DISTANCE = DoubleSetting("fleetBehavior.arrivalDistance", 300.0, 50.0, 5000.0, ADVANCED)
     val TASK_TIME_LIMIT = DoubleSetting("fleetBehavior.taskTimeLimit", 999_999.0, 1.0, 10_000_000.0, ADVANCED)
 
@@ -111,6 +110,6 @@ object SettingDefs {
         LOOKAHEAD_DEPTH, BEAM_WIDTH, CANDIDATES_PER_HOP, FUTURE_DISCOUNT_PER_HOP, UNCERTAINTY_PENALTY_PER_DAY,
         REPLAN_COOLDOWN_DAYS, PLANNING_SLOT_SPACING_DAYS,
         QUANTITY_QUADRATIC, QUANTITY_LINEAR, EXCESS_BONUS_MAX, DEFICIT_BONUS_MAX, DISRUPTION_BONUS,
-        HISTORY_MAX_SIZE, HISTORY_DISPLAY_COUNT, TRADE_MOD_DURATION, ARRIVAL_DISTANCE, TASK_TIME_LIMIT,
+        HISTORY_MAX_SIZE, HISTORY_DISPLAY_COUNT, ARRIVAL_DISTANCE, TASK_TIME_LIMIT,
     )
 }

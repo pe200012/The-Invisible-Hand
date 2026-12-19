@@ -93,7 +93,6 @@
     "displayCount": 10
   },
   "fleetBehavior": {
-    "tradeModDuration": 30,
     "arrivalDistance": 300,
     "taskTimeLimit": 999999
   }
