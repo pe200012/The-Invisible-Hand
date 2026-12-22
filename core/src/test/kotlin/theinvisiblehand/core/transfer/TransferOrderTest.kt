@@ -312,4 +312,19 @@ class TransferOrderTest {
 
         assertEquals(setOf("culann", "jangala", "eochu_bres", "asharu", "kazeron"), o.allSourceIds())
     }
+
+    @Test
+    fun `closeAll distinguishes GONE from CANCELLED for waiting ships`() {
+        val shipGone = TransferShip("g1", "Eagle", 4f)
+        val oGone = order(line(metals, 100f), ships = listOf(shipGone))
+        oGone.closeAll(TransferShortfall.GONE)
+        assertEquals(TransferShipState.GONE, shipGone.state)
+        assertEquals(TransferShortfall.GONE, oGone.lines.single().shortfall)
+
+        val shipCancelled = TransferShip("c1", "Falcon", 3f)
+        val oCancelled = order(line(metals, 100f), ships = listOf(shipCancelled))
+        oCancelled.closeAll(TransferShortfall.CANCELLED)
+        assertEquals(TransferShipState.CANCELLED, shipCancelled.state)
+        assertEquals(TransferShortfall.CANCELLED, oCancelled.lines.single().shortfall)
+    }
 }

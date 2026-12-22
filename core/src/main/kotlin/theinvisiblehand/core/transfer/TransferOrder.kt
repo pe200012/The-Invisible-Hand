@@ -154,7 +154,7 @@ class TransferOrder(
     var lines: MutableList<TransferLine> = ArrayList(lines)
     var ships: MutableList<TransferShip> = ArrayList(ships)
 
-    /** Pickups made at the source. */
+    /** Completed deliveries or sales. */
     var trips: Int = 0
 
     /** Credits the sales paid the player, and the units sold. */
@@ -527,7 +527,8 @@ class TransferOrder(
     /** Gives up on everything not fetched yet. */
     fun closeAll(why: TransferShortfall) {
         for (line in lines) line.drop(line.remaining, why)
-        for (ship in ships) if (ship.state == TransferShipState.WAITING) ship.state = TransferShipState.CANCELLED
+        val shipState = if (why == TransferShortfall.GONE) TransferShipState.GONE else TransferShipState.CANCELLED
+        for (ship in ships) if (ship.state == TransferShipState.WAITING) ship.state = shipState
     }
 
     override fun towedFuelPerLy(): Float =

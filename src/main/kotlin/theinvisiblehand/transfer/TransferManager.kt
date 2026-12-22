@@ -604,7 +604,6 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
             order.shipTowed(member.id, market.id)
             towed += ship.name
         }
-        order.trips++
         val units = loaded.values.sum().toInt()
         val gone = order.lines.filter { (it.dropped - (before[it.key] ?: 0f)) > 0f && it.shortfall == TransferShortfall.GONE }
         val left = order.lines.filter { (it.dropped - (before[it.key] ?: 0f)) > 0f && it.shortfall == TransferShortfall.NO_ROOM }
@@ -629,7 +628,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
                 PickupAction.DELIVER -> order.stage = TransferStage.DELIVERING
                 PickupAction.FINISH -> {
                     order.giveUpRest { CargoRules.quantity(storage, it) }
-                    return finish(order, fleet, if (order.trips > 1) END_DELIVERED else END_NOTHING)
+                    return finish(order, fleet, if (order.trips > 0) END_DELIVERED else END_NOTHING)
                 }
             }
             return
@@ -637,7 +636,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         if (!order.hasGoodsAboard()) {
             // Nothing could be loaded: what is left is gone from the source, or does not fit at all.
             order.giveUpRest { CargoRules.quantity(storage, it) }
-            return finish(order, fleet, if (order.trips > 1) END_DELIVERED else END_NOTHING)
+            return finish(order, fleet, if (order.trips > 0) END_DELIVERED else END_NOTHING)
         }
         order.stage = TransferStage.DELIVERING
     }
@@ -759,6 +758,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         }
         order.storedUnits += units
         order.storedAtName = market.name
+        order.trips++
         val more = !order.stopAfterDelivery && order.hasMoreToMove() && hasAvailableSource(order)
         notify(order, if (more) "xfer.notify.tripTitle" else "xfer.notify.doneTitle") {
             Text.line(this, "xfer.notify.stockpiledAt", listOf(market.name to (market.textColorForFactionOrPlanet ?: hl())))
@@ -780,6 +780,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         val fee = Hauls.chargeTow(order)
         val unloaded = Hauls.unload(order, fleet, market, readyShips = false) { order.shipDelivered(it.id) }
         order.syncCargoBySourceWithManifest()
+        order.trips++
         val more = !order.stopAfterDelivery && order.hasMoreToMove() && hasAvailableSource(order)
         notify(order, if (more) "xfer.notify.tripTitle" else "xfer.notify.doneTitle") {
             Text.line(this, "xfer.notify.storedAt", listOf(market.name to (market.textColorForFactionOrPlanet ?: hl())))
@@ -828,6 +829,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         order.syncCargoBySourceWithManifest()
         order.revenue += sale.revenue
         order.unitsSold += sale.units
+        order.trips++
         if (order.manifest.isNotEmpty()) order.markUnsold()
         val more = !order.stopAfterDelivery && order.hasMoreToMove() && hasAvailableSource(order)
         notify(order, if (more) "xfer.notify.soldTripTitle" else "xfer.notify.soldTitle") {
@@ -842,7 +844,15 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
     /** After a delivery or sale: the next trip, the unsold goods back to the source, or done. */
     private fun afterTrip(order: TransferOrder, fleet: CampaignFleetAPI) {
         when {
-            !order.stopAfterDelivery && order.hasMoreToMove() && advanceToAvailableSource(order) != null -> order.stage = TransferStage.PICKING_UP
+            !order.stopAfterDelivery && order.hasMoreToMove() -> {
+                if (advanceToAvailableSource(order) != null) {
+                    order.stage = TransferStage.PICKING_UP
+                } else {
+                    order.closeAll(TransferShortfall.GONE)
+                    notify(order, "xfer.notify.sourceGoneTitle") { Text.line(this, "xfer.notify.sourceGone", emptyList()) }
+                    if (order.hasGoodsAboard()) order.stage = TransferStage.RETURNING else finish(order, fleet, END_DELIVERED)
+                }
+            }
             order.hasGoodsAboard() -> order.stage = TransferStage.RETURNING
             else -> finish(order, fleet, END_DELIVERED)
         }
@@ -853,6 +863,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         go(fleet, player, Text.get("xfer.activity.toPlayer"))
         if (!Fleets.arrived(fleet, player, MEET_DISTANCE)) return
         order.stage = TransferStage.WITH_PLAYER
+        order.trips++
         // The group hails the player next, and the handover names the towing fee.
         Hauls.chargeTow(order)
     }

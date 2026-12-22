@@ -928,7 +928,7 @@
     "xfer.standing.desc.levels": "保持存量：%1$s",
     "xfer.standing.desc.reorder": "触发水位：%1$s",
     "xfer.standing.reorder.any": "任意缺口",
-    "xfer.standing.reorder.below": "低于百分之%1$s",
+    "xfer.standing.reorder.below": "不高于百分之%1$s",
     "xfer.standing.dialog.option.reorder": "触发水位：%1$s",
     "xfer.standing.dialog.option.reorderTip": "存量降到目标的这一比例或更低时才出发，然后一次性补满到目标数量。",
     "xfer.standing.desc.schedule": "%1$s出发",

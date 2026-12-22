@@ -70,6 +70,14 @@ internal object StandingText {
             }
         }
         para("xfer.standing.desc.schedule", schedule(s.schedule))
+        val activeOrder = TransferManager.get().order(s.runOrderId)
+        if (activeOrder != null && activeOrder.isMultiSource()) {
+            para("xfer.intel.from", market(activeOrder.activeSourceId()))
+            if (activeOrder.remainingStops() > 0) {
+                val rest = activeOrder.extraSources.joinToString(Text.get("xfer.standing.listSeparator")) { market(it) }
+                para("xfer.intel.moreStops", rest)
+            }
+        }
         if (s.runs == 0) return
         next = pad
         para("xfer.standing.desc.runs", s.runs)

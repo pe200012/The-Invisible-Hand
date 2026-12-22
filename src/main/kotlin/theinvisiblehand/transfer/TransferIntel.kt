@@ -199,8 +199,8 @@ class TransferIntel(val orderId: String, private val fleetName: String) : BaseIn
             val place = target?.market?.name ?: "?"
             return when (o.stage) {
                 TransferStage.PICKING_UP -> when {
-                    o.remainingStops() > 0 -> Text.format("xfer.status.pickingUpMore", place, days, o.remainingStops())
-                    o.trips == 0 -> Text.format("xfer.status.pickingUp", place, days)
+                    o.hasNextSource() -> Text.format("xfer.status.pickingUpMore", place, days, o.remainingStops())
+                    o.trips == 0 || o.isMultiSource() -> Text.format("xfer.status.pickingUp", place, days)
                     else -> Text.format("xfer.status.nextTrip", place, days, o.trips + 1)
                 }
                 TransferStage.DELIVERING -> when (o.destination) {
