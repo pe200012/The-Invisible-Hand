@@ -667,9 +667,7 @@ class AutoTradeAgent(
                 exclude = setOf(l.destId),
                 minResidual = curResidual + minGain,
             ) ?: return false
-            if (curRate > 0f) {
-                if (alt.profitPerDay < curRate * OPPORTUNITY_MIN_RATE_RATIO) return false
-            } else if (alt.profitPerDay <= curRate) {
+            if (curRate > 0f && alt.profitPerDay < curRate * OPPORTUNITY_MIN_RATE_RATIO) {
                 return false
             }
             alt

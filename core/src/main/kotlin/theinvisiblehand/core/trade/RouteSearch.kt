@@ -502,11 +502,13 @@ class RouteSearch(
         val qty = LinkedHashMap<ItemSpec, Int>(items.size)
         for ((spec, q) in initial) qty[spec] = q
         var remaining = capacity - items.sumOf { ((qty[it] ?: 0) * it.spacePerUnit).toDouble() }.toFloat()
+        val blocked = HashSet<ItemSpec>()
         val maxPasses = items.size * 3
         var pass = 0
         while (remaining > 0f && pass++ < maxPasses) {
             fun obj(spec: ItemSpec, q: Int): Float = spec.margin(q) - totalMu * spec.buy(q)
             val candidates = items.mapNotNull { spec ->
+                if (spec in blocked) return@mapNotNull null
                 val cur = qty[spec] ?: 0
                 val maxAdd = min(spec.cap - cur, unitsIn(spec.commodity, remaining))
                 if (maxAdd <= 0) return@mapNotNull null
@@ -523,7 +525,10 @@ class RouteSearch(
             }
             if (add <= 0) add = 1
             val next = sanitizeAddedQuantity(spec, cur, cur + add, totalMu)
-            if (next <= cur) break
+            if (next <= cur) {
+                blocked += spec
+                continue
+            }
             qty[spec] = next
             remaining -= (next - cur) * spec.spacePerUnit
         }
@@ -544,11 +549,13 @@ class RouteSearch(
             .sumOf { ((qty[it] ?: 0) * it.spacePerUnit).toDouble() }.toFloat()
         var fuelLeft = logistics.fuelSpaceLeft - specs.filter { it.commodity.storedAsFuel }
             .sumOf { (qty[it] ?: 0).toDouble() }.toFloat()
+        val blocked = HashSet<ItemSpec>()
         val maxPasses = specs.size * 3
         var pass = 0
         while (budgetLeft > 0f && pass++ < maxPasses) {
             fun obj(spec: ItemSpec, q: Int): Float = spec.margin(q) - capitalRate * spec.buy(q)
             val ranked = specs.mapNotNull { spec ->
+                if (spec in blocked) return@mapNotNull null
                 val cur = qty[spec] ?: 0
                 val poolLeft = if (spec.commodity.storedAsFuel) fuelLeft else cargoLeft
                 val maxByRoom = min(spec.cap - cur, unitsIn(spec.commodity, poolLeft))
@@ -564,7 +571,10 @@ class RouteSearch(
             val baseCost = spec.buy(cur)
             val maxAdd = if (spec.buy(cur + maxByRoom) - baseCost <= budgetLeft) maxByRoom
             else QuantitySearch.largest(maxByRoom) { k -> spec.buy(cur + k) - baseCost <= budgetLeft }
-            if (maxAdd <= 0) break
+            if (maxAdd <= 0) {
+                blocked += spec
+                continue
+            }
             val floorRoi = ranked.getOrNull(1)?.third ?: 0f
             var add = QuantitySearch.largest(maxAdd) { k ->
                 val dCost = max(spec.buy(cur + k) - spec.buy(cur + k - 1), 1f)
@@ -573,9 +583,15 @@ class RouteSearch(
             }
             if (add <= 0) add = 1
             val next = sanitizeAddedQuantity(spec, cur, cur + add, capitalRate)
-            if (next <= cur) break
+            if (next <= cur) {
+                blocked += spec
+                continue
+            }
             val addedCost = spec.buy(next) - baseCost
-            if (addedCost > budgetLeft) break
+            if (addedCost > budgetLeft) {
+                blocked += spec
+                continue
+            }
             qty[spec] = next
             budgetLeft -= addedCost
             if (spec.commodity.storedAsFuel) fuelLeft -= (next - cur) else cargoLeft -= (next - cur) * spec.spacePerUnit
