@@ -40,6 +40,7 @@ class TradePlanner(private val settings: PlanningSettings) {
         firstLegBudget: Float,
         flow: FlowUsage,
         diagnostics: SearchDiagnostics? = null,
+        continuationSearch: RouteSearch = search,
     ): TradePlan? {
         val depth = settings.lookaheadDepth.coerceIn(1, 3)
         val beamWidth = settings.beamWidth.coerceAtLeast(1)
@@ -58,7 +59,7 @@ class TradePlanner(private val settings: PlanningSettings) {
                         .take(perHop)
                 } else {
                     val previous = partial.legs.last().leg
-                    search.candidates(
+                    continuationSearch.candidates(
                         SearchOrigin.AtMarket(previous.destId),
                         partial.credits * creditsFraction,
                         partial.flow,

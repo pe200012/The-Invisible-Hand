@@ -82,8 +82,14 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
 
     override fun refresh(marketId: String, commodities: List<String>, allowBlackMarkets: Boolean) {
         val market = Markets.byId(marketId) ?: return
-        if (commodities.any { !market.isIllegal(it) }) venue(market, false)?.let(TradeBooks::refresh)
-        if (allowBlackMarkets && commodities.any { market.isIllegal(it) }) blackMarket(market)?.let(TradeBooks::refresh)
+        if (commodities.any { !market.isIllegal(it) }) venue(market, false)?.let {
+            TradeBooks.refresh(it)
+            updateShelf(it)
+        }
+        if (allowBlackMarkets && commodities.any { market.isIllegal(it) }) blackMarket(market)?.let {
+            TradeBooks.refresh(it)
+            updateShelf(it)
+        }
     }
 
     override fun liveQuote(marketId: String, commodityId: String, allowBlackMarkets: Boolean): CommodityQuote? =

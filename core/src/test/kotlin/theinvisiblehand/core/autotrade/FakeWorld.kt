@@ -260,11 +260,21 @@ class FakeFleet(
 class Simulation(val world: FakeWorld) {
     val agents = LinkedHashMap<String, Pair<AutoTradeAgent, FakeFleet>>()
     val events = ArrayList<Pair<String, AgentEvent>>()
-    val coordinator = TradeCoordinator({ agents.values.map { it.first } }, world, { world.settings }, world)
 
     /** Fleets whose agents are told to wind down, as when a procurement order waits for them. */
     val windingDown = HashSet<String>()
+
+    /** Fleets away on another order (dispatch, procurement, transfer) whose agents are skipped. */
+    val paused = HashSet<String>()
     val blackMarkets = HashSet<String>()
+
+    val coordinator = TradeCoordinator(
+        agents = { agents.values.map { it.first } },
+        clock = world,
+        settings = { world.settings },
+        ledger = world,
+        canPlan = { it !in paused && it !in windingDown },
+    )
 
     private fun context(fleetId: String) = AgentContext(
         world, world.settings, world, world, coordinator, { f, e -> events += f.id to e }, windDown = fleetId in windingDown,
@@ -281,9 +291,10 @@ class Simulation(val world: FakeWorld) {
 
     /** One manager tick: fleets finish their moves, half a day passes, every agent ticks. */
     fun step(days: Float = 0.5f) {
-        agents.values.forEach { it.second.arrive() }
+        agents.values.forEach { if (it.first.fleetId !in paused) it.second.arrive() }
         world.advanceDays(days)
         for (agent in coordinator.inPlanningOrder()) {
+            if (agent.fleetId in paused) continue
             agent.tick(agents.getValue(agent.fleetId).second, context(agent.fleetId))
         }
     }

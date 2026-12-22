@@ -51,7 +51,13 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
     private inner class Runtime {
         val interval = IntervalUtil(TICK_MIN_DAYS, TICK_MAX_DAYS)
         val ledger = TradeLedger { intels[it]?.fleetName }
-        val coordinator = TradeCoordinator({ agents.values }, CampaignClock, { ModSettings.current }, ledger)
+        val coordinator = TradeCoordinator(
+            agents = { agents.values },
+            clock = CampaignClock,
+            settings = { ModSettings.current },
+            ledger = ledger,
+            canPlan = { id -> !LootDispatchManager.get().isCarrying(id) && !Logistics.holds(id) && !Logistics.waitsFor(id) },
+        )
         val notifications = TradeNotifications { intels[it] }
     }
 

@@ -13,6 +13,7 @@ import theinvisiblehand.core.trade.SearchOrigin
 import theinvisiblehand.core.trade.TradePlan
 import theinvisiblehand.core.trade.TradePlanner
 import java.io.Serializable
+import kotlin.math.max
 import kotlin.math.min
 
 /** Everything an agent needs besides its fleet. */
@@ -39,6 +40,9 @@ interface CoordinatorView {
     fun credits(): Float
 
     fun budgetFor(fleetId: String): Float
+
+    /** Budget a fleet would have if no other fleet held capital in transit or reserved. */
+    fun unconstrainedBudget(): Float
 
     /** Soft budget share for a fleet's first planning pass; equals [budgetFor] when no other fleet is waiting on budget. */
     fun planningBudgetFor(fleetId: String): Float = budgetFor(fleetId)
@@ -260,37 +264,41 @@ class AutoTradeAgent(
         val shadowPrice = ctx.coordinator.budgetShadowPrice(fleetId)
         val flow = ctx.coordinator.flowFor(fleetId)
         val diagnostics = SearchDiagnostics()
-        val guided = newSearch(fleet, ctx, shadowPrice)
-        val plan = plan(guided, ctx, share, flow, diagnostics)
+        val baseSearch = newSearch(fleet, ctx)
+        val firstHopSearch = if (shadowPrice > 0f) newSearch(fleet, ctx, shadowPrice) else baseSearch
+        // Three-step ladder: drop the shadow price before widening the soft fair-share, so a low-ROI
+        // route that fits the share does not take the whole pool away from waiting fleets.
+        val plan = plan(firstHopSearch, baseSearch, ctx, share, flow, diagnostics)
+            ?: (if (shadowPrice > 0f) plan(baseSearch, baseSearch, ctx, share, flow, diagnostics) else null)
+            ?: (if (share < budget) plan(baseSearch, baseSearch, ctx, budget, flow, diagnostics) else null)
         if (plan != null) {
             startPlan(fleet, ctx, plan)
             return
         }
-        val baseSearch = if (shadowPrice > 0f) newSearch(fleet, ctx) else guided
-        if (share < budget || shadowPrice > 0f) {
-            val fallback = plan(baseSearch, ctx, budget, flow, diagnostics)
-            if (fallback != null) {
-                startPlan(fleet, ctx, fallback)
-                return
-            }
-        }
         ctx.diagnosticsLog(fleet, diagnostics)
-        val unconstrained = ctx.ledger.credits().coerceAtLeast(0f) * ctx.settings.search.creditsUsageFraction
-        becomeIdle(fleet, ctx, diagnoseIdle(baseSearch, budget, unconstrained, flow))
+        val unconstrained = ctx.coordinator.unconstrainedBudget()
+        becomeIdle(fleet, ctx, diagnoseIdle(baseSearch, ctx, budget, unconstrained, flow))
     }
 
-    private fun diagnoseIdle(search: RouteSearch, budget: Float, unconstrained: Float, flow: FlowUsage): IdleReason {
+    private fun diagnoseIdle(
+        search: RouteSearch,
+        ctx: AgentContext,
+        budget: Float,
+        unconstrained: Float,
+        flow: FlowUsage,
+    ): IdleReason {
         val budgetTight = budget < unconstrained
         val flowTight = flow.hasClaims()
         if (!budgetTight && !flowTight) return IdleReason.NO_ROUTE
-        // A plan exists exactly when a first leg exists. Check each constraint on its own first.
-        val withoutBudgetLimit = budgetTight && search.candidates(SearchOrigin.Fleet, unconstrained, flow, limit = 1).isNotEmpty()
-        val withoutFlowClaims = flowTight && search.candidates(SearchOrigin.Fleet, budget, FlowUsage(), limit = 1).isNotEmpty()
+        val planning = ctx.settings.planning
+        val width = max(planning.beamWidth.coerceAtLeast(1) * planning.candidatesPerHop.coerceAtLeast(1), planning.candidatesPerHop.coerceAtLeast(1))
+        val withoutBudgetLimit = budgetTight && search.hasCandidate(SearchOrigin.Fleet, unconstrained, flow, width)
+        val withoutFlowClaims = flowTight && search.hasCandidate(SearchOrigin.Fleet, budget, FlowUsage(), width)
         return when {
             withoutBudgetLimit && withoutFlowClaims -> IdleReason.CLAIMED_BY_OTHERS
             withoutBudgetLimit -> IdleReason.BUDGET_CLAIMED
             withoutFlowClaims -> IdleReason.MARKET_CLAIMED
-            budgetTight && flowTight && search.candidates(SearchOrigin.Fleet, unconstrained, FlowUsage(), limit = 1).isNotEmpty() ->
+            budgetTight && flowTight && search.hasCandidate(SearchOrigin.Fleet, unconstrained, FlowUsage(), width) ->
                 IdleReason.CLAIMED_BY_OTHERS
             else -> IdleReason.NO_ROUTE
         }
@@ -432,14 +440,37 @@ class AutoTradeAgent(
         val next = queued.firstOrNull()
         if (next != null && next.sourceId == l.destId && !ctx.windDown) {
             queued.removeAt(0)
-            leg = next
-            legStartedAt = ctx.clock.now()
-            phase = AgentPhase.TO_SOURCE
-            toSource(fleet, ctx)
-        } else {
-            queued.clear()
-            phase = AgentPhase.EVALUATING
+            val verified = verifyQueuedLeg(fleet, ctx, next)
+            if (verified != null) {
+                leg = verified
+                legStartedAt = ctx.clock.now()
+                phase = AgentPhase.TO_SOURCE
+                toSource(fleet, ctx)
+                return
+            }
         }
+        queued.clear()
+        phase = AgentPhase.EVALUATING
+    }
+
+    /**
+     * Re-checks a queued hop against current stock, other fleets' claims and budget sharing before
+     * committing to it, since queued hops do not reserve stock ahead of time.
+     */
+    private fun verifyQueuedLeg(fleet: TradeFleet, ctx: AgentContext, next: PlannedLeg): PlannedLeg? {
+        if (!ctx.markets.isAccessible(next.sourceId) || !ctx.markets.isAccessible(next.destId)) return null
+        ctx.markets.refresh(next.sourceId, next.commodities(), ctx.allowBlackMarkets)
+        val budget = ctx.coordinator.budgetFor(fleetId)
+        val share = ctx.coordinator.planningBudgetFor(fleetId)
+        val shadowPrice = ctx.coordinator.budgetShadowPrice(fleetId)
+        val flow = ctx.coordinator.flowFor(fleetId)
+        val baseSearch = newSearch(fleet, ctx)
+        val firstHopSearch = if (shadowPrice > 0f) newSearch(fleet, ctx, shadowPrice) else baseSearch
+        val candidate = firstHopSearch.evaluateLeg(next.sourceId, next.destId, share, flow)
+            ?: (if (shadowPrice > 0f) baseSearch.evaluateLeg(next.sourceId, next.destId, share, flow) else null)
+            ?: (if (share < budget) baseSearch.evaluateLeg(next.sourceId, next.destId, budget, flow) else null)
+            ?: return null
+        return PlannedLeg.of(candidate.leg)
     }
 
     private class Sale(val lot: PlannedLot, val quantity: Int, val revenue: Float, val cost: Float, val blackMarket: Boolean)
@@ -488,18 +519,20 @@ class AutoTradeAgent(
             .filterValues { it > 0 }
 
     private fun plan(
-        search: RouteSearch,
+        firstHopSearch: RouteSearch,
+        continuationSearch: RouteSearch,
         ctx: AgentContext,
         budget: Float,
         flow: FlowUsage,
         diagnostics: SearchDiagnostics?,
     ): TradePlan? = TradePlanner(ctx.settings.planning).plan(
-        search = search,
+        search = firstHopSearch,
         credits = ctx.coordinator.credits(),
         creditsFraction = ctx.settings.search.creditsUsageFraction,
         firstLegBudget = budget,
         flow = flow,
         diagnostics = diagnostics,
+        continuationSearch = continuationSearch,
     )
 
     private fun startPlan(fleet: TradeFleet, ctx: AgentContext, plan: TradePlan) {

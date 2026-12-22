@@ -312,30 +312,49 @@ class AutoTradeAgentTest {
     }
 
     @Test
-    fun `a market just traded is not price-traded again until the game updates its prices`() {
+    fun `a market just traded reflects live trade impact without double-shifting and reopens once prices reset`() {
+        var impactBuy = 0
+        var impactSell = 0
         val world = FakeWorld().apply {
             market("a", x = 0f)
             market("b", x = 2f)
             quote("a", "food", buy = 10f, sell = 8f, supplied = true)
             quote("b", "food", buy = 30f, sell = 25f, demanded = true)
-            // First leg peaks at 375 units where the marginal margin hits zero, so another trade cannot clear until prices refresh.
+            // Live curve that immediately reflects completed trades (like vanilla combinedTradeModQuantity / LTV).
             priceModel = object : theinvisiblehand.core.trade.PriceModel {
+                private fun rawBuy(q: Int) = 10f * q + 0.01f * q * q
+                private fun rawSell(q: Int) = 25f * q - 0.01f * q * q
                 override fun buyTotal(marketId: String, commodityId: String, quantity: Int) =
-                    10f * quantity + 0.01f * quantity * quantity
+                    rawBuy(impactBuy + quantity) - rawBuy(impactBuy)
                 override fun sellTotal(marketId: String, commodityId: String, quantity: Int) =
-                    25f * quantity - 0.01f * quantity * quantity
+                    (rawSell(impactSell + quantity) - rawSell(impactSell)).coerceAtLeast(0f)
             }
         }
         val sim = Simulation(world)
-        val agent = sim.add(FakeFleet("f1", world, x = 0f))
-
-        sim.run(3) // buy at "a", sell at "b", then plan again a day after the trades
-        assertEquals(AgentPhase.IDLE, agent.phase)
-        assertEquals(IdleReason.MARKET_CLAIMED, agent.idleReason)
-
-        sim.step(days = 3f) // more than three days after both trades
+        // First fleet buys 200 units (cap by hold), leaving 175 profitable units on the remaining live curve.
+        val first = sim.add(FakeFleet("f1", world, x = 0f, cargoCapacity = 200f))
         sim.step()
-        assertEquals(2, sim.eventsOf<AgentEvent.Bought>().size)
+        impactBuy += 200
+        sim.step() // sells at "b"
+        impactSell += 200
+
+        // Second fleet sees the live post-200 prices and buys the remaining 175 units rather than being double-charged.
+        val second = sim.add(FakeFleet("f2", world, x = 0f))
+        sim.step()
+        assertEquals(175, second.leg!!.lots.single().quantity)
+        impactBuy += 175
+        sim.step()
+        impactSell += 175
+
+        // Now all 375 profitable units are exhausted on the live curve until the economy refreshes.
+        sim.step()
+        assertEquals(AgentPhase.IDLE, first.phase)
+
+        impactBuy = 0
+        impactSell = 0
+        sim.step(days = 3f)
+        sim.step()
+        assertTrue(sim.eventsOf<AgentEvent.Bought>("f1").size >= 2)
     }
 
     @Test
@@ -700,6 +719,34 @@ class AutoTradeAgentTest {
     }
 
     @Test
+    fun `shadow price rejection drops shadow price before widening the soft budget share`() {
+        val world = FakeWorld().apply {
+            wallet = 100_000f
+            market("a", x = 0f)
+            market("b", x = 2f)
+            // 4-day trip, 100 -> 107: 150 units (15,000 share) nets 950 (~1.58%/day < 1.8%/day shadow price).
+            quote("a", "food", buy = 100f, sell = 90f, excess = 2_000)
+            quote("b", "food", buy = 120f, sell = 107f, deficit = 2_000)
+            settings = settings.copy(coordination = settings.coordination.copy(planningSlotSpacingDays = 0f))
+        }
+        val sim = Simulation(world)
+        // Holder ties up 70,000 (70% utilization -> 1.8%/day shadow price), leaving 30,000 for two waiting fleets.
+        val holderFleet = FakeFleet("holder", world, x = 0f, cargoCapacity = 700f)
+        sim.add(holderFleet)
+        sim.step()
+        holderFleet.stuck = true
+
+        val first = sim.add(FakeFleet("f1", world, x = 0f, cargoCapacity = 500f))
+        val second = sim.add(FakeFleet("f2", world, x = 0f, cargoCapacity = 500f))
+        sim.step()
+
+        assertEquals(AgentPhase.TO_DEST, first.phase)
+        assertEquals(AgentPhase.TO_DEST, second.phase)
+        assertEquals(150, first.leg!!.lots.single().quantity)
+        assertEquals(150, second.leg!!.lots.single().quantity)
+    }
+
+    @Test
     fun `shadow price falls back when no route clears the capital charge`() {
         val world = FakeWorld().apply {
             wallet = 100_000f
@@ -750,24 +797,144 @@ class AutoTradeAgentTest {
     }
 
     @Test
-    fun `only the current leg is claimed so queued hops do not block other fleets`() {
+    fun `only the current leg is claimed and a queued hop yields when another fleet claims its stock`() {
         val world = foodRun().apply {
             market("c", x = 4f)
-            quote("b", "metals", buy = 20f, sell = 15f, excess = 300)
+            quote("b", "metals", buy = 20f, sell = 15f, excess = 300, shelf = 300)
             quote("c", "metals", buy = 60f, sell = 50f, deficit = 300)
+            settings = settings.copy(coordination = settings.coordination.copy(planningSlotSpacingDays = 0f))
         }
         val sim = Simulation(world)
-        val first = sim.add(FakeFleet("f1", world, x = 0f))
+        val firstFleet = FakeFleet("f1", world, x = 0f)
+        val first = sim.add(firstFleet)
 
-        sim.step() // plans food a->b, then metals b->c
-
-        val coordinator = TradeCoordinator({ sim.agents.values.map { it.first } }, world, { world.settings }, world)
-        val flow = coordinator.flowFor("f2")
+        sim.step() // f1 plans food a->b with metals b->c queued, buys food at "a"
+        val flowBeforeSecond = sim.coordinator.flowFor("f2")
         assertEquals("b", first.leg?.destId)
-        assertEquals(500, flow.deficitUsed("b", "food"))
-        assertEquals(0, flow.excessUsed("b", "metals"))
-        assertEquals(0, flow.reserved("b", "metals"))
-        assertEquals(0, flow.deficitUsed("c", "metals"))
+        assertEquals(500, flowBeforeSecond.deficitUsed("b", "food"))
+        assertEquals(0, flowBeforeSecond.excessUsed("b", "metals"))
+        assertEquals(0, flowBeforeSecond.reserved("b", "metals"))
+        assertEquals(0, flowBeforeSecond.deficitUsed("c", "metals"))
+
+        // Second fleet claims all 300 metals b->c and heads toward "b" before f1 arrives.
+        val secondFleet = FakeFleet("f2", world, x = 4f).apply { stuck = true }
+        val second = sim.add(secondFleet)
+        sim.step() // f1 arrives at "b", sells food, checks queued b->c, yields to f2's claim; f2 plans b->c
+
+        assertEquals(AgentPhase.TO_SOURCE, second.phase)
+        assertEquals(300, second.leg!!.lots.single().quantity)
+        // On the next tick f1 sells food at "b" (if not yet sold) and must not steal f2's reserved metals.
+        if (first.phase == AgentPhase.TO_DEST) sim.step()
+        assertEquals(300, world.markets.getValue("b").quotes.getValue("metals").shelf)
+        assertTrue(first.phase != AgentPhase.TO_DEST || first.leg?.lots?.none { it.commodityId == "metals" } == true)
+
+        // Let f2 reach "b", buy the 300 metals, and sell them at "c" with no empty trip.
+        secondFleet.stuck = false
+        sim.run(2)
+        val metalsSold = sim.eventsOf<AgentEvent.Sold>("f2").single()
+        assertEquals("c", metalsSold.marketId)
+        assertEquals(listOf(Goods("metals", 300)), metalsSold.goods)
+        assertTrue(sim.eventsOf<AgentEvent.Replanned>("f2").isEmpty())
+    }
+
+    @Test
+    fun `idle diagnosis checks the full first-hop width instead of stopping after two rejected pairs`() {
+        val world = FakeWorld().apply {
+            wallet = 10_000f
+            market("a", x = 0f)
+            // Two distant markets with higher opening gross profit per day than "near", but rejected by minMarginPerDay.
+            market("far1", x = 50f)
+            market("far2", x = 51f)
+            market("near", x = 2f)
+            quote("a", "food", buy = 100f, sell = 90f, excess = 1_000)
+            quote("a", "metals", buy = 10f, sell = 8f, excess = 200)
+            quote("far1", "food", buy = 200f, sell = 160f, deficit = 1_000) // 100 days, 60% gross < 100% required
+            quote("far2", "food", buy = 200f, sell = 159f, deficit = 1_000)
+            quote("near", "metals", buy = 25f, sell = 20f, deficit = 200) // 4 days, nets 1,900
+            settings = settings.copy(coordination = settings.coordination.copy(planningSlotSpacingDays = 0f))
+        }
+        val sim = Simulation(world)
+        // First fleet exhausts the 10,000 budget on "near" (only 100 units of metals at 100? Use food to tie up all 10,000).
+        world.market("drain", x = 1f)
+        world.quote("drain", "food", buy = 160f, sell = 140f, deficit = 100)
+        val drainFleet = FakeFleet("f1", world, x = 0f, cargoCapacity = 100f)
+        sim.add(drainFleet)
+        sim.step() // f1 buys 100 food for 10,000, draining the budget completely
+        drainFleet.stuck = true
+
+        val blocked = sim.add(FakeFleet("f2", world, x = 0f))
+        sim.step()
+
+        assertEquals(IdleReason.BUDGET_CLAIMED, blocked.idleReason)
+    }
+
+    @Test
+    fun `legacy cash-paid cargo in transit counts toward unconstrained budget diagnosis`() {
+        val world = foodRun().apply {
+            wallet = 1_000f
+            // 100 units with 1,000 budget earns (1500 - 100)/4 = 350/day < 500; 500 units with 5,000 budget earns 1,850/day.
+            settings = settings.copy(
+                search = settings.search.copy(minProfitPerDay = 500f),
+                coordination = settings.coordination.copy(planningSlotSpacingDays = 0f),
+            )
+        }
+        // Deserialize a pre-v2.1.0 agent carrying cash-paid cargo (costOnAccount missing -> false, cargoCost = 9,000).
+        val xstream = com.thoughtworks.xstream.XStream(com.thoughtworks.xstream.io.xml.DomDriver()).apply {
+            ignoreUnknownElements()
+            com.thoughtworks.xstream.XStream.setupDefaultSecurity(this)
+            allowTypesByWildcard(arrayOf("theinvisiblehand.**"))
+        }
+        val legacy = xstream.fromXML(
+            """
+            <theinvisiblehand.core.autotrade.AutoTradeAgent>
+              <fleetId>legacy</fleetId>
+              <phase>TO_DEST</phase>
+              <leg>
+                <sourceId>x</sourceId>
+                <destId>y</destId>
+                <commodityId>metals</commodityId>
+                <quantity>300</quantity>
+                <expectedBuyCost>9000.0</expectedBuyCost>
+                <expectedRevenue>15000.0</expectedRevenue>
+                <expectedNetProfit>6000.0</expectedNetProfit>
+                <estimatedDays>4.0</estimatedDays>
+              </leg>
+              <queued/>
+              <cargoCost>9000.0</cargoCost>
+              <idleSince>-1</idleSince>
+              <lastPlanned>0</lastPlanned>
+              <lastReroute>-1</lastReroute>
+              <lastIdleNotice>-1</lastIdleNotice>
+              <recentRelocations/>
+              <startedAt>0</startedAt>
+              <history/>
+            </theinvisiblehand.core.autotrade.AutoTradeAgent>
+            """.trimIndent(),
+        ) as AutoTradeAgent
+        val sim = Simulation(world)
+        sim.add(FakeFleet("legacy", world, x = 0f).apply { stuck = true }, legacy)
+        sim.paused += "legacy" // keep it in transit without ticking on fake markets x/y
+
+        val second = sim.add(FakeFleet("f2", world, x = 0f))
+        sim.step()
+
+        assertEquals(10_000f, sim.coordinator.unconstrainedBudget())
+        assertEquals(IdleReason.BUDGET_CLAIMED, second.idleReason)
+    }
+
+    @Test
+    fun `paused fleets away on other orders do not split budget or raise shadow price`() {
+        val world = foodRun().apply { wallet = 3_000f }
+        val sim = Simulation(world)
+        sim.add(FakeFleet("away", world, x = 0f))
+        sim.paused += "away"
+        val active = sim.add(FakeFleet("active", world, x = 0f))
+
+        assertEquals(3_000f, sim.coordinator.planningBudgetFor("active"))
+        assertEquals(0f, sim.coordinator.budgetShadowPrice("active"))
+
+        sim.step()
+        assertEquals(300, active.leg!!.lots.single().quantity)
     }
 
     @Test

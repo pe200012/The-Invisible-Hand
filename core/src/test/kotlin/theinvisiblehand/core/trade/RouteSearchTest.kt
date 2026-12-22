@@ -389,4 +389,71 @@ class RouteSearchTest {
         assertTrue(trimmed.quantity in 300 until normal.quantity)
         assertTrue(trimmed.buyCost < normal.buyCost)
     }
+
+    @Test
+    fun `recent completed trades cap flow without shifting live prices twice`() {
+        val seller = market("a", 0f, quotes = arrayOf("food" to CommodityQuote(10f, 8f, 0, 0, supplied = true, shelf = 1_000)))
+        val buyer = market("b", 2f, quotes = arrayOf("food" to CommodityQuote(30f, 25f, 0, 0, demanded = true)))
+        // Live prices already include 200 previously traded units; peak margin over the remaining curve is 175 units.
+        val base = curvedPrices(buy = 10f, buyRise = 0.01f, sell = 25f, sellDrop = 0.01f)
+        val liveAfter200 = object : PriceModel {
+            override fun buyTotal(marketId: String, commodityId: String, quantity: Int) =
+                base.buyTotal(marketId, commodityId, 200 + quantity) - base.buyTotal(marketId, commodityId, 200)
+            override fun sellTotal(marketId: String, commodityId: String, quantity: Int) =
+                base.sellTotal(marketId, commodityId, 200 + quantity) - base.sellTotal(marketId, commodityId, 200)
+        }
+        val recent = FlowUsage().apply {
+            claimRecentBuy("a", "food", 200)
+            claimRecentSell("b", "food", 200)
+        }
+
+        val leg = search(listOf(seller, buyer), prices = liveAfter200).candidates(SearchOrigin.Fleet, 1e6f, recent, 5).single().leg
+        assertEquals(175, leg.lots.single().quantity)
+    }
+
+    @Test
+    fun `floored unit prices tying at one unit do not reject a profitable batch`() {
+        val seller = market("a", 0f, quotes = arrayOf("food" to CommodityQuote(9f, 8f, 0, 0, supplied = true, shelf = 1_000)))
+        val buyer = market("b", 2f, quotes = arrayOf("food" to CommodityQuote(11f, 9f, 0, 0, demanded = true)))
+        // Floored totals: after 300 pending buys, 1-unit marginal buy/sell both floor to 9,
+        // while 1,000 units cost 8,503 and sell for 9,668 (+1,165, >10% price-trade safety margin).
+        val flooredPrices = object : PriceModel {
+            override fun buyTotal(marketId: String, commodityId: String, quantity: Int): Float =
+                kotlin.math.floor(8.503 * quantity).toFloat()
+            override fun sellTotal(marketId: String, commodityId: String, quantity: Int): Float =
+                kotlin.math.floor(9.668 * quantity).toFloat()
+        }
+        val pending = FlowUsage().apply { claimExcess("a", "food", 300) }
+        assertEquals(9f, flooredPrices.buyTotal("a", "food", 1, 300))
+        assertEquals(9f, flooredPrices.sellTotal("b", "food", 1, 0))
+
+        val leg = search(listOf(seller, buyer), prices = flooredPrices)
+            .candidates(SearchOrigin.Fleet, 1e6f, pending, 5).single().leg
+        assertEquals(1_000, leg.lots.single().quantity)
+        assertTrue(leg.netProfit > 1_000f)
+    }
+
+    @Test
+    fun `claimed high-price markets do not crowd out a ninth profitable destination`() {
+        val seller = market("a", 0f, quotes = arrayOf("food" to CommodityQuote(10f, 8f, 1_000, 0, supplied = true, shelf = 1_000)))
+        // Eight destinations advertise 25/unit but already have 800 units claimed, pushing their marginal sell price to ~9.
+        val saturated = (1..8).map { i ->
+            market("sat_$i", 2f, quotes = arrayOf("food" to CommodityQuote(30f, 25f, 0, 0, demanded = true)))
+        }
+        val open = market("open", 2f, quotes = arrayOf("food" to CommodityQuote(25f, 20f, 0, 1_000, demanded = true)))
+        val markets = listOf(seller) + saturated + open
+        val prices = object : PriceModel {
+            override fun buyTotal(marketId: String, commodityId: String, quantity: Int) = 10f * quantity
+            override fun sellTotal(marketId: String, commodityId: String, quantity: Int) =
+                if (marketId == "open") 20f * quantity
+                else 25f * quantity - 0.01f * quantity * quantity
+        }
+        val flow = FlowUsage().apply {
+            for (i in 1..8) claimDeficit("sat_$i", "food", 800)
+        }
+
+        val leg = search(markets, prices = prices).candidates(SearchOrigin.Fleet, 1e6f, flow, 5).single().leg
+        assertEquals("open", leg.destId)
+        assertEquals(9_900f, leg.netProfit, 0.01f)
+    }
 }

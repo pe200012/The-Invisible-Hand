@@ -97,13 +97,19 @@ interface PriceModel {
     }
 }
 
-/** Pending purchases reserve shelf stock. Recent purchases only claim flow, as the goods are already gone. */
+/**
+ * Pending purchases reserve shelf stock and shift marginal prices ([pendingBuy] / [pendingSell]).
+ * Recent completed trades already show up in the game's live prices, so they only count toward
+ * market flow caps ([excessUsed] / [deficitUsed]) until the next economy tick.
+ */
 class FlowUsage private constructor(
     private val reserved: MutableMap<String, Int>,
+    private val pendingBuy: MutableMap<String, Int>,
+    private val pendingSell: MutableMap<String, Int>,
     private val excessUsed: MutableMap<String, Int>,
     private val deficitUsed: MutableMap<String, Int>,
 ) {
-    constructor() : this(HashMap(), HashMap(), HashMap())
+    constructor() : this(HashMap(), HashMap(), HashMap(), HashMap(), HashMap())
 
     fun hasReservations() = reserved.isNotEmpty()
 
@@ -115,19 +121,49 @@ class FlowUsage private constructor(
         if (amount > 0) reserved.merge(key(marketId, commodityId), amount) { a, b -> a + b }
     }
 
+    fun pendingBuy(marketId: String, commodityId: String): Int = pendingBuy[key(marketId, commodityId)] ?: 0
+
+    fun pendingSell(marketId: String, commodityId: String): Int = pendingSell[key(marketId, commodityId)] ?: 0
+
     fun excessUsed(marketId: String, commodityId: String): Int = excessUsed[key(marketId, commodityId)] ?: 0
 
     fun deficitUsed(marketId: String, commodityId: String): Int = deficitUsed[key(marketId, commodityId)] ?: 0
 
+    /** Records an in-transit purchase: counts toward both market cap and pending price impact. */
     fun claimExcess(marketId: String, commodityId: String, amount: Int) {
+        if (amount > 0) {
+            val k = key(marketId, commodityId)
+            excessUsed.merge(k, amount) { a, b -> a + b }
+            pendingBuy.merge(k, amount) { a, b -> a + b }
+        }
+    }
+
+    /** Records an in-transit sale: counts toward both market cap and pending price impact. */
+    fun claimDeficit(marketId: String, commodityId: String, amount: Int) {
+        if (amount > 0) {
+            val k = key(marketId, commodityId)
+            deficitUsed.merge(k, amount) { a, b -> a + b }
+            pendingSell.merge(k, amount) { a, b -> a + b }
+        }
+    }
+
+    /** Records a completed purchase whose price impact is already in the game's live prices. */
+    fun claimRecentBuy(marketId: String, commodityId: String, amount: Int) {
         if (amount > 0) excessUsed.merge(key(marketId, commodityId), amount) { a, b -> a + b }
     }
 
-    fun claimDeficit(marketId: String, commodityId: String, amount: Int) {
+    /** Records a completed sale whose price impact is already in the game's live prices. */
+    fun claimRecentSell(marketId: String, commodityId: String, amount: Int) {
         if (amount > 0) deficitUsed.merge(key(marketId, commodityId), amount) { a, b -> a + b }
     }
 
-    fun copy(): FlowUsage = FlowUsage(HashMap(reserved), HashMap(excessUsed), HashMap(deficitUsed))
+    fun copy(): FlowUsage = FlowUsage(
+        HashMap(reserved),
+        HashMap(pendingBuy),
+        HashMap(pendingSell),
+        HashMap(excessUsed),
+        HashMap(deficitUsed),
+    )
 
     private fun key(marketId: String, commodityId: String) = "$marketId|$commodityId"
 }

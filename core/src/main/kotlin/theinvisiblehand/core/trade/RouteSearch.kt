@@ -125,6 +125,35 @@ class RouteSearch(
         diagnostics: SearchDiagnostics? = null,
     ): List<LegCandidate> {
         if (budget <= 0f || limit <= 0) return emptyList()
+        return rankedOpenings(origin, budget, flow, diagnostics)
+            .take(limit * PAIRS_PER_CANDIDATE)
+            .mapNotNull { legFor(it.trip, budget, flow, diagnostics) }
+            .sortedByDescending { it.riskScorePerDay }
+            .take(limit)
+    }
+
+    /** Whether any profitable leg exists within the same first-hop search width as [candidates]. */
+    fun hasCandidate(origin: SearchOrigin, budget: Float, flow: FlowUsage, limit: Int): Boolean {
+        if (budget <= 0f || limit <= 0) return false
+        return rankedOpenings(origin, budget, flow, diagnostics = null)
+            .take(limit * PAIRS_PER_CANDIDATE)
+            .any { legFor(it.trip, budget, flow, diagnostics = null) != null }
+    }
+
+    /** Evaluates a specific source-to-destination leg for a fleet already docked at [sourceId]. */
+    fun evaluateLeg(sourceId: String, destId: String, budget: Float, flow: FlowUsage): LegCandidate? {
+        if (budget <= 0f || sourceId == destId) return null
+        val source = marketsById[sourceId] ?: return null
+        val dest = marketsById[destId] ?: return null
+        return legFor(Trip(source, dest, 0f, 0f), budget, flow, diagnostics = null)
+    }
+
+    private fun rankedOpenings(
+        origin: SearchOrigin,
+        budget: Float,
+        flow: FlowUsage,
+        diagnostics: SearchDiagnostics?,
+    ): List<Opening> {
         val originMarket = (origin as? SearchOrigin.AtMarket)?.let { marketsById[it.marketId] ?: return emptyList() }
         val openings = HashMap<Pair<String, String>, Opening>()
 
@@ -140,7 +169,7 @@ class RouteSearch(
             if (originMarket == null) {
                 val sellers = markets.filter { m -> m.allowedQuote(c)?.let { it.unitBuyPrice > 0f } == true && sourceLeft(m, c, flow) > 0 }
                 if (sellers.isEmpty()) continue
-                sources = cheapestPlusNearest(sellers, c, nearestToOrigin, settings.maxSourcesPerCommodity) { m ->
+                sources = cheapestPlusNearest(sellers, c, nearestToOrigin, settings.maxSourcesPerCommodity, flow) { m ->
                     m.allowedQuote(c)?.let { it.unitBuyPrice > 0f } == true && sourceLeft(m, c, flow) > 0
                 }
                 dests = topDestinations(markets, c, flow).take(settings.maxDestsPerCommodity)
@@ -150,7 +179,7 @@ class RouteSearch(
                 sources = listOf(originMarket)
                 val candidatesDests = topDestinations(markets.filter { it.id != originMarket.id }, c, flow)
                 dests = topPlusNearest(candidatesDests, settings.maxDestsPerCommodity, nearestToOrigin) { m ->
-                    m.allowedQuote(c)?.let { it.unitSellPrice > 0f } == true && destLeft(m, c, flow) > 0
+                    effectiveUnitSellPrice(m, c, flow) > 0f && destLeft(m, c, flow) > 0
                 }
             }
             if (dests.isEmpty()) continue
@@ -172,12 +201,7 @@ class RouteSearch(
                 }
             }
         }
-        return openings.values
-            .sortedByDescending { it.score }
-            .take(limit * PAIRS_PER_CANDIDATE)
-            .mapNotNull { legFor(it.trip, budget, flow, diagnostics) }
-            .sortedByDescending { it.riskScorePerDay }
-            .take(limit)
+        return openings.values.sortedByDescending { it.score }
     }
 
     /**
@@ -292,15 +316,16 @@ class RouteSearch(
         if (source.id == dest.id) return reject("same_market")
         val sourceQuote = source.allowedQuote(c) ?: return reject("no_quote")
         val destQuote = dest.allowedQuote(c) ?: return reject("no_quote")
-        if (destQuote.unitSellPrice - sourceQuote.unitBuyPrice <= 0f) return reject("no_margin")
+        // Allow a 1-credit slack on unit quotes: floored 1-unit prices can tie even when a larger batch profits.
+        if (destQuote.unitSellPrice + 1f <= sourceQuote.unitBuyPrice) return reject("no_margin")
 
         val maxByCapacity = logistics.unitsFor(commodity)
         val maxForMarketSize = sizeCap(min(source.size, dest.size))
         val capWithoutBudget = minOf(maxByCapacity, maxForMarketSize, sourceLeft(source, c, flow), destLeft(dest, c, flow))
         if (capWithoutBudget <= 0) return reject("no_quantity")
 
-        val priorBuy = flow.excessUsed(source.id, c)
-        val priorSell = flow.deficitUsed(dest.id, c)
+        val priorBuy = flow.pendingBuy(source.id, c)
+        val priorSell = flow.pendingSell(dest.id, c)
         val capitalRate = budgetShadowPricePerDay * tripDays
         fun buy(q: Int) = prices.buyTotal(source.id, c, q, priorBuy)
         fun sell(q: Int) = prices.sellTotal(dest.id, c, q, priorSell)
@@ -308,41 +333,50 @@ class RouteSearch(
         fun objective(q: Int) = margin(q) - buy(q) * capitalRate
         fun clearsPriceMargin(q: Int) = margin(q) >= buy(q) * settings.priceTradeMinMargin
 
-        val unitBuy = if (priorBuy > 0) max(buy(1), sourceQuote.unitBuyPrice) else sourceQuote.unitBuyPrice
-        val unitSell = if (priorSell > 0) sell(1) else destQuote.unitSellPrice
-        if (unitSell - unitBuy <= 0f) return reject("no_margin")
-        if (capitalRate > 0f && unitSell - unitBuy * (1f + capitalRate) <= 0f) return reject("capital_cost")
-        // An upper bound: the price per unit only rises with the quantity bought.
-        val maxByBudget = (budget / unitBuy).toInt()
-        val maxQuantity = min(capWithoutBudget, maxByBudget)
+        val maxQuantity = if (buy(capWithoutBudget) <= budget) capWithoutBudget
+        else QuantitySearch.largest(capWithoutBudget) { buy(it) <= budget }
         if (maxQuantity <= 0) return reject("over_budget")
 
         var quantity = QuantitySearch.peak(maxQuantity, ::objective)
         if (margin(quantity) <= 0f) return reject("no_trade_margin")
         if (capitalRate > 0f && objective(quantity) <= 0f) return reject("capital_cost")
-        // Below the peak the margin falls with the quantity, so the largest affordable quantity earns most.
-        if (buy(quantity) > budget) quantity = QuantitySearch.largest(quantity) { buy(it) <= budget }
-        if (quantity <= 0) return reject("over_budget")
         val imbalance = min(excessLeft(source, c, flow), deficitLeft(dest, c, flow))
         if (quantity > imbalance && !clearsPriceMargin(quantity)) {
-            val priceTraded = QuantitySearch.largest(quantity, ::clearsPriceMargin)
+            val priceTraded = QuantitySearch.largestRobust(quantity, ::clearsPriceMargin)
             quantity = max(priceTraded, min(quantity, imbalance))
             if (quantity <= 0) return reject("thin_price_margin")
         }
-        return Lot(c, quantity, buy(quantity), sell(quantity), sourceQuote.blackMarket, destQuote.blackMarket)
+        val cost = buy(quantity)
+        val rev = sell(quantity)
+        if (rev - cost <= 0f) return reject("no_trade_margin")
+        if (capitalRate > 0f && rev - cost * (1f + capitalRate) <= 0f) return reject("capital_cost")
+        return Lot(c, quantity, cost, rev, sourceQuote.blackMarket, destQuote.blackMarket)
     }
 
     /** [lot] cut down to [maxUnits] and [budget]. Below its peak a lot earns less the smaller it is, so the largest that fits is best. */
     private fun shrink(commodity: CommodityInfo, trip: Trip, lot: Lot, maxUnits: Int, budget: Float, flow: FlowUsage): Lot? {
         if (lot.quantity <= maxUnits && lot.buyCost <= budget) return lot
         val c = commodity.id
-        val priorBuy = flow.excessUsed(trip.source.id, c)
-        val priorSell = flow.deficitUsed(trip.dest.id, c)
+        val priorBuy = flow.pendingBuy(trip.source.id, c)
+        val priorSell = flow.pendingSell(trip.dest.id, c)
+        val capitalRate = budgetShadowPricePerDay * trip.days
         fun buy(q: Int) = prices.buyTotal(trip.source.id, c, q, priorBuy)
+        fun sell(q: Int) = prices.sellTotal(trip.dest.id, c, q, priorSell)
+        fun clearsPriceMargin(q: Int) = sell(q) - buy(q) >= buy(q) * settings.priceTradeMinMargin
         var quantity = min(lot.quantity, maxUnits)
         if (quantity > 0 && buy(quantity) > budget) quantity = QuantitySearch.largest(quantity) { buy(it) <= budget }
         if (quantity <= 0) return null
-        return lot.copy(quantity = quantity, buyCost = buy(quantity), sellRevenue = prices.sellTotal(trip.dest.id, c, quantity, priorSell))
+        val imbalance = min(excessLeft(trip.source, c, flow), deficitLeft(trip.dest, c, flow))
+        if (quantity > imbalance && !clearsPriceMargin(quantity)) {
+            val priceTraded = QuantitySearch.largestRobust(quantity, ::clearsPriceMargin)
+            quantity = max(priceTraded, min(quantity, imbalance))
+            if (quantity <= 0) return null
+        }
+        val cost = buy(quantity)
+        val rev = sell(quantity)
+        if (rev - cost <= 0f) return null
+        if (capitalRate > 0f && rev - cost * (1f + capitalRate) <= 0f) return null
+        return lot.copy(quantity = quantity, buyCost = cost, sellRevenue = rev)
     }
 
     /** 1 plus the bonuses for buying where [c] is in excess and selling where it is short. */
@@ -390,10 +424,33 @@ class RouteSearch(
         return (cap - flow.deficitUsed(m.id, c)).coerceAtLeast(0)
     }
 
+    private fun effectiveUnitBuyPrice(m: MarketView, c: String, flow: FlowUsage): Float {
+        val quote = m.allowedQuote(c) ?: return Float.MAX_VALUE
+        val prior = flow.pendingBuy(m.id, c)
+        if (prior <= 0) return quote.unitBuyPrice
+        val probe = min(sourceLeft(m, c, flow), PROBE_UNITS)
+        if (probe <= 0) return Float.MAX_VALUE
+        return prices.buyTotal(m.id, c, probe, prior) / probe
+    }
+
+    private fun effectiveUnitSellPrice(m: MarketView, c: String, flow: FlowUsage): Float {
+        val quote = m.allowedQuote(c) ?: return 0f
+        val prior = flow.pendingSell(m.id, c)
+        if (prior <= 0) return quote.unitSellPrice
+        val probe = min(destLeft(m, c, flow), PROBE_UNITS)
+        if (probe <= 0) return 0f
+        return prices.sellTotal(m.id, c, probe, prior) / probe
+    }
+
     private fun topDestinations(candidates: List<MarketView>, c: String, flow: FlowUsage): List<MarketView> =
         candidates
-            .filter { m -> m.allowedQuote(c)?.let { it.unitSellPrice > 0f } == true && destLeft(m, c, flow) > 0 }
-            .sortedByDescending { it.allowedQuote(c)!!.unitSellPrice }
+            .mapNotNull { m ->
+                if (destLeft(m, c, flow) <= 0) return@mapNotNull null
+                val price = effectiveUnitSellPrice(m, c, flow)
+                if (price > 0f) m to price else null
+            }
+            .sortedByDescending { it.second }
+            .map { it.first }
 
     /** The [count] cheapest sources plus up to [NEAREST_SAMPLES] of the nearest ones. */
     private fun cheapestPlusNearest(
@@ -401,9 +458,10 @@ class RouteSearch(
         c: String,
         nearest: List<MarketView>,
         count: Int,
+        flow: FlowUsage,
         eligible: (MarketView) -> Boolean,
     ): Collection<MarketView> =
-        topPlusNearest(sources.sortedBy { it.allowedQuote(c)!!.unitBuyPrice }, count, nearest, eligible)
+        topPlusNearest(sources.sortedBy { effectiveUnitBuyPrice(it, c, flow) }, count, nearest, eligible)
 
     private fun topPlusNearest(
         ranked: List<MarketView>,
@@ -429,5 +487,8 @@ class RouteSearch(
 
         /** The least share of a trip's margin a lot must earn to be carried. */
         const val MIN_LOT_SHARE = 0.05f
+
+        /** Batch size used to probe marginal unit prices when ranking markets with pending claims. */
+        const val PROBE_UNITS = 100
     }
 }

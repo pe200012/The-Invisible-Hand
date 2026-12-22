@@ -18,6 +18,8 @@ class TradeCoordinator(
     private val clock: GameClock,
     private val settings: () -> TIHSettings,
     private val ledger: Ledger,
+    /** False for agents temporarily away on another order (dispatch, procurement, transfer) or winding down. */
+    private val canPlan: (String) -> Boolean = { true },
 ) : CoordinatorView {
 
     private val gate = PlanningGate()
@@ -37,6 +39,15 @@ class TradeCoordinator(
         )
     }
 
+    override fun unconstrainedBudget(): Float {
+        val p = settings().search.creditsUsageFraction.coerceIn(0f, 1f)
+        if (p <= 0f) return 0f
+        // credits() already subtracts on-account cargo; adding back every bought commitment's paidCost
+        // recovers total wealth for both monthly-booked and legacy cash-paid cargo without double-counting.
+        val paid = commitments().filter { it.bought }.sumOf { it.paidCost.toDouble() }.toFloat()
+        return ((credits() + paid) * p).coerceAtLeast(0f)
+    }
+
     override fun planningBudgetFor(fleetId: String): Float {
         val pool = budgetFor(fleetId)
         return Coordination.softBudgetShare(pool, budgetContenders(fleetId), settings().coordination.enabled)
@@ -44,21 +55,23 @@ class TradeCoordinator(
 
     override fun budgetShadowPrice(fleetId: String): Float {
         val s = settings()
-        val all = agents()
-        val anyBlocked = all.any { it.fleetId != fleetId && it.isWaitingForBudget() }
+        val active = agents().filter { it.fleetId == fleetId || canPlan(it.fleetId) }
+        val anyBlocked = active.any { it.fleetId != fleetId && it.isWaitingForBudget() }
         return Coordination.budgetShadowPrice(
             credits = credits(),
             fraction = s.search.creditsUsageFraction,
             coordinated = s.coordination.enabled,
             commitments = commitments(),
             forFleetId = fleetId,
-            fleetCount = all.size,
+            fleetCount = active.size,
             anyBudgetBlocked = anyBlocked,
         )
     }
 
     private fun budgetContenders(fleetId: String): Int {
-        val others = agents().count { it.fleetId != fleetId && (it.phase == AgentPhase.EVALUATING || it.isWaitingForBudget()) }
+        val others = agents().count {
+            it.fleetId != fleetId && canPlan(it.fleetId) && (it.phase == AgentPhase.EVALUATING || it.isWaitingForBudget())
+        }
         return 1 + others
     }
 
@@ -66,16 +79,17 @@ class TradeCoordinator(
         phase == AgentPhase.IDLE && (idleReason == IdleReason.BUDGET_CLAIMED || idleReason == IdleReason.CLAIMED_BY_OTHERS)
 
     /**
-     * Market flow [fleetId] must leave alone: what other fleets plan to trade, plus what any fleet,
-     * including this one, traded recently, because the game's prices do not show that yet.
+     * Market flow [fleetId] must leave alone: what other fleets plan to trade (which also shifts
+     * marginal prices), plus what any fleet traded recently (which caps flow until the next economy
+     * tick without shifting live prices twice).
      */
     override fun flowFor(fleetId: String): FlowUsage {
         val all = agents()
         val usage = Coordination.flowClaimedByOthers(all.flatMap { it.flowClaims() }, fleetId, settings().coordination.enabled)
         for (agent in all) {
             for (trade in agent.recentTrades(clock)) {
-                if (trade.sale) usage.claimDeficit(trade.marketId, trade.commodityId, trade.quantity)
-                else usage.claimExcess(trade.marketId, trade.commodityId, trade.quantity)
+                if (trade.sale) usage.claimRecentSell(trade.marketId, trade.commodityId, trade.quantity)
+                else usage.claimRecentBuy(trade.marketId, trade.commodityId, trade.quantity)
             }
         }
         return usage
