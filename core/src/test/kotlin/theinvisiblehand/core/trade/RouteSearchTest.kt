@@ -456,4 +456,85 @@ class RouteSearchTest {
         assertEquals("open", leg.destId)
         assertEquals(9_900f, leg.netProfit, 0.01f)
     }
+
+    @Test
+    fun `tight budget with plenty of hold space chooses high ROI commodity over high margin per unit`() {
+        // Commodity A: costs 1000, earns 200 (20% ROI, 200/space).
+        // Commodity B: costs 100, earns 100 (100% ROI, 100/space).
+        // Budget 10_000, cargo hold 1_000: greedy profit/space buys 10 A (profit 2_000); Lagrangian buys 100 B (profit 10_000).
+        val src = market("a", 0f, quotes = arrayOf(
+            "metals" to CommodityQuote(1_000f, 900f, excess = 500, deficit = 0, shelf = 500),
+            "food" to CommodityQuote(100f, 90f, excess = 500, deficit = 0, shelf = 500),
+        ))
+        val dst = market("b", 2f, quotes = arrayOf(
+            "metals" to CommodityQuote(1_300f, 1_200f, excess = 0, deficit = 500),
+            "food" to CommodityQuote(220f, 200f, excess = 0, deficit = 500),
+        ))
+        val logistics = FleetLogistics(cargoSpaceLeft = 1_000f, fuelSpaceLeft = 0f, fuelPerLy = 2f)
+
+        val leg = search(listOf(src, dst), logistics = logistics, commodities = listOf(food, metals))
+            .candidates(SearchOrigin.Fleet, 10_000f, FlowUsage(), 5).single().leg
+
+        assertEquals(mapOf("food" to 100), leg.lots.associate { it.commodityId to it.quantity })
+        assertTrue(leg.buyCost <= 10_000f)
+        assertEquals(9_900f, leg.netProfit, 0.01f)
+    }
+
+    @Test
+    fun `tight budget coupled across cargo and fuel tanks beats greedy profit per room`() {
+        // Metals: cost 1000, earn 250 (25% ROI, 250/room).
+        // Food:   cost 100,  earn 90  (90% ROI,  90/room), 60 units max.
+        // Fuel:   cost 50,   earn 40  (80% ROI,  40/tank), 80 units max.
+        // Budget 10_000, cargo 500, fuel 80 -> all 60 food (6_000) + 80 fuel (4_000) = 10_000 cost, 8_600 gross margin.
+        val src = market("a", 0f, quotes = arrayOf(
+            "metals" to CommodityQuote(1_000f, 900f, excess = 100, deficit = 0, shelf = 100),
+            "food" to CommodityQuote(100f, 90f, excess = 60, deficit = 0, shelf = 60),
+            "fuel" to CommodityQuote(50f, 45f, excess = 80, deficit = 0, shelf = 80),
+        ))
+        val dst = market("b", 2f, quotes = arrayOf(
+            "metals" to CommodityQuote(1_300f, 1_250f, excess = 0, deficit = 100),
+            "food" to CommodityQuote(200f, 190f, excess = 0, deficit = 60),
+            "fuel" to CommodityQuote(100f, 90f, excess = 0, deficit = 80),
+        ))
+        val logistics = FleetLogistics(cargoSpaceLeft = 500f, fuelSpaceLeft = 80f, fuelPerLy = 2f)
+
+        val leg = search(listOf(src, dst), logistics = logistics, commodities = listOf(food, metals, fuel))
+            .candidates(SearchOrigin.Fleet, 10_000f, FlowUsage(), 5).single().leg
+
+        val qty = leg.lots.associate { it.commodityId to it.quantity }
+        assertEquals(mapOf("food" to 60, "fuel" to 80), qty)
+        assertTrue(leg.buyCost <= 10_000f)
+        assertEquals(8_500f, leg.netProfit, 0.01f)
+    }
+
+    @Test
+    fun `concave commodities share limited cargo hold at an interior mix`() {
+        // Food margin:   30q - 0.05q^2  (marginal: 30 - 0.1q)
+        // Metals margin: 28q - 0.05q^2  (marginal: 28 - 0.1q)
+        // Hold = 300: optimal interior split is 160 food + 140 metals (margin = 6_460 vs single-good peak 4_500).
+        val src = market("a", 0f, quotes = arrayOf(
+            "food" to CommodityQuote(10f, 8f, excess = 500, deficit = 0, shelf = 500),
+            "metals" to CommodityQuote(10f, 8f, excess = 500, deficit = 0, shelf = 500),
+        ))
+        val dst = market("b", 2f, quotes = arrayOf(
+            "food" to CommodityQuote(45f, 40f, excess = 0, deficit = 500),
+            "metals" to CommodityQuote(43f, 38f, excess = 0, deficit = 500),
+        ))
+        val prices = object : PriceModel {
+            override fun buyTotal(marketId: String, commodityId: String, quantity: Int) = 10f * quantity
+            override fun sellTotal(marketId: String, commodityId: String, quantity: Int): Float {
+                val linear = if (commodityId == "food") 40f else 38f
+                return linear * quantity - 0.05f * quantity * quantity
+            }
+        }
+        val logistics = FleetLogistics(cargoSpaceLeft = 300f, fuelSpaceLeft = 0f, fuelPerLy = 2f)
+
+        val leg = search(listOf(src, dst), logistics = logistics, commodities = listOf(food, metals), prices = prices)
+            .candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5).single().leg
+
+        val qty = leg.lots.associate { it.commodityId to it.quantity }
+        assertTrue((qty["food"] ?: 0) in 155..165, "expected food near 160, got $qty")
+        assertTrue((qty["metals"] ?: 0) in 135..145, "expected metals near 140, got $qty")
+        assertTrue(leg.margin > 6_400f, "expected interior margin > 6400, got ${leg.margin}")
+    }
 }

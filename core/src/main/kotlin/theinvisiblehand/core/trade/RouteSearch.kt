@@ -270,30 +270,50 @@ class RouteSearch(
     /** A trip and its best single lot's profit per day, by which trips are picked for [legFor]. */
     private class Opening(val trip: Trip, val score: Float)
 
-    /** The leg that fills the fleet's room with the most profitable mix of commodities for [trip], if it pays. */
+    /** A single commodity prepared for multi-dimensional allocation on a specific [Trip]. */
+    private class ItemSpec(
+        val commodity: CommodityInfo,
+        val cap: Int,
+        val imbalance: Int,
+        val blackMarketBuy: Boolean,
+        val blackMarketSale: Boolean,
+        val buyAt: (Int) -> Float,
+        val sellAt: (Int) -> Float,
+    ) {
+        val spacePerUnit: Float = if (commodity.storedAsFuel) 1f else commodity.cargoSpacePerUnit
+
+        fun buy(q: Int): Float = if (q <= 0) 0f else buyAt(q)
+        fun sell(q: Int): Float = if (q <= 0) 0f else sellAt(q)
+        fun margin(q: Int): Float = if (q <= 0) 0f else sell(q) - buy(q)
+        fun clearsPriceMargin(q: Int, minMargin: Float): Boolean = q <= 0 || margin(q) >= buy(q) * minMargin
+        fun toLot(q: Int): Lot = Lot(commodity.id, q, buy(q), sell(q), blackMarketBuy, blackMarketSale)
+    }
+
+    /** The leg that fills the fleet's room and budget with the most profitable mix of commodities for [trip], if it pays. */
     private fun legFor(trip: Trip, budget: Float, flow: FlowUsage, diagnostics: SearchDiagnostics?): LegCandidate? {
         fun reject(reason: String): LegCandidate? {
             diagnostics?.reject(reason)
             return null
         }
         val capitalRate = budgetShadowPricePerDay * trip.days
-        val options = tradeable
-            .mapNotNull { c -> lotFor(c, trip.source, trip.dest, budget, flow, trip.days, null)?.let { c to it } }
-            .sortedByDescending { (c, lot) -> (lot.margin - capitalRate * lot.buyCost) / roomFor(c, lot.quantity) }
-        var cargoLeft = logistics.cargoSpaceLeft
-        var fuelLeft = logistics.fuelSpaceLeft
-        var budgetLeft = budget
-        val lots = ArrayList<Lot>()
-        for ((commodity, best) in options) {
-            val room = if (commodity.storedAsFuel) fuelLeft else cargoLeft
-            val lot = shrink(commodity, trip, best, unitsIn(commodity, room), budgetLeft, flow) ?: continue
-            lots += lot
-            if (commodity.storedAsFuel) fuelLeft -= lot.quantity else cargoLeft -= roomFor(commodity, lot.quantity)
-            budgetLeft -= lot.buyCost
+        val specs = ArrayList<ItemSpec>()
+        val openingLots = ArrayList<Pair<CommodityInfo, Lot>>()
+        for (c in tradeable) {
+            val lot = lotFor(c, trip.source, trip.dest, budget, flow, trip.days, null) ?: continue
+            openingLots += c to lot
+            specFor(c, trip, budget, flow)?.let { specs += it }
         }
-        // A commodity adding a sliver to the trip is not worth its own line in the trade history.
-        val packed = lots.sumOf { it.margin.toDouble() }.toFloat()
-        lots.removeAll { it.margin < packed * MIN_LOT_SHARE }
+        if (openingLots.isEmpty()) return null
+
+        val greedyLots = packGreedy(openingLots, trip, budget, flow, capitalRate)
+        val dualLots = if (specs.size > 1) packLagrangian(specs, budget, capitalRate) else emptyList()
+
+        val lots = when {
+            dualLots.isEmpty() -> greedyLots
+            greedyLots.isEmpty() -> dualLots
+            lotObjective(dualLots, capitalRate) > lotObjective(greedyLots, capitalRate) -> dualLots
+            else -> greedyLots
+        }
         if (lots.isEmpty()) return null
 
         val margin = lots.sumOf { it.margin.toDouble() }.toFloat()
@@ -318,6 +338,273 @@ class RouteSearch(
             riskScorePerDay = effectivePerDay * risk,
         )
     }
+
+    private fun packGreedy(
+        openingLots: List<Pair<CommodityInfo, Lot>>,
+        trip: Trip,
+        budget: Float,
+        flow: FlowUsage,
+        capitalRate: Float,
+    ): List<Lot> {
+        val options = openingLots.sortedByDescending { (c, lot) -> (lot.margin - capitalRate * lot.buyCost) / roomFor(c, lot.quantity) }
+        var cargoLeft = logistics.cargoSpaceLeft
+        var fuelLeft = logistics.fuelSpaceLeft
+        var budgetLeft = budget
+        val lots = ArrayList<Lot>()
+        for ((commodity, best) in options) {
+            val room = if (commodity.storedAsFuel) fuelLeft else cargoLeft
+            val lot = shrink(commodity, trip, best, unitsIn(commodity, room), budgetLeft, flow) ?: continue
+            lots += lot
+            if (commodity.storedAsFuel) fuelLeft -= lot.quantity else cargoLeft -= roomFor(commodity, lot.quantity)
+            budgetLeft -= lot.buyCost
+        }
+        return pruneSmallLots(lots)
+    }
+
+    private fun specFor(commodity: CommodityInfo, trip: Trip, budget: Float, flow: FlowUsage): ItemSpec? {
+        val c = commodity.id
+        val sourceQuote = trip.source.allowedQuote(c) ?: return null
+        val destQuote = trip.dest.allowedQuote(c) ?: return null
+        val maxByCapacity = logistics.unitsFor(commodity)
+        val maxForMarketSize = sizeCap(min(trip.source.size, trip.dest.size))
+        val capWithoutBudget = minOf(maxByCapacity, maxForMarketSize, sourceLeft(trip.source, c, flow), destLeft(trip.dest, c, flow))
+        if (capWithoutBudget <= 0) return null
+        val priorBuy = flow.pendingBuy(trip.source.id, c)
+        val priorSell = flow.pendingSell(trip.dest.id, c)
+        val buyFn = { q: Int -> prices.buyTotal(trip.source.id, c, q, priorBuy) }
+        val sellFn = { q: Int -> prices.sellTotal(trip.dest.id, c, q, priorSell) }
+        val cap = if (buyFn(capWithoutBudget) <= budget) capWithoutBudget else QuantitySearch.largest(capWithoutBudget) { buyFn(it) <= budget }
+        if (cap <= 0) return null
+        val imbalance = min(excessLeft(trip.source, c, flow), deficitLeft(trip.dest, c, flow))
+        return ItemSpec(commodity, cap, imbalance, sourceQuote.blackMarket, destQuote.blackMarket, buyFn, sellFn)
+    }
+
+    /**
+     * Decouples the cargo, fuel, and budget constraints via Lagrangian relaxation:
+     * an outer bisection prices the shared budget, while inner bisections price each hold pool.
+     */
+    private fun packLagrangian(specs: List<ItemSpec>, budget: Float, capitalRate: Float): List<Lot> {
+        val cargoSpecs = specs.filter { !it.commodity.storedAsFuel }
+        val fuelSpecs = specs.filter { it.commodity.storedAsFuel }
+
+        fun solveForMu(mu: Float): Map<ItemSpec, Int> {
+            val totalMu = capitalRate + mu
+            val out = LinkedHashMap<ItemSpec, Int>()
+            for ((spec, q) in solvePool(cargoSpecs, logistics.cargoSpaceLeft, totalMu)) out[spec] = q
+            for ((spec, q) in solvePool(fuelSpecs, logistics.fuelSpaceLeft, totalMu)) out[spec] = q
+            return out
+        }
+
+        fun totalCost(alloc: Map<ItemSpec, Int>): Float =
+            alloc.entries.sumOf { (spec, q) -> spec.buy(q).toDouble() }.toFloat()
+
+        // Fast path: budget does not bind.
+        val sol0 = solveForMu(0f)
+        if (totalCost(sol0) <= budget) {
+            return pruneSmallLots(sol0.mapNotNull { (spec, q) -> if (q > 0) spec.toLot(q) else null })
+        }
+
+        var muLo = 0f
+        var muHi = INITIAL_MU
+        var bestFeasible: Map<ItemSpec, Int>? = null
+        var expand = 0
+        while (expand < MAX_BOUND_EXPANSIONS && muHi <= MAX_MU) {
+            val sol = solveForMu(muHi)
+            if (totalCost(sol) <= budget) {
+                bestFeasible = sol
+                break
+            }
+            muLo = muHi
+            muHi *= 2f
+            expand++
+        }
+        val seed = bestFeasible ?: return emptyList()
+        var chosen = seed
+        repeat(DUAL_BISECTION_ROUNDS) {
+            val mid = (muLo + muHi) * 0.5f
+            val sol = solveForMu(mid)
+            if (totalCost(sol) <= budget) {
+                chosen = sol
+                muHi = mid
+            } else {
+                muLo = mid
+            }
+        }
+        val filled = fillBudgetRemainder(specs, chosen, budget, capitalRate)
+        return pruneSmallLots(filled.mapNotNull { (spec, q) -> if (q > 0) spec.toLot(q) else null })
+    }
+
+    private fun solvePool(items: List<ItemSpec>, capacity: Float, totalMu: Float): List<Pair<ItemSpec, Int>> {
+        if (items.isEmpty() || capacity <= 0f) return emptyList()
+        val unconstrained = items.map { it to optimalQuantity(it, totalMu, 0f) }
+        val used0 = unconstrained.sumOf { (spec, q) -> (spec.spacePerUnit * q).toDouble() }.toFloat()
+        if (used0 <= capacity) return unconstrained.filter { it.second > 0 }
+        if (items.size == 1) {
+            val spec = items[0]
+            val fit = min(spec.cap, unitsIn(spec.commodity, capacity))
+            val q = optimalQuantity(spec, totalMu, 0f, fit)
+            return if (q > 0) listOf(spec to q) else emptyList()
+        }
+
+        var lambdaLo = 0f
+        var lambdaHi = unconstrained
+            .filter { it.second > 0 }
+            .maxOfOrNull { (spec, q) ->
+                ((spec.margin(q) - totalMu * spec.buy(q)) / max(spec.spacePerUnit * q, 1e-4f)).coerceAtLeast(0.01f)
+            } ?: return emptyList()
+        var bestFeasible: List<Pair<ItemSpec, Int>> = emptyList()
+        var expand = 0
+        while (expand < MAX_BOUND_EXPANSIONS) {
+            val sol = items.map { it to optimalQuantity(it, totalMu, lambdaHi) }
+            val used = sol.sumOf { (spec, q) -> (spec.spacePerUnit * q).toDouble() }.toFloat()
+            if (used <= capacity) {
+                bestFeasible = sol.filter { it.second > 0 }
+                break
+            }
+            lambdaLo = lambdaHi
+            lambdaHi *= 2f
+            expand++
+        }
+        repeat(DUAL_BISECTION_ROUNDS) {
+            val mid = (lambdaLo + lambdaHi) * 0.5f
+            val sol = items.map { it to optimalQuantity(it, totalMu, mid) }
+            val used = sol.sumOf { (spec, q) -> (spec.spacePerUnit * q).toDouble() }.toFloat()
+            if (used <= capacity) {
+                bestFeasible = sol.filter { it.second > 0 }
+                lambdaHi = mid
+            } else {
+                lambdaLo = mid
+            }
+        }
+        return fillPoolRemainder(items, bestFeasible, capacity, totalMu)
+    }
+
+    private fun optimalQuantity(spec: ItemSpec, totalMu: Float, lambda: Float, maxQ: Int = spec.cap): Int {
+        if (maxQ <= 0) return 0
+        fun obj(q: Int): Float = spec.margin(q) - totalMu * spec.buy(q) - lambda * spec.spacePerUnit * q
+        var q = QuantitySearch.peak(maxQ, ::obj)
+        if (q <= 0 || obj(q) <= 0f || spec.margin(q) <= 0f) return 0
+        if (q > spec.imbalance && !spec.clearsPriceMargin(q, settings.priceTradeMinMargin)) {
+            val priceTraded = QuantitySearch.largestRobust(q) { spec.clearsPriceMargin(it, settings.priceTradeMinMargin) }
+            q = max(priceTraded, min(q, spec.imbalance))
+            if (q <= 0 || obj(q) <= 0f || spec.margin(q) <= 0f) return 0
+        }
+        return q
+    }
+
+    /** Patches discrete rounding slack inside one capacity pool by highest marginal objective per unit of room. */
+    private fun fillPoolRemainder(
+        items: List<ItemSpec>,
+        initial: List<Pair<ItemSpec, Int>>,
+        capacity: Float,
+        totalMu: Float,
+    ): List<Pair<ItemSpec, Int>> {
+        val qty = LinkedHashMap<ItemSpec, Int>(items.size)
+        for ((spec, q) in initial) qty[spec] = q
+        var remaining = capacity - items.sumOf { ((qty[it] ?: 0) * it.spacePerUnit).toDouble() }.toFloat()
+        val maxPasses = items.size * 3
+        var pass = 0
+        while (remaining > 0f && pass++ < maxPasses) {
+            fun obj(spec: ItemSpec, q: Int): Float = spec.margin(q) - totalMu * spec.buy(q)
+            val candidates = items.mapNotNull { spec ->
+                val cur = qty[spec] ?: 0
+                val maxAdd = min(spec.cap - cur, unitsIn(spec.commodity, remaining))
+                if (maxAdd <= 0) return@mapNotNull null
+                val gainPerSpace = (obj(spec, cur + 1) - obj(spec, cur)) / spec.spacePerUnit
+                if (gainPerSpace <= 0f) null else Triple(spec, cur to maxAdd, gainPerSpace)
+            }.sortedByDescending { it.third }
+            val top = candidates.firstOrNull() ?: break
+            val spec = top.first
+            val (cur, maxAdd) = top.second
+            val floorRate = candidates.getOrNull(1)?.third ?: 0f
+            var add = QuantitySearch.largest(maxAdd) { k ->
+                val marginal = (obj(spec, cur + k) - obj(spec, cur + k - 1)) / spec.spacePerUnit
+                marginal >= floorRate && marginal > 0f
+            }
+            if (add <= 0) add = 1
+            val next = sanitizeAddedQuantity(spec, cur, cur + add, totalMu)
+            if (next <= cur) break
+            qty[spec] = next
+            remaining -= (next - cur) * spec.spacePerUnit
+        }
+        return qty.entries.mapNotNull { (spec, q) -> if (q > 0) spec to q else null }
+    }
+
+    /** Patches discrete budget slack after Lagrangian bisection by highest incremental return on cost. */
+    private fun fillBudgetRemainder(
+        specs: List<ItemSpec>,
+        initial: Map<ItemSpec, Int>,
+        budget: Float,
+        capitalRate: Float,
+    ): Map<ItemSpec, Int> {
+        val qty = LinkedHashMap<ItemSpec, Int>(specs.size)
+        for ((spec, q) in initial) qty[spec] = q
+        var budgetLeft = budget - specs.sumOf { spec -> spec.buy(qty[spec] ?: 0).toDouble() }.toFloat()
+        var cargoLeft = logistics.cargoSpaceLeft - specs.filter { !it.commodity.storedAsFuel }
+            .sumOf { ((qty[it] ?: 0) * it.spacePerUnit).toDouble() }.toFloat()
+        var fuelLeft = logistics.fuelSpaceLeft - specs.filter { it.commodity.storedAsFuel }
+            .sumOf { (qty[it] ?: 0).toDouble() }.toFloat()
+        val maxPasses = specs.size * 3
+        var pass = 0
+        while (budgetLeft > 0f && pass++ < maxPasses) {
+            fun obj(spec: ItemSpec, q: Int): Float = spec.margin(q) - capitalRate * spec.buy(q)
+            val ranked = specs.mapNotNull { spec ->
+                val cur = qty[spec] ?: 0
+                val poolLeft = if (spec.commodity.storedAsFuel) fuelLeft else cargoLeft
+                val maxByRoom = min(spec.cap - cur, unitsIn(spec.commodity, poolLeft))
+                if (maxByRoom <= 0) return@mapNotNull null
+                val deltaCost1 = spec.buy(cur + 1) - spec.buy(cur)
+                if (deltaCost1 > budgetLeft) return@mapNotNull null
+                val roi = (obj(spec, cur + 1) - obj(spec, cur)) / max(deltaCost1, 1f)
+                if (roi <= 0f) null else Triple(spec, cur to maxByRoom, roi)
+            }.sortedByDescending { it.third }
+            val top = ranked.firstOrNull() ?: break
+            val spec = top.first
+            val (cur, maxByRoom) = top.second
+            val baseCost = spec.buy(cur)
+            val maxAdd = if (spec.buy(cur + maxByRoom) - baseCost <= budgetLeft) maxByRoom
+            else QuantitySearch.largest(maxByRoom) { k -> spec.buy(cur + k) - baseCost <= budgetLeft }
+            if (maxAdd <= 0) break
+            val floorRoi = ranked.getOrNull(1)?.third ?: 0f
+            var add = QuantitySearch.largest(maxAdd) { k ->
+                val dCost = max(spec.buy(cur + k) - spec.buy(cur + k - 1), 1f)
+                val marginalRoi = (obj(spec, cur + k) - obj(spec, cur + k - 1)) / dCost
+                marginalRoi >= floorRoi && marginalRoi > 0f
+            }
+            if (add <= 0) add = 1
+            val next = sanitizeAddedQuantity(spec, cur, cur + add, capitalRate)
+            if (next <= cur) break
+            val addedCost = spec.buy(next) - baseCost
+            if (addedCost > budgetLeft) break
+            qty[spec] = next
+            budgetLeft -= addedCost
+            if (spec.commodity.storedAsFuel) fuelLeft -= (next - cur) else cargoLeft -= (next - cur) * spec.spacePerUnit
+        }
+        return qty
+    }
+
+    private fun sanitizeAddedQuantity(spec: ItemSpec, cur: Int, target: Int, totalMu: Float): Int {
+        var next = target
+        if (next > spec.imbalance && !spec.clearsPriceMargin(next, settings.priceTradeMinMargin)) {
+            val priceTraded = QuantitySearch.largestRobust(next) { spec.clearsPriceMargin(it, settings.priceTradeMinMargin) }
+            next = max(priceTraded, min(next, spec.imbalance))
+        }
+        if (next <= cur) return cur
+        val curObj = spec.margin(cur) - totalMu * spec.buy(cur)
+        val nextObj = spec.margin(next) - totalMu * spec.buy(next)
+        return if (nextObj > curObj && spec.margin(next) > 0f) next else cur
+    }
+
+    /** A commodity adding a sliver to the trip is not worth its own line in the trade history. */
+    private fun pruneSmallLots(raw: List<Lot>): List<Lot> {
+        val lots = ArrayList(raw)
+        val packed = lots.sumOf { it.margin.toDouble() }.toFloat()
+        lots.removeAll { it.margin < packed * MIN_LOT_SHARE }
+        return lots
+    }
+
+    private fun lotObjective(lots: List<Lot>, capitalRate: Float): Float =
+        lots.sumOf { (it.margin - capitalRate * it.buyCost).toDouble() }.toFloat()
 
     /** The most profitable lot of [commodity] from [source] to [dest] that fits the fleet's free room and [budget]. */
     private fun lotFor(
@@ -511,5 +798,11 @@ class RouteSearch(
 
         /** Batch size used to probe marginal unit prices when ranking markets with pending claims. */
         const val PROBE_UNITS = 100
+
+        /** Lagrangian bisection parameters for coupling cargo, fuel, and budget constraints. */
+        const val DUAL_BISECTION_ROUNDS = 10
+        const val MAX_BOUND_EXPANSIONS = 16
+        const val INITIAL_MU = 0.1f
+        const val MAX_MU = 10f
     }
 }
