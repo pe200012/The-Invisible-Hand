@@ -75,9 +75,9 @@ class AutoTradeAgentTest {
     }
 
     @Test
-    fun `a smaller lot cannot hide a spike in its unit price`() {
+    fun `a smaller lot cannot hide a price spike that wipes out remaining profit`() {
         val world = foodRun().apply {
-            onRefresh = { quote("a", "food", 20f, 8f, excess = 500, shelf = 100) }
+            onRefresh = { quote("a", "food", 24f, 8f, excess = 500, shelf = 100) }
         }
         val sim = Simulation(world)
         sim.add(FakeFleet("f1", world, x = 0f))
@@ -241,7 +241,8 @@ class AutoTradeAgentTest {
         sim.add(FakeFleet("f1", world, x = 4f))
 
         sim.step()
-        world.quote("a", "metals", buy = 30f, sell = 18f, excess = 300)
+        // Fleet arrives at "a" (4 days left to "b"); margin guard needs 2% (0.01 * 4 * 0.5). Metals 44.5 -> 45 is 1.12%.
+        world.quote("a", "metals", buy = 44.5f, sell = 18f, excess = 300)
         sim.step()
 
         assertEquals(mapOf("food" to 500), sim.eventsOf<AgentEvent.Bought>().single().units())
@@ -533,11 +534,127 @@ class AutoTradeAgentTest {
 
         sim.step()
         assertEquals(AgentPhase.TO_SOURCE, agent.phase)
-        world.quote("a", "food", buy = 13f, sell = 8f, excess = 500)
+        world.quote("a", "food", buy = 26f, sell = 8f, excess = 500)
         sim.step()
 
         assertEquals(AgentEvent.Replanned("buy price rose above plan"), sim.eventsOf<AgentEvent.Replanned>().single())
         assertTrue(sim.eventsOf<AgentEvent.Bought>().isEmpty())
+    }
+
+    @Test
+    fun `buy price spiking 35 percent still executes when remaining profit clears the guard`() {
+        val world = FakeWorld().apply {
+            market("a", x = 0f)
+            market("b", x = 2f)
+            market("c", x = 4f)
+            quote("a", "food", buy = 10f, sell = 8f, excess = 500)
+            quote("b", "food", buy = 40f, sell = 35f, deficit = 500)
+        }
+        val sim = Simulation(world)
+        val agent = sim.add(FakeFleet("f1", world, x = 4f))
+
+        sim.step()
+        assertEquals(AgentPhase.TO_SOURCE, agent.phase)
+        world.quote("a", "food", buy = 13.5f, sell = 8f, excess = 500)
+        sim.step()
+
+        assertEquals(AgentPhase.TO_DEST, agent.phase)
+        assertEquals(6_750f, sim.eventsOf<AgentEvent.Bought>().single().cost)
+    }
+
+    @Test
+    fun `small buy price increase that turns a thin trade unprofitable aborts the plan`() {
+        val world = FakeWorld().apply {
+            market("a", x = 0f)
+            market("b", x = 2f)
+            market("c", x = 4f)
+            // Margin 100 -> 115 clears minMarginPerDay over 12 days (15% > 12%); a 10% spike to 110 drops it to 4.5% (< 6%).
+            quote("a", "food", buy = 100f, sell = 90f, excess = 200)
+            quote("b", "food", buy = 130f, sell = 115f, deficit = 200)
+        }
+        val sim = Simulation(world)
+        val fleet = FakeFleet("f1", world, x = 4f).apply { stuck = true }
+        val agent = sim.add(fleet)
+
+        sim.step()
+        assertEquals(AgentPhase.TO_SOURCE, agent.phase)
+        world.quote("a", "food", buy = 110f, sell = 90f, excess = 200)
+        sim.step()
+
+        assertEquals(AgentEvent.Replanned("buy price rose above plan"), sim.eventsOf<AgentEvent.Replanned>().single())
+        assertTrue(sim.eventsOf<AgentEvent.Bought>().isEmpty())
+    }
+
+    @Test
+    fun `opportunistic diversion redirects cargo when a nearby buyer beats a weakened profitable destination`() {
+        val world = FakeWorld().apply {
+            market("a", x = 0f)
+            market("b", x = 10f)
+            quote("a", "food", buy = 10f, sell = 8f, excess = 500)
+            quote("b", "food", buy = 30f, sell = 25f, deficit = 500)
+        }
+        val sim = Simulation(world)
+        val fleet = FakeFleet("f1", world, x = 0f)
+        val agent = sim.add(fleet)
+
+        sim.step() // buys 500 food at "a" for 5,000, heads toward "b"
+        fleet.destination = null
+        // Still profitable at "b" (10.5 -> 5,250, no 10% loss), but "alt" nearby pays 20 (10,000) and crosses both hysteresis gates.
+        world.quote("b", "food", buy = 30f, sell = 10.5f, deficit = 500)
+        world.market("alt", x = 2f)
+        world.quote("alt", "food", buy = 30f, sell = 20f, deficit = 500)
+        sim.step()
+
+        assertEquals("alt", agent.leg?.destId)
+        assertEquals(AgentEvent.Rerouted("b", "alt", "better market found"), sim.eventsOf<AgentEvent.Rerouted>().single())
+        assertEquals(5_000f - 100f, agent.leg!!.expectedNetProfit, 0.01f)
+    }
+
+    @Test
+    fun `opportunistic diversion hysteresis blocks a marginally better market`() {
+        val world = FakeWorld().apply {
+            market("a", x = 0f)
+            market("b", x = 4f)
+            quote("a", "food", buy = 10f, sell = 8f, excess = 500)
+            quote("b", "food", buy = 30f, sell = 25f, deficit = 500)
+        }
+        val sim = Simulation(world)
+        val fleet = FakeFleet("f1", world, x = 0f)
+        val agent = sim.add(fleet)
+
+        sim.step() // buys 500 food at "a" for 5,000, heads to "b" (12,500)
+        fleet.destination = null
+        world.market("alt", x = 4f)
+        // Only 3% more revenue than "b", same distance -> blocked by both 10% gain and 25% rate hysteresis.
+        world.quote("alt", "food", buy = 30f, sell = 25.75f, deficit = 500)
+        sim.step()
+
+        assertEquals("b", agent.leg?.destId)
+        assertTrue(sim.eventsOf<AgentEvent.Rerouted>().isEmpty())
+    }
+
+    @Test
+    fun `opportunistic diversion does not turn around when almost at destination`() {
+        val world = FakeWorld().apply {
+            market("a", x = 0f)
+            market("b", x = 2f)
+            quote("a", "food", buy = 10f, sell = 8f, excess = 500)
+            quote("b", "food", buy = 30f, sell = 25f, deficit = 500)
+        }
+        val sim = Simulation(world)
+        val fleet = FakeFleet("f1", world, x = 0f)
+        val agent = sim.add(fleet)
+
+        sim.step() // buys 500 food at "a" for 5,000, heads to "b"
+        fleet.x = 1.8f // 0.2 ly = 0.4 days from "b" (< 0.5 day cutoff)
+        fleet.destination = null
+        world.quote("b", "food", buy = 30f, sell = 10.5f, deficit = 500)
+        world.market("alt", x = 0.5f)
+        world.quote("alt", "food", buy = 50f, sell = 40f, deficit = 500)
+        sim.step()
+
+        assertEquals("b", agent.leg?.destId)
+        assertTrue(sim.eventsOf<AgentEvent.Rerouted>().isEmpty())
     }
 
     @Test

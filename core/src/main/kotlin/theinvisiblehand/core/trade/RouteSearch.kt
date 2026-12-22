@@ -220,6 +220,27 @@ class RouteSearch(
         return best
     }
 
+    /**
+     * Best alternative market to divert already-bought [cargo] to, ignoring sunk purchase cost.
+     * Ranks positive residual values (`revenue - travelCost`) by rate per day; when every market
+     * has non-positive residual, picks the highest residual so the fleet does not chase distant buyers.
+     * When [minResidual] is set, candidates below that residual are skipped before ranking by rate.
+     */
+    fun bestDiversionFor(
+        cargo: Map<String, Int>,
+        exclude: Set<String> = emptySet(),
+        minResidual: Float = Float.NEGATIVE_INFINITY,
+    ): SaleCandidate? {
+        var best: SaleCandidate? = null
+        for (market in markets) {
+            if (market.id in exclude) continue
+            val sale = saleAt(market.id, cargo, cargoCost = 0f) ?: continue
+            if (sale.netProfit < minResidual) continue
+            if (best == null || saleScore(sale) > saleScore(best)) best = sale
+        }
+        return best
+    }
+
     /** What selling [cargo] at [marketId] would earn after the trip there, from the commodities it buys; null if it buys none. */
     fun saleAt(marketId: String, cargo: Map<String, Int>, cargoCost: Float): SaleCandidate? {
         val market = marketsById[marketId] ?: return null

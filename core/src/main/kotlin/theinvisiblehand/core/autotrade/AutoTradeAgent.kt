@@ -106,6 +106,9 @@ class AutoTradeAgent(
         private set
     private var lastReroute: Long = NEVER
 
+    @Transient
+    private var lastOpportunityCheck: Long = NEVER
+
     /** Trades of the last few days, which still count as claims; see [RECENT_TRADE_DAYS]. */
     private var recentTrades: MutableList<RecentTrade> = ArrayList()
 
@@ -315,8 +318,8 @@ class AutoTradeAgent(
     }
 
     /**
-     * Checks the leg on the way to its source and buys on arrival. A lot no longer offered, or whose price rose
-     * too far, is left out; the fleet replans only when no lot is left.
+     * Checks the leg on the way to its source and buys on arrival. Lots whose live remaining profit no longer
+     * clears the relaxed execution guard are dropped; the fleet replans when no viable cargo remains.
      */
     private fun toSource(fleet: TradeFleet, ctx: AgentContext) {
         val l = leg ?: return enter(AgentPhase.EVALUATING, target = null)
@@ -326,13 +329,39 @@ class AutoTradeAgent(
         if (arrived) m.refresh(l.sourceId, l.commodities(), ctx.allowBlackMarkets)
         val offered = l.lots.mapNotNull { stillOffered(ctx, l, it, arrived) }
         if (offered.isEmpty()) return replan(fleet, ctx, "goods no longer offered or wanted")
-        val purchases = offered
-            .map { it to m.prices().buyTotal(l.sourceId, it.commodityId, it.quantity) }
-            .filter { (lot, price) -> lot.buyCost <= 0f || price <= lot.buyCost * PRICE_SPIKE_LIMIT }
-        if (purchases.isEmpty()) return replan(fleet, ctx, "buy price rose above plan")
-        if (purchases.sumOf { it.second.toDouble() } > ctx.coordinator.budgetFor(fleetId)) {
+
+        val travel = m.travelFor(fleet)
+        val toSourceDays = if (arrived) 0f else travel.daysFromFleet(l.sourceId)
+        val toSourceLy = if (arrived) 0f else travel.lyFromFleet(l.sourceId)
+        val remainingDays = max(travel.days(l.sourceId, l.destId) + toSourceDays, 1f)
+        val remainingLy = travel.ly(l.sourceId, l.destId) + toSourceLy
+        val remainingFuel = fleet.logistics().fuelPerLy * remainingLy * m.unitCosts().fuel
+
+        val searchSettings = ctx.settings.search
+        val minMarginShare = searchSettings.minMarginPerDay * remainingDays * EXECUTION_MARGIN_FACTOR
+        val minPriceMargin = searchSettings.priceTradeMinMargin * EXECUTION_MARGIN_FACTOR
+        val prices = m.prices()
+        val surviving = offered.mapNotNull { entry ->
+            val lot = entry.lot
+            val buyPrice = prices.buyTotal(l.sourceId, lot.commodityId, lot.quantity)
+            val sellRev = prices.sellTotal(l.destId, lot.commodityId, lot.quantity)
+            val margin = sellRev - buyPrice
+            if (margin <= 0f) return@mapNotNull null
+            if (margin < buyPrice * minMarginShare) return@mapNotNull null
+            if (entry.isPriceTrade && margin < buyPrice * minPriceMargin) return@mapNotNull null
+            Triple(lot, buyPrice, sellRev)
+        }
+        val totalBuy = surviving.sumOf { it.second.toDouble() }.toFloat()
+        val totalSell = surviving.sumOf { it.third.toDouble() }.toFloat()
+        val liveNet = totalSell - totalBuy - remainingFuel
+        val minLivePerDay = searchSettings.minProfitPerDay * EXECUTION_MARGIN_FACTOR
+        if (surviving.isEmpty() || liveNet <= 0f || (minLivePerDay > 0f && liveNet / remainingDays < minLivePerDay)) {
+            return replan(fleet, ctx, "buy price rose above plan")
+        }
+        if (totalBuy > ctx.coordinator.budgetFor(fleetId)) {
             return replan(fleet, ctx, "purchase exceeds trade budget")
         }
+        val purchases = surviving.map { it.first to it.second }
 
         if (!arrived) return fleet.travelTo(l.sourceId, Activity.Buying(l.commodities(), l.sourceId))
         // Less room than planned, e.g. after losing a ship: the game dumps whatever does not fit.
@@ -386,9 +415,20 @@ class AutoTradeAgent(
         }
         val revenue = sales.sumOf { it.revenue.toDouble() }.toFloat()
         if (isSignificantLoss(revenue, heldCost(l, held)) && reroute(fleet, ctx, "sale would lose money", currentRevenue = revenue)) return
+        if (!arrived && shouldCheckOpportunity(ctx, l, revenue)) {
+            lastOpportunityCheck = ctx.clock.now()
+            if (reroute(fleet, ctx, "better market found", currentRevenue = revenue, opportunistic = true)) return
+        }
 
         if (arrived) sell(fleet, ctx, l, sales, revenue)
         else fleet.travelTo(l.destId, Activity.Selling(l.commodities(), l.sourceId, l.destId))
+    }
+
+    private fun shouldCheckOpportunity(ctx: AgentContext, l: PlannedLeg, currentRevenue: Float): Boolean {
+        if (ctx.clock.daysSinceOrInfinity(lastReroute) < REROUTE_COOLDOWN_DAYS) return false
+        val dropped = l.expectedRevenue > 0f && currentRevenue < l.expectedRevenue * OPPORTUNITY_DROP_RATIO
+        val due = ctx.clock.daysSinceOrInfinity(lastOpportunityCheck) >= OPPORTUNITY_CHECK_DAYS
+        return dropped || due
     }
 
     /**
@@ -599,25 +639,54 @@ class AutoTradeAgent(
     }
 
     /**
-     * When the fleet still has a buyer, a detour must improve on [currentRevenue] after travel
-     * costs by at least [REROUTE_MIN_GAIN] of the cargo cost.
+     * When the fleet still has a buyer, a defensive detour must improve on [currentRevenue] after travel
+     * costs by at least [REROUTE_MIN_GAIN] of the cargo cost. An [opportunistic] diversion ignores sunk
+     * purchase cost and requires both an absolute residual gain and a rate-per-day jump to avoid thrashing.
      */
-    private fun reroute(fleet: TradeFleet, ctx: AgentContext, reason: String, currentRevenue: Float = 0f): Boolean {
+    private fun reroute(
+        fleet: TradeFleet,
+        ctx: AgentContext,
+        reason: String,
+        currentRevenue: Float = 0f,
+        opportunistic: Boolean = false,
+    ): Boolean {
         val l = leg ?: return false
         if (ctx.clock.daysSinceOrInfinity(lastReroute) < REROUTE_COOLDOWN_DAYS) return false
         val held = heldGoods(fleet, l)
         val cost = heldCost(l, held)
         val search = newSearch(fleet, ctx)
-        val best = search.bestSaleFor(held, cost) ?: return false
-        if (best.marketId == l.destId) return false
-        if (currentRevenue > 0f) {
-            val current = search.saleProfit(l.destId, currentRevenue, cost)
-            if (best.netProfit < current + cost * REROUTE_MIN_GAIN) return false
+        val best = if (opportunistic) {
+            val rawDaysToCurrent = ctx.markets.travelFor(fleet).daysFromFleet(l.destId)
+            if (rawDaysToCurrent <= OPPORTUNITY_MIN_DAYS_LEFT) return false
+            val daysToCurrent = max(rawDaysToCurrent, 1f)
+            val curResidual = search.saleProfit(l.destId, currentRevenue, cargoCost = 0f)
+            val curRate = curResidual / daysToCurrent
+            val minGain = max(cost * OPPORTUNITY_MIN_GAIN_FRACTION, ctx.settings.search.minProfitPerDay * OPPORTUNITY_CHECK_DAYS)
+            val alt = search.bestDiversionFor(
+                held,
+                exclude = setOf(l.destId),
+                minResidual = curResidual + minGain,
+            ) ?: return false
+            if (curRate > 0f) {
+                if (alt.profitPerDay < curRate * OPPORTUNITY_MIN_RATE_RATIO) return false
+            } else if (alt.profitPerDay <= curRate) {
+                return false
+            }
+            alt
+        } else {
+            val candidate = search.bestSaleFor(held, cost) ?: return false
+            if (candidate.marketId == l.destId) return false
+            if (currentRevenue > 0f) {
+                val current = search.saleProfit(l.destId, currentRevenue, cost)
+                if (candidate.netProfit < current + cost * REROUTE_MIN_GAIN) return false
+            }
+            candidate
         }
         lastReroute = ctx.clock.now()
         val dest = search.market(best.marketId) ?: return false
         val lots = l.lots.map { it.copy(blackMarketSale = ctx.allowBlackMarkets && dest.quote(it.commodityId)?.blackMarket == true) }
-        leg = PlannedLeg(l.sourceId, best.marketId, lots, best.revenue, best.netProfit, best.days)
+        val expectedNet = if (opportunistic) best.netProfit - cost else best.netProfit
+        leg = PlannedLeg(l.sourceId, best.marketId, lots, best.revenue, expectedNet, best.days)
         legStartedAt = lastReroute
         queued.clear()
         ctx.events.emit(fleet, AgentEvent.Rerouted(l.destId, best.marketId, reason))
@@ -665,8 +734,10 @@ class AutoTradeAgent(
         costOnAccount = false
     }
 
+    private class OfferedLot(val lot: PlannedLot, val isPriceTrade: Boolean)
+
     /** Recheck both ends before buying. Even a large shortage can be off limits after a change of faction. */
-    private fun stillOffered(ctx: AgentContext, leg: PlannedLeg, lot: PlannedLot, arrived: Boolean): PlannedLot? {
+    private fun stillOffered(ctx: AgentContext, leg: PlannedLeg, lot: PlannedLot, arrived: Boolean): OfferedLot? {
         val source = ctx.markets.liveQuote(leg.sourceId, lot.commodityId, ctx.allowBlackMarkets) ?: return null
         val dest = ctx.markets.liveQuote(leg.destId, lot.commodityId, ctx.allowBlackMarkets) ?: return null
         val strict = ctx.settings.search.imbalancesOnly
@@ -674,9 +745,12 @@ class AutoTradeAgent(
         // Before docking, the shelf can still be empty even though a restock is due.
         val units = if (arrived) min(lot.quantity, source.shelf) else lot.quantity
         if (units <= 0) return null
-        // A smaller lot must still pass the price-spike check at its planned unit price.
         val plannedCost = if (units == lot.quantity) lot.buyCost else lot.buyCost * units / lot.quantity
-        return lot.copy(quantity = units, buyCost = plannedCost, blackMarketBuy = source.blackMarket, blackMarketSale = dest.blackMarket)
+        val isPriceTrade = source.excess < units || dest.deficit < units
+        return OfferedLot(
+            lot.copy(quantity = units, buyCost = plannedCost, blackMarketBuy = source.blackMarket, blackMarketSale = dest.blackMarket),
+            isPriceTrade,
+        )
     }
 
     private fun remember(ctx: AgentContext, trade: RecentTrade) {
@@ -722,6 +796,7 @@ class AutoTradeAgent(
         if (history == null) history = ArrayList()
         if (recentTrades == null) recentTrades = ArrayList()
         if (legStartedAt == 0L) legStartedAt = NEVER // absent from saves made before the field existed
+        if (lastOpportunityCheck == 0L) lastOpportunityCheck = NEVER
         return this
     }
 
@@ -759,13 +834,18 @@ class AutoTradeAgent(
             while (history.size > max && clock.daysSince(history[0].timestamp) > AVERAGE_DAYS) history.removeAt(0)
         }
 
-        /** A purchase may cost this much more than planned before the fleet replans. */
-        const val PRICE_SPIKE_LIMIT = 1.2f
+        /** Relaxes planning margin hurdles during execution so a committed fleet does not abort on small dips. */
+        const val EXECUTION_MARGIN_FACTOR = 0.5f
 
         /** A sale losing more than this fraction of the purchase price triggers a reroute. */
         const val LOSS_TOLERANCE = 0.1f
 
         const val REROUTE_COOLDOWN_DAYS = 2f
+        const val OPPORTUNITY_DROP_RATIO = 0.85f
+        const val OPPORTUNITY_CHECK_DAYS = 2f
+        const val OPPORTUNITY_MIN_GAIN_FRACTION = 0.10f
+        const val OPPORTUNITY_MIN_RATE_RATIO = 1.25f
+        const val OPPORTUNITY_MIN_DAYS_LEFT = 0.5f
 
         /** Rounding slack when checking that a purchase fits the hold. */
         private const val ROOM_EPSILON = 0.01f
