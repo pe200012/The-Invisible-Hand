@@ -1227,4 +1227,186 @@ class AutoTradeAgentTest {
         assertEquals("h", agent.leg?.destId)
         assertTrue(sim.eventsOf<AgentEvent.Relocating>().isEmpty())
     }
+
+    @Test
+    fun `opportunistic diversion ignores markets without shortage when imbalancesOnly is enabled`() {
+        val world = FakeWorld().apply {
+            market("a", x = 0f)
+            market("b", x = 10f)
+            quote("a", "food", buy = 10f, sell = 8f, excess = 500)
+            quote("b", "food", buy = 30f, sell = 25f, deficit = 500)
+            settings = settings.copy(search = settings.search.copy(imbalancesOnly = true))
+        }
+        val sim = Simulation(world)
+        val fleet = FakeFleet("f1", world, x = 0f)
+        val agent = sim.add(fleet)
+
+        sim.step() // buys 500 food at "a", heads toward "b"
+        fleet.destination = null
+        // Still profitable at "b" with shortage, while "alt" pays much more and is closer but has no shortage.
+        world.quote("b", "food", buy = 30f, sell = 12f, deficit = 500)
+        world.market("alt", x = 2f)
+        world.quote("alt", "food", buy = 30f, sell = 20f, deficit = 0, demanded = true)
+        sim.step()
+
+        assertEquals("b", agent.leg?.destId)
+        assertTrue(sim.eventsOf<AgentEvent.Rerouted>().isEmpty())
+    }
+
+    @Test
+    fun `opportunistic diversion skips stale-legal candidates and forced reroute ignores cooldown`() {
+        val world = FakeWorld().apply {
+            market("a", x = 0f)
+            market("b", x = 10f)
+            quote("a", "food", buy = 10f, sell = 8f, excess = 500)
+            quote("b", "food", buy = 30f, sell = 25f, deficit = 500)
+        }
+        // Snapshot still reports "stale" as legal even after live quote switches to illegal.
+        var staleSnapshot: List<theinvisiblehand.core.trade.MarketView>? = null
+        val markets = object : TradeMarkets by world {
+            override fun snapshot() = staleSnapshot ?: world.snapshot()
+        }
+        val fleet = FakeFleet("f1", world, x = 0f)
+        val events = ArrayList<AgentEvent>()
+        val agent = AutoTradeAgent("f1", AgentPhase.EVALUATING, world.now())
+        val coordinator = TradeCoordinator(
+            agents = { listOf(agent) },
+            clock = world,
+            settings = { world.settings },
+            ledger = world,
+        )
+        fun ctx() = AgentContext(world, world.settings, markets, world, coordinator, { _, e -> events += e })
+
+        agent.tick(fleet, ctx()) // buys 500 food at "a", heads to "b"
+        fleet.destination = null
+
+        // Prepare cached snapshot while "stale" looks legal, then flip "stale" illegal live.
+        world.market("stale", x = 2f)
+        world.quote("stale", "food", buy = 30f, sell = 22f, deficit = 500, blackMarket = false)
+        staleSnapshot = world.snapshot()
+        world.quote("stale", "food", buy = 30f, sell = 22f, deficit = 500, blackMarket = true)
+        world.quote("b", "food", buy = 30f, sell = 12f, deficit = 500)
+        world.market("legal", x = 3f)
+        world.quote("legal", "food", buy = 30f, sell = 20f, deficit = 500, blackMarket = false)
+        // Snapshot still only has legal "stale" (and not illegal) while live quote rejects "stale".
+        val snapWithBoth = staleSnapshot!!.toMutableList()
+        snapWithBoth += world.snapshot().single { it.id == "legal" }
+        staleSnapshot = snapWithBoth
+
+        world.advanceDays(0.5f)
+        agent.tick(fleet, ctx()) // opportunistic reroute must skip "stale" and pick "legal"
+        assertEquals("legal", agent.leg?.destId)
+        assertEquals(AgentEvent.Rerouted("b", "legal", "better market found"), events.filterIsInstance<AgentEvent.Rerouted>().single())
+
+        // Within the 2-day cooldown, "legal" turns illegal (currentRevenue == 0f); forced reroute must not be blocked.
+        fleet.destination = null
+        world.advanceDays(0.5f)
+        world.quote("legal", "food", buy = 30f, sell = 20f, deficit = 500, blackMarket = true)
+        world.quote("b", "food", buy = 30f, sell = 15f, deficit = 500, blackMarket = false)
+        staleSnapshot = null
+        agent.tick(fleet, ctx())
+
+        assertEquals("b", agent.leg?.destId)
+        assertEquals(2, events.filterIsInstance<AgentEvent.Rerouted>().size)
+    }
+
+    @Test
+    fun `partial lot drop rebuilds expectedRevenue and persistent drop checks are throttled`() {
+        val world = foodAndMetalsRun().apply {
+            // Destination far enough that fleet stays in transit across multiple 0.5-day ticks.
+            markets.getValue("b").let {
+                markets["b"] = FakeWorld.Market("b", it.system, x = 20f, y = 0f, size = it.size).also { m ->
+                    m.quotes.putAll(it.quotes)
+                }
+            }
+            quote("a", "food", buy = 10f, sell = 8f, excess = 500, shelf = 500)
+            quote("a", "metals", buy = 20f, sell = 18f, excess = 300, shelf = 300)
+            quote("b", "food", buy = 30f, sell = 25f, deficit = 500)
+            quote("b", "metals", buy = 50f, sell = 45f, deficit = 300)
+            // On arrival at "a", food is gone, leaving only metals (expectedRevenue should rebuild to 13,500).
+            onRefresh = { quote("a", "food", buy = 10f, sell = 8f, excess = 500, shelf = 0) }
+        }
+        var snapshotCalls = 0
+        val countingMarkets = object : TradeMarkets by world {
+            override fun snapshot(): List<theinvisiblehand.core.trade.MarketView> {
+                snapshotCalls++
+                return world.snapshot()
+            }
+        }
+        val fleet = FakeFleet("f1", world, x = 0f).apply { stuck = true }
+        val agent = AutoTradeAgent("f1", AgentPhase.EVALUATING, world.now())
+        val coordinator = TradeCoordinator(
+            agents = { listOf(agent) },
+            clock = world,
+            settings = { world.settings },
+            ledger = world,
+        )
+        fun ctx() = AgentContext(world, world.settings, countingMarkets, world, coordinator, { _, _ -> })
+
+        agent.tick(fleet, ctx()) // plans food+metals, buys only metals (300 * 45 = 13,500)
+        assertEquals(AgentPhase.TO_DEST, agent.phase)
+        assertEquals(13_500f, agent.leg!!.expectedRevenue, 0.01f)
+        val baselineScans = snapshotCalls
+
+        // Price drops below 85% of rebuilt 13,500 (to 10,500): triggers one immediate scan, then throttles for 2 days.
+        world.quote("b", "metals", buy = 50f, sell = 35f, deficit = 300)
+        world.advanceDays(0.5f)
+        agent.tick(fleet, ctx())
+        assertEquals(baselineScans + 1, snapshotCalls)
+
+        // Next ticks before OPPORTUNITY_CHECK_DAYS (2 days) must not scan again.
+        repeat(2) {
+            world.advanceDays(0.5f)
+            agent.tick(fleet, ctx())
+        }
+        assertEquals(baselineScans + 1, snapshotCalls)
+
+        // Once 2 full days have passed since the drop check, scanning runs again.
+        world.advanceDays(1f)
+        agent.tick(fleet, ctx())
+        assertEquals(baselineScans + 2, snapshotCalls)
+    }
+
+    @Test
+    fun `high economy bonuses do not cause plan-abort loop when raw profit per day is below execution floor`() {
+        val world = FakeWorld().apply {
+            market("a", x = 0f)
+            market("b", x = 5f) // 10 days
+            // 100 units, buy 10 (cost 1,000), sell 14 (margin 400), zero fuel -> raw 40/day (< 50 execution floor),
+            // even though excessBonusMax=1 + deficitBonusMax=1 triples adjusted profit to 120/day (> minProfitPerDay=100).
+            quote("a", "food", buy = 10f, sell = 8f, excess = 100, shelf = 100)
+            quote("b", "food", buy = 20f, sell = 14f, deficit = 100)
+            settings = settings.copy(
+                search = settings.search.copy(
+                    excessBonusMax = 1f,
+                    deficitBonusMax = 1f,
+                    minProfitPerDay = 100f,
+                    minMarginPerDay = 0.01f,
+                ),
+            )
+        }
+        val zeroFuelPrices = object : theinvisiblehand.core.trade.PriceModel {
+            override fun buyTotal(marketId: String, commodityId: String, quantity: Int) = 10f * quantity
+            override fun sellTotal(marketId: String, commodityId: String, quantity: Int) = 14f * quantity
+        }
+        val zeroFuelWorld = object : TradeMarkets by world {
+            override fun unitCosts() = theinvisiblehand.core.trade.UnitCosts(supplies = 100f, fuel = 0f)
+            override fun prices() = zeroFuelPrices
+        }
+        val fleet = FakeFleet("f1", world, x = 0f)
+        val events = ArrayList<AgentEvent>()
+        val agent = AutoTradeAgent("f1", AgentPhase.EVALUATING, world.now())
+        val coordinator = TradeCoordinator(
+            agents = { listOf(agent) },
+            clock = world,
+            settings = { world.settings },
+            ledger = world,
+        )
+        val ctx = AgentContext(world, world.settings, zeroFuelWorld, world, coordinator, { _, e -> events += e })
+
+        agent.tick(fleet, ctx)
+        assertEquals(AgentPhase.IDLE, agent.phase)
+        assertEquals(IdleReason.NO_ROUTE, agent.idleReason)
+        assertTrue(events.filterIsInstance<AgentEvent.Replanned>().isEmpty())
+    }
 }

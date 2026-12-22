@@ -263,11 +263,23 @@ class RouteSearch(
      * regardless of distance: dividing a loss by travel days would make far markets look better, and a fleet
      * chasing them would turn around as soon as the other market became the far one.
      */
-    fun bestSaleFor(cargo: Map<String, Int>, cargoCost: Float, exclude: Set<String> = emptySet()): SaleCandidate? {
+    fun bestSaleFor(
+        cargo: Map<String, Int>,
+        cargoCost: Float,
+        exclude: Set<String> = emptySet(),
+        isAccessible: ((String) -> Boolean)? = null,
+        liveQuote: ((String, String) -> CommodityQuote?)? = null,
+    ): SaleCandidate? {
         var best: SaleCandidate? = null
         for (market in markets) {
             if (market.id in exclude) continue
-            val sale = saleAt(market.id, cargo, cargoCost) ?: continue
+            val sale = saleAt(
+                market.id,
+                cargo,
+                cargoCost,
+                isAccessible = isAccessible,
+                liveQuote = liveQuote,
+            ) ?: continue
             if (best == null || saleScore(sale) > saleScore(best)) best = sale
         }
         return best
@@ -283,11 +295,22 @@ class RouteSearch(
         cargo: Map<String, Int>,
         exclude: Set<String> = emptySet(),
         minResidual: Float = Float.NEGATIVE_INFINITY,
+        flow: FlowUsage? = null,
+        isAccessible: ((String) -> Boolean)? = null,
+        liveQuote: ((String, String) -> CommodityQuote?)? = null,
     ): SaleCandidate? {
         var best: SaleCandidate? = null
         for (market in markets) {
             if (market.id in exclude) continue
-            val sale = saleAt(market.id, cargo, cargoCost = 0f) ?: continue
+            val sale = saleAt(
+                market.id,
+                cargo,
+                cargoCost = 0f,
+                requireImbalance = settings.imbalancesOnly,
+                flow = flow,
+                isAccessible = isAccessible,
+                liveQuote = liveQuote,
+            ) ?: continue
             if (sale.netProfit < minResidual) continue
             if (best == null || saleScore(sale) > saleScore(best)) best = sale
         }
@@ -295,11 +318,26 @@ class RouteSearch(
     }
 
     /** What selling [cargo] at [marketId] would earn after the trip there, from the commodities it buys; null if it buys none. */
-    fun saleAt(marketId: String, cargo: Map<String, Int>, cargoCost: Float): SaleCandidate? {
+    fun saleAt(
+        marketId: String,
+        cargo: Map<String, Int>,
+        cargoCost: Float,
+        requireImbalance: Boolean = false,
+        flow: FlowUsage? = null,
+        isAccessible: ((String) -> Boolean)? = null,
+        liveQuote: ((String, String) -> CommodityQuote?)? = null,
+    ): SaleCandidate? {
         val market = marketsById[marketId] ?: return null
+        if (isAccessible != null && !isAccessible(marketId)) return null
         var revenue = 0f
         for ((c, quantity) in cargo) {
-            if (quantity <= 0 || (market.allowedQuote(c)?.unitSellPrice ?: 0f) <= 0f) continue
+            if (quantity <= 0) continue
+            val quote = if (liveQuote != null) liveQuote(marketId, c) else market.allowedQuote(c)
+            if (quote == null || quote.unitSellPrice <= 0f) continue
+            if (requireImbalance) {
+                val deficit = (quote.deficit - (flow?.deficitUsed(marketId, c) ?: 0)).coerceAtLeast(0)
+                if (deficit <= 0) continue
+            }
             revenue += prices.sellTotal(market.id, c, quantity)
         }
         if (revenue <= 0f) return null
@@ -358,10 +396,14 @@ class RouteSearch(
         // Prices drift while the cargo is under way: a thin margin on a long trip often ends in a loss.
         val cost = lots.sumOf { it.buyCost.toDouble() }.toFloat()
         if (net < cost * settings.minMarginPerDay * trip.days) return reject("thin_for_trip_length")
+        // Enforce the execution floor on raw profit per day so bonuses cannot pick a leg that aborts on departure.
+        val rawPerDay = net / trip.days
+        val minRawPerDay = settings.minProfitPerDay * EXECUTION_MARGIN_FACTOR
+        if (minRawPerDay > 0f && rawPerDay < minRawPerDay) return reject("below_min_profit")
         // Each lot's bonus for easing an imbalance, weighted by what the lot earns.
         var economyMultiplier = lots.sumOf { (it.margin * economyBonus(it.commodityId, trip, flow)).toDouble() }.toFloat() / margin
         if (trip.dest.disrupted) economyMultiplier += settings.disruptionBonus
-        val adjustedPerDay = net / trip.days * economyMultiplier
+        val adjustedPerDay = rawPerDay * economyMultiplier
         if (adjustedPerDay <= settings.minProfitPerDay) return reject("below_min_profit")
 
         val effectivePerDay = adjustedPerDay - budgetShadowPricePerDay * cost
@@ -859,7 +901,10 @@ class RouteSearch(
         return selected
     }
 
-    private companion object {
+    companion object {
+        /** Relaxes planning profit and margin hurdles during execution; also bounds raw profit/day before bonuses. */
+        const val EXECUTION_MARGIN_FACTOR = 0.5f
+
         /** Nearby markets considered even when they are not among the best-priced ones. */
         const val NEAREST_SAMPLES = 3
 

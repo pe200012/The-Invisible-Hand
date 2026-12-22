@@ -79,7 +79,8 @@ class PlannedLeg(
     /** The commodities, the costliest lot first. */
     fun commodities(): List<String> = lots.sortedByDescending { it.buyCost }.map { it.commodityId }
 
-    fun withLots(lots: List<PlannedLot>) = PlannedLeg(sourceId, destId, lots, expectedRevenue, expectedNetProfit, estimatedDays)
+    fun withLots(lots: List<PlannedLot>, expectedRevenue: Float = this.expectedRevenue) =
+        PlannedLeg(sourceId, destId, lots, expectedRevenue, expectedNetProfit, estimatedDays)
 
     override fun toString(): String = "${lots.joinToString(", ")} $sourceId->$destId"
 

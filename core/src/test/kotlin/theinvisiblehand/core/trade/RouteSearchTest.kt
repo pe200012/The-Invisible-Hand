@@ -537,4 +537,35 @@ class RouteSearchTest {
         assertTrue((qty["metals"] ?: 0) in 135..145, "expected metals near 140, got $qty")
         assertTrue(leg.margin > 6_400f, "expected interior margin > 6400, got ${leg.margin}")
     }
+
+    @Test
+    fun `bonuses cannot lift a leg whose raw profit per day falls below the execution floor`() {
+        val src = market("a", 0f, quotes = arrayOf("food" to CommodityQuote(10f, 8f, excess = 100, deficit = 0, shelf = 100)))
+        val dst = market("b", 5f, quotes = arrayOf("food" to CommodityQuote(20f, 14f, excess = 0, deficit = 100)))
+        val byId = mapOf("a" to src, "b" to dst)
+        val zeroFuelTravel = object : TravelModel {
+            override fun daysFromFleet(marketId: String) = lyFromFleet(marketId) * 2f
+            override fun lyFromFleet(marketId: String) = byId.getValue(marketId).hyperX
+            override fun days(fromMarketId: String, toMarketId: String) = ly(fromMarketId, toMarketId) * 2f
+            override fun ly(fromMarketId: String, toMarketId: String) = byId.getValue(fromMarketId).lyTo(byId.getValue(toMarketId))
+        }
+        val diagnostics = SearchDiagnostics()
+        val s = RouteSearch(
+            markets = listOf(src, dst),
+            commodities = listOf(food),
+            travel = zeroFuelTravel,
+            prices = linearPrices.also { it.markets = byId },
+            logistics = FleetLogistics(cargoSpaceLeft = 1_000f, fuelSpaceLeft = 0f, fuelPerLy = 0f),
+            fuelUnitCost = 0f,
+            settings = defaults.copy(
+                excessBonusMax = 1f,
+                deficitBonusMax = 1f,
+                minProfitPerDay = 100f,
+                minMarginPerDay = 0.01f,
+            ),
+        )
+
+        assertTrue(s.candidates(SearchOrigin.Fleet, 1_000f, FlowUsage(), 5, diagnostics).isEmpty())
+        assertEquals(1, diagnostics.rejections["below_min_profit"])
+    }
 }

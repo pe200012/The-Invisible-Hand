@@ -109,6 +109,9 @@ class AutoTradeAgent(
     @Transient
     private var lastOpportunityCheck: Long = NEVER
 
+    @Transient
+    private var opportunityDropChecked: Boolean = false
+
     /** Latest search diagnostics when planning failed; cleared once a new plan succeeds. */
     @Transient
     var lastDiagnostics: SearchDiagnostics? = null
@@ -396,11 +399,14 @@ class AutoTradeAgent(
             remember(ctx, RecentTrade(l.sourceId, lot.commodityId, lot.quantity, sale = false, timestamp = now))
             lot.copy(buyCost = price)
         }
-        val current = l.withLots(bought)
+        val prices = ctx.markets.prices()
+        val rebuiltExpectedRevenue = bought.sumOf { prices.sellTotal(l.destId, it.commodityId, it.quantity).toDouble() }.toFloat()
+        val current = l.withLots(bought, expectedRevenue = rebuiltExpectedRevenue)
         leg = current
         cargoCost = current.buyCost
         costOnAccount = true
         lastIdleNotice = NEVER
+        opportunityDropChecked = false
         val goods = bought.map { Goods(it.commodityId, it.quantity, it.blackMarketBuy) }
         ctx.events.emit(fleet, AgentEvent.Bought(l.sourceId, goods, cargoCost, firstOfRun = !madeFirstPurchase))
         madeFirstPurchase = true
@@ -444,8 +450,11 @@ class AutoTradeAgent(
     private fun shouldCheckOpportunity(ctx: AgentContext, l: PlannedLeg, currentRevenue: Float): Boolean {
         if (ctx.clock.daysSinceOrInfinity(lastReroute) < REROUTE_COOLDOWN_DAYS) return false
         val dropped = l.expectedRevenue > 0f && currentRevenue < l.expectedRevenue * OPPORTUNITY_DROP_RATIO
-        val due = ctx.clock.daysSinceOrInfinity(lastOpportunityCheck) >= OPPORTUNITY_CHECK_DAYS
-        return dropped || due
+        if (dropped && !opportunityDropChecked) {
+            opportunityDropChecked = true
+            return true
+        }
+        return ctx.clock.daysSinceOrInfinity(lastOpportunityCheck) >= OPPORTUNITY_CHECK_DAYS
     }
 
     /**
@@ -493,6 +502,7 @@ class AutoTradeAgent(
 
         cargoCost = 0f
         costOnAccount = false
+        opportunityDropChecked = false
         leg = null
         val next = queued.firstOrNull()
         if (next != null && next.sourceId == l.destId && !ctx.windDown) {
@@ -598,6 +608,7 @@ class AutoTradeAgent(
         legStartedAt = ctx.clock.now()
         queued = ArrayList(legs.drop(1))
         isBackhaulLeg = backhaul
+        opportunityDropChecked = false
         giveUpCargo(ctx.ledger)
         idleReason = null
         idleSince = NEVER
@@ -679,10 +690,14 @@ class AutoTradeAgent(
         opportunistic: Boolean = false,
     ): Boolean {
         val l = leg ?: return false
-        if (ctx.clock.daysSinceOrInfinity(lastReroute) < REROUTE_COOLDOWN_DAYS) return false
+        val forced = !opportunistic && (!ctx.markets.isAccessible(l.destId) || currentRevenue <= 0f)
+        if (!forced && ctx.clock.daysSinceOrInfinity(lastReroute) < REROUTE_COOLDOWN_DAYS) return false
         val held = heldGoods(fleet, l)
         val cost = heldCost(l, held)
         val search = newSearch(fleet, ctx)
+        val isAccessible: (String) -> Boolean = { ctx.markets.isAccessible(it) }
+        val liveQuote: (String, String) -> theinvisiblehand.core.trade.CommodityQuote? =
+            { marketId, commodityId -> ctx.markets.liveQuote(marketId, commodityId, ctx.allowBlackMarkets) }
         val best = if (opportunistic) {
             val rawDaysToCurrent = ctx.markets.travelFor(fleet).daysFromFleet(l.destId)
             if (rawDaysToCurrent <= OPPORTUNITY_MIN_DAYS_LEFT) return false
@@ -690,17 +705,26 @@ class AutoTradeAgent(
             val curResidual = search.saleProfit(l.destId, currentRevenue, cargoCost = 0f)
             val curRate = curResidual / daysToCurrent
             val minGain = max(cost * OPPORTUNITY_MIN_GAIN_FRACTION, ctx.settings.search.minProfitPerDay * OPPORTUNITY_CHECK_DAYS)
+            val flow = ctx.coordinator.flowFor(fleetId)
             val alt = search.bestDiversionFor(
                 held,
                 exclude = setOf(l.destId),
                 minResidual = curResidual + minGain,
+                flow = flow,
+                isAccessible = isAccessible,
+                liveQuote = liveQuote,
             ) ?: return false
             if (curRate > 0f && alt.profitPerDay < curRate * OPPORTUNITY_MIN_RATE_RATIO) {
                 return false
             }
             alt
         } else {
-            val candidate = search.bestSaleFor(held, cost) ?: return false
+            val candidate = search.bestSaleFor(
+                held,
+                cost,
+                isAccessible = isAccessible,
+                liveQuote = liveQuote,
+            ) ?: return false
             if (candidate.marketId == l.destId) return false
             if (currentRevenue > 0f) {
                 val current = search.saleProfit(l.destId, currentRevenue, cost)
@@ -709,8 +733,10 @@ class AutoTradeAgent(
             candidate
         }
         lastReroute = ctx.clock.now()
-        val dest = search.market(best.marketId) ?: return false
-        val lots = l.lots.map { it.copy(blackMarketSale = ctx.allowBlackMarkets && dest.quote(it.commodityId)?.blackMarket == true) }
+        opportunityDropChecked = false
+        val lots = l.lots.map {
+            it.copy(blackMarketSale = ctx.allowBlackMarkets && liveQuote(best.marketId, it.commodityId)?.blackMarket == true)
+        }
         val expectedNet = if (opportunistic) best.netProfit - cost else best.netProfit
         leg = PlannedLeg(l.sourceId, best.marketId, lots, best.revenue, expectedNet, best.days)
         legStartedAt = lastReroute
@@ -732,6 +758,7 @@ class AutoTradeAgent(
         leg = null
         queued.clear()
         isBackhaulLeg = false
+        opportunityDropChecked = false
         giveUpCargo(ctx.ledger)
         enter(AgentPhase.EVALUATING, target = null)
     }
@@ -740,6 +767,7 @@ class AutoTradeAgent(
         leg?.let { l -> ctx.events.emit(fleet, AgentEvent.CargoLost(l.lots.map { Goods(it.commodityId, it.quantity) }, cargoCost, costOnAccount)) }
         leg = null
         queued.clear()
+        opportunityDropChecked = false
         giveUpCargo(ctx.ledger)
         enter(AgentPhase.EVALUATING, target = null)
     }
@@ -752,6 +780,7 @@ class AutoTradeAgent(
         leg = null
         queued.clear()
         isBackhaulLeg = false
+        opportunityDropChecked = false
         giveUpCargo(ledger)
     }
 
@@ -863,7 +892,7 @@ class AutoTradeAgent(
         }
 
         /** Relaxes planning margin hurdles during execution so a committed fleet does not abort on small dips. */
-        const val EXECUTION_MARGIN_FACTOR = 0.5f
+        const val EXECUTION_MARGIN_FACTOR = RouteSearch.EXECUTION_MARGIN_FACTOR
 
         /** A sale losing more than this fraction of the purchase price triggers a reroute. */
         const val LOSS_TOLERANCE = 0.1f
