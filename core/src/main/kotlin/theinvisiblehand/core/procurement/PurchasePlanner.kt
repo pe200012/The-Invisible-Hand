@@ -59,14 +59,25 @@ class PlannedRoute(
 
 /**
  * Listed ships fix their stops first. Goods and replacements take the cheapest legal offer including
- * its share of the detour, turning to black markets only once the legal stock runs out. A final 2-opt
- * pass shortens the route.
+ * its share of the detour, turning to black markets only once the legal stock runs out. A fixed-set
+ * reallocation and variable-neighborhood descent (drop, swap, add-and-prune, 2-opt) then consolidate
+ * stops without reducing total or legal units bought. Finally, scarce stops may move earlier when
+ * doing so stays within a small total-cost tolerance.
  */
 class PurchasePlanner(
     private val travel: TravelTimes,
     private val costPerDay: Float,
     private val costPerLy: Float,
 ) {
+    private class Evaluation(
+        val bought: Map<String, List<PlannedPurchase>>,
+        val unsold: Map<String, Int>,
+        val noRoom: Map<String, Int>,
+        val goodsCost: Float,
+        val totalBought: Int,
+        val legalBought: Int,
+    )
+
     /**
      * [endMarketId] is where the trip ends after the last stop, a storage or, for a delivery to the player,
      * whatever [travel] resolves as the player's position; null leaves the trip open-ended.
@@ -79,6 +90,7 @@ class PurchasePlanner(
         val bought = LinkedHashMap<String, MutableList<PlannedPurchase>>()
         val unsold = LinkedHashMap<String, Int>()
         val noRoom = LinkedHashMap<String, Int>()
+        val fixedMarkets = HashSet<String>()
         var free = room
         var goodsCost = 0f
 
@@ -91,14 +103,19 @@ class PurchasePlanner(
             goodsCost += offer.unitPrice * quantity
         }
 
-        for (want in wants.filter { it.marketId != null }) {
+        val fixedWants = wants.filter { it.marketId != null }
+        val flexWants = wants.filter { it.marketId == null }
+        for (want in fixedWants) {
             val offer = byLine[want.lineId].orEmpty().firstOrNull { it.marketId == want.marketId && stock.getOrDefault(it, 0) > 0 }
             val take = offer?.let { minOf(want.quantity, stock.getValue(it)) } ?: 0
-            if (offer != null && take > 0) buy(offer, take)
+            if (offer != null && take > 0) {
+                buy(offer, take)
+                fixedMarkets += offer.marketId
+            }
             if (take < want.quantity) unsold[want.lineId] = want.quantity - take
         }
 
-        for (want in wants.filter { it.marketId == null }) {
+        for (want in flexWants) {
             val fits = unitsFitting(free, want.unitRoom)
             var left = minOf(want.quantity, fits)
             if (want.quantity > fits) noRoom[want.lineId] = want.quantity - fits
@@ -125,17 +142,371 @@ class PurchasePlanner(
             }
         }
 
-        twoOpt(route, endMarketId)
+        val initialBought = bought.values.sumOf { list -> list.sumOf { it.quantity } }
+        val initialLegal = bought.values.sumOf { list -> list.filterNot { it.blackMarket }.sumOf { it.quantity } }
+        var curEval = Evaluation(bought, unsold, noRoom, goodsCost, initialBought, initialLegal)
+        var curRoute = route.toMutableList()
+
+        // Immediate reallocation on the initial stop set removes order bias from sequential greedy insertion.
+        if (curRoute.isNotEmpty()) {
+            val reallocated = evaluateAllocation(curRoute.toSet(), fixedWants, flexWants, byLine, room)
+            val reRoute = curRoute.filter { it in fixedMarkets || !reallocated.bought[it].isNullOrEmpty() }.toMutableList()
+            twoOpt(reRoute, endMarketId)
+            twoOpt(curRoute, endMarketId)
+            val curTotal = curEval.goodsCost + pathCost(curRoute, endMarketId)
+            val reTotal = reallocated.goodsCost + pathCost(reRoute, endMarketId)
+            if (isStrictlyBetter(reallocated.totalBought, reallocated.legalBought, reTotal, curEval.totalBought, curEval.legalBought, curTotal)) {
+                curEval = reallocated
+                curRoute = reRoute
+            }
+        }
+
+        if (flexWants.isNotEmpty() && curRoute.isNotEmpty()) {
+            val improved = improveWithVnd(curRoute, curEval, fixedMarkets, fixedWants, flexWants, offers, byLine, room, endMarketId)
+            curRoute = improved.first
+            curEval = improved.second
+        }
+
+        if (curRoute.size >= 2) {
+            curRoute = preferScarceStops(curRoute, curEval, fixedWants, byLine, endMarketId)
+        }
+
         var days = 0f
         var ly = 0f
         var from: String? = null
-        for (to in route + listOfNotNull(endMarketId)) {
+        for (to in curRoute + listOfNotNull(endMarketId)) {
             days += travel.days(from, to)
             ly += travel.ly(from, to)
             from = to
         }
-        val stops = route.map { market -> Stop(market, bought.getValue(market)) }
-        return PlannedRoute(stops, unsold, noRoom, goodsCost, days, ly)
+        val stops = curRoute.map { market -> Stop(market, curEval.bought[market].orEmpty()) }
+        return PlannedRoute(stops, curEval.unsold, curEval.noRoom, curEval.goodsCost, days, ly)
+    }
+
+    /**
+     * Evaluates the optimal legal-first allocation restricted to [selectedMarkets].
+     */
+    private fun evaluateAllocation(
+        selectedMarkets: Set<String>,
+        fixedWants: List<Want>,
+        flexWants: List<Want>,
+        byLine: Map<String, List<Offer>>,
+        room: CargoRoom,
+    ): Evaluation {
+        val stock = HashMap<Offer, Int>()
+        for ((_, lineOffers) in byLine) {
+            for (offer in lineOffers) {
+                if (offer.available > 0 && offer.marketId in selectedMarkets) stock[offer] = offer.available
+            }
+        }
+        val bought = LinkedHashMap<String, MutableList<PlannedPurchase>>()
+        val unsold = LinkedHashMap<String, Int>()
+        val noRoom = LinkedHashMap<String, Int>()
+        var free = room
+        var goodsCost = 0f
+        var totalBought = 0
+        var legalBought = 0
+
+        fun buy(offer: Offer, quantity: Int) {
+            stock[offer] = stock.getValue(offer) - quantity
+            bought.getOrPut(offer.marketId) { ArrayList() } += PlannedPurchase(
+                offer.lineId, offer.submarketId, quantity, offer.unitPrice, offer.blackMarket, offer.replacement,
+            )
+            goodsCost += offer.unitPrice * quantity
+            totalBought += quantity
+            if (!offer.blackMarket) legalBought += quantity
+        }
+
+        for (want in fixedWants) {
+            val offer = byLine[want.lineId].orEmpty()
+                .filter { it.marketId == want.marketId && stock.getOrDefault(it, 0) > 0 }
+                .minWithOrNull(compareBy({ it.blackMarket }, { it.unitPrice }))
+            val take = offer?.let { minOf(want.quantity, stock.getValue(it)) } ?: 0
+            if (offer != null && take > 0) buy(offer, take)
+            if (take < want.quantity) unsold[want.lineId] = want.quantity - take
+        }
+
+        for (want in flexWants) {
+            val fits = unitsFitting(free, want.unitRoom)
+            var left = minOf(want.quantity, fits)
+            if (want.quantity > fits) noRoom[want.lineId] = want.quantity - fits
+            if (left <= 0) continue
+            val candidates = byLine[want.lineId].orEmpty()
+                .filter { stock.getOrDefault(it, 0) > 0 }
+                .sortedWith(compareBy({ it.blackMarket }, { it.unitPrice }))
+            var taken = 0
+            for (offer in candidates) {
+                if (left <= 0) break
+                val take = minOf(left, stock.getValue(offer))
+                buy(offer, take)
+                left -= take
+                taken += take
+            }
+            if (left > 0) unsold[want.lineId] = left
+            if (taken > 0) {
+                free = CargoRoom(
+                    free.cargo - want.unitRoom.cargo * taken,
+                    free.fuel - want.unitRoom.fuel * taken,
+                    free.personnel - want.unitRoom.personnel * taken,
+                )
+            }
+        }
+
+        return Evaluation(bought, unsold, noRoom, goodsCost, totalBought, legalBought)
+    }
+
+    private fun improveWithVnd(
+        initialRoute: MutableList<String>,
+        initialEval: Evaluation,
+        fixedMarkets: Set<String>,
+        fixedWants: List<Want>,
+        flexWants: List<Want>,
+        offers: List<Offer>,
+        byLine: Map<String, List<Offer>>,
+        room: CargoRoom,
+        endMarketId: String?,
+    ): Pair<MutableList<String>, Evaluation> {
+        var curRoute = initialRoute
+        var curEval = initialEval
+        var curTotal = curEval.goodsCost + pathCost(curRoute, endMarketId)
+        val flexLineIds = flexWants.map { it.lineId }.toSet()
+
+        fun acceptIfBetter(rawRoute: MutableList<String>): Boolean {
+            val eval = evaluateAllocation(rawRoute.toSet(), fixedWants, flexWants, byLine, room)
+            if (!meetsFloor(eval, curEval.totalBought, curEval.legalBought)) return false
+            val pruned = rawRoute.filter { it in fixedMarkets || !eval.bought[it].isNullOrEmpty() }.toMutableList()
+            if (pruned.size > 1) twoOpt(pruned, endMarketId)
+            val total = eval.goodsCost + pathCost(pruned, endMarketId)
+            if (!isStrictlyBetter(eval.totalBought, eval.legalBought, total, curEval.totalBought, curEval.legalBought, curTotal)) return false
+            curRoute = pruned
+            curEval = eval
+            curTotal = total
+            return true
+        }
+
+        var rounds = 0
+        while (rounds++ < MAX_VND_ROUNDS) {
+            var improved = false
+
+            // Neighborhood 1: Market-Drop
+            val droppable = curRoute.filter { it !in fixedMarkets }
+            for (market in droppable) {
+                if (market !in curRoute) continue
+                val trial = curRoute.toMutableList()
+                trial.remove(market)
+                if (acceptIfBetter(trial)) {
+                    improved = true
+                    break
+                }
+            }
+            if (improved) continue
+
+            // Neighborhood 2: Market-Swap
+            val swappable = curRoute.filter { it !in fixedMarkets }
+            for (market in swappable) {
+                if (market !in curRoute) continue
+                val linesAt = curEval.bought[market].orEmpty().map { it.lineId }.filter { it in flexLineIds }.toSet()
+                if (linesAt.isEmpty()) continue
+                val hadBlack = curEval.bought[market].orEmpty().any { it.blackMarket }
+                val candidates = LinkedHashSet<String>()
+                val visited = curRoute.toSet()
+                for (lineId in linesAt) {
+                    val lineOffers = byLine[lineId].orEmpty().filter { it.available > 0 && it.marketId !in visited }
+                    lineOffers.filterNot { it.blackMarket }
+                        .groupBy { it.marketId }
+                        .mapValues { (_, list) -> list.minOf { it.unitPrice } }
+                        .entries.sortedBy { it.value }
+                        .take(SWAP_CHEAPEST_PER_LINE)
+                        .forEach { candidates += it.key }
+                    if (hadBlack) {
+                        lineOffers.filter { it.blackMarket }
+                            .groupBy { it.marketId }
+                            .mapValues { (_, list) -> list.minOf { it.unitPrice } }
+                            .entries.sortedBy { it.value }
+                            .take(SWAP_CHEAPEST_PER_LINE)
+                            .forEach { candidates += it.key }
+                    }
+                }
+                val offeringMarkets = linesAt.flatMap { byLine[it].orEmpty() }
+                    .filter { it.available > 0 && it.marketId !in visited && (!it.blackMarket || hadBlack) }
+                    .map { it.marketId }
+                    .distinct()
+                offeringMarkets.sortedBy { cost(market, it) }.take(SWAP_NEAREST).forEach { candidates += it }
+
+                for (replacement in candidates) {
+                    val trial = curRoute.toMutableList()
+                    trial.remove(market)
+                    insert(trial, replacement, endMarketId)
+                    if (acceptIfBetter(trial)) {
+                        improved = true
+                        break
+                    }
+                }
+                if (improved) break
+            }
+            if (improved) continue
+
+            // Neighborhood 3: Market-Add + Prune (hub consolidation)
+            val visited = curRoute.toSet()
+            val avgPrice = curEval.bought.values.flatten()
+                .filter { it.lineId in flexLineIds }
+                .groupBy { it.lineId }
+                .mapValues { (_, purchases) ->
+                    val qty = purchases.sumOf { it.quantity }.coerceAtLeast(1)
+                    purchases.sumOf { (it.unitPrice * it.quantity).toDouble() }.toFloat() / qty
+                }
+            val needsBlack = flexLineIds.any { lineId ->
+                curEval.unsold.getOrDefault(lineId, 0) > 0 ||
+                    curEval.bought.values.flatten().any { it.lineId == lineId && it.blackMarket }
+            }
+            val unvisitedByMarket = offers
+                .filter { it.available > 0 && it.marketId !in visited && it.lineId in flexLineIds }
+                .groupBy { it.marketId }
+            val addCandidates = unvisitedByMarket.entries.mapNotNull { (marketId, marketOffers) ->
+                val legalByLine = marketOffers.filterNot { it.blackMarket }
+                    .groupBy { it.lineId }
+                    .mapValues { (_, list) -> list.minOf { it.unitPrice } }
+                val allByLine = marketOffers
+                    .groupBy { it.lineId }
+                    .mapValues { (_, list) -> list.minOf { it.unitPrice } }
+                val legalLines = legalByLine.size
+                val cheaperLegal = legalByLine.count { (lineId, price) ->
+                    val avg = avgPrice[lineId]
+                    avg != null && price < avg - EPSILON
+                }
+                val allLines = if (needsBlack) allByLine.size else 0
+                val cheaperAny = if (needsBlack) allByLine.count { (lineId, price) ->
+                    val avg = avgPrice[lineId]
+                    avg != null && price < avg - EPSILON
+                } else 0
+                if (legalLines >= 2 || cheaperLegal >= 1 || allLines >= 2 || cheaperAny >= 1) {
+                    AddCandidate(marketId, legalLines, cheaperLegal, allLines, cheaperAny, insertion(curRoute, marketId, endMarketId).second)
+                } else null
+            }.sortedWith(
+                compareByDescending<AddCandidate> { it.legalLines }
+                    .thenByDescending { it.cheaperLegal }
+                    .thenByDescending { it.allLines }
+                    .thenByDescending { it.cheaperAny }
+                    .thenBy { it.detour },
+            ).take(ADD_CANDIDATES)
+
+            for (cand in addCandidates) {
+                val trial = curRoute.toMutableList()
+                insert(trial, cand.marketId, endMarketId)
+                if (acceptIfBetter(trial)) {
+                    improved = true
+                    break
+                }
+            }
+            if (improved) continue
+
+            // Neighborhood 4: 2-opt
+            if (curRoute.size > 1) {
+                val before = pathCost(curRoute, endMarketId)
+                twoOpt(curRoute, endMarketId)
+                val after = pathCost(curRoute, endMarketId)
+                if (after < before - EPSILON) {
+                    curTotal = curEval.goodsCost + after
+                    continue
+                }
+            }
+            break
+        }
+        return curRoute to curEval
+    }
+
+    private data class AddCandidate(
+        val marketId: String,
+        val legalLines: Int,
+        val cheaperLegal: Int,
+        val allLines: Int,
+        val cheaperAny: Int,
+        val detour: Float,
+    )
+
+    /**
+     * SDTPP ordering heuristic: when a scarce stop (fixed ship or supplied by at most 2 markets) can be
+     * visited earlier for at most [SCARCITY_COST_TOLERANCE] extra total cost, prefer the order with smaller
+     * summed arrival days at scarce stops.
+     */
+    private fun preferScarceStops(
+        route: MutableList<String>,
+        eval: Evaluation,
+        fixedWants: List<Want>,
+        byLine: Map<String, List<Offer>>,
+        endMarketId: String?,
+    ): MutableList<String> {
+        val baseTotal = eval.goodsCost + pathCost(route, endMarketId)
+        if (baseTotal <= 0f) return route
+        val fixedLineIds = fixedWants.map { it.lineId }.toSet()
+        val legalSuppliers = byLine.mapValues { (_, list) ->
+            list.filter { it.available > 0 && !it.blackMarket }.map { it.marketId }.distinct().size
+        }
+        val allSuppliers = byLine.mapValues { (_, list) ->
+            list.filter { it.available > 0 }.map { it.marketId }.distinct().size
+        }
+        val scarceMarkets = route.filterTo(HashSet()) { marketId ->
+            eval.bought[marketId].orEmpty().any { purchase ->
+                purchase.lineId in fixedLineIds ||
+                    (if (purchase.blackMarket) allSuppliers[purchase.lineId] ?: 0 else legalSuppliers[purchase.lineId] ?: 0) <= SCARCE_SUPPLIER_LIMIT
+            }
+        }
+        if (scarceMarkets.isEmpty() || scarceMarkets.size == route.size) return route
+
+        val maxTotal = baseTotal * (1f + SCARCITY_COST_TOLERANCE) + EPSILON
+        fun scarceDelay(order: List<String>): Float {
+            var elapsed = 0f
+            var delay = 0f
+            var from: String? = null
+            for (market in order) {
+                elapsed += travel.days(from, market)
+                if (market in scarceMarkets) delay += elapsed
+                from = market
+            }
+            return delay
+        }
+
+        var best = route.toMutableList()
+        var bestDelay = scarceDelay(best)
+        var bestPath = pathCost(best, endMarketId)
+
+        fun consider(candidate: List<String>) {
+            val candPath = pathCost(candidate, endMarketId)
+            if (eval.goodsCost + candPath > maxTotal) return
+            val candDelay = scarceDelay(candidate)
+            if (candDelay < bestDelay - EPSILON || (kotlin.math.abs(candDelay - bestDelay) <= EPSILON && candPath < bestPath - EPSILON)) {
+                best = candidate.toMutableList()
+                bestDelay = candDelay
+                bestPath = candPath
+            }
+        }
+
+        consider(route.asReversed())
+        val base = best.toList()
+        for (i in base.indices) {
+            if (base[i] !in scarceMarkets) continue
+            for (shift in 1..2) {
+                val target = i - shift
+                if (target < 0) break
+                val shifted = base.toMutableList()
+                val item = shifted.removeAt(i)
+                shifted.add(target, item)
+                consider(shifted)
+            }
+        }
+        return best
+    }
+
+    private fun meetsFloor(cand: Evaluation, floorBought: Int, floorLegal: Int): Boolean =
+        cand.totalBought > floorBought || (cand.totalBought == floorBought && cand.legalBought >= floorLegal)
+
+    private fun isStrictlyBetter(
+        candBought: Int, candLegal: Int, candTotal: Float,
+        curBought: Int, curLegal: Int, curTotal: Float,
+    ): Boolean = when {
+        candBought != curBought -> candBought > curBought
+        candLegal != curLegal -> candLegal > curLegal
+        else -> candTotal < curTotal - EPSILON
     }
 
     private fun cost(from: String?, to: String?): Float {
@@ -191,6 +562,12 @@ class PurchasePlanner(
 
     companion object {
         private const val MAX_ROUNDS = 20
+        private const val MAX_VND_ROUNDS = 10
+        private const val SWAP_CHEAPEST_PER_LINE = 5
+        private const val SWAP_NEAREST = 3
+        private const val ADD_CANDIDATES = 10
+        private const val SCARCE_SUPPLIER_LIMIT = 2
+        private const val SCARCITY_COST_TOLERANCE = 0.03f
         private const val EPSILON = 0.01f
 
         /** How many units taking [unit] each fit into [room]. */

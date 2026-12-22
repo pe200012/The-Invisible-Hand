@@ -191,4 +191,78 @@ class PurchasePlannerTest {
         assertEquals(0, PurchasePlanner.unitsFitting(room, CargoRoom(0f, 1f, 0f)))
         assertEquals(Int.MAX_VALUE, PurchasePlanner.unitsFitting(room, CargoRoom(0f, 0f, 0f)))
     }
+
+    @Test
+    fun `a hub market consolidates two separate stops when cheaper overall`() {
+        // Greedy for A picks m1 (2000 + 100 = 2100) over m3 (1800 + 350 = 2150).
+        // With m1 in the route, greedy for B picks m2 (2000 + 100 = 2100) over m3 (1800 + 364 = 2164).
+        // Total for [m1, m2] is 4200; consolidating into hub m3 costs only 3950.
+        val at = mapOf("m1" to (1f to 0f), "m2" to (2f to 0f), "m3" to (0f to 3.5f))
+        val offers = listOf(
+            Offer("m1", "open", "a", 2, 1_000f),
+            Offer("m2", "open", "b", 2, 1_000f),
+            Offer("m3", "open", "a", 2, 900f),
+            Offer("m3", "open", "b", 2, 900f),
+        )
+        val wants = listOf(Want("a", 2, noRoomNeeded), Want("b", 2, noRoomNeeded))
+        val route = planner(at, costPerDay = 100f).plan(wants, offers, plenty, endMarketId = null)
+        assertEquals(listOf("m3"), route.stops.map { it.marketId })
+        assertEquals(2, route.units("m3", "a"))
+        assertEquals(2, route.units("m3", "b"))
+        assertEquals(3_600f, route.goodsCost)
+    }
+
+    @Test
+    fun `a later stop that sells an earlier line cheaper takes over and drops the dearer stop`() {
+        // Line A picks m1 first (1000 + 100 = 1100 vs m2 950 + 300 = 1250).
+        // Line B is only at m2, which brings m2 into the route; A should reassign to m2 and drop m1.
+        val at = mapOf("m1" to (1f to 0f), "m2" to (3f to 0f))
+        val offers = listOf(
+            Offer("m1", "open", "a", 1, 1_000f),
+            Offer("m2", "open", "a", 1, 950f),
+            Offer("m2", "open", "b", 1, 500f),
+        )
+        val wants = listOf(Want("a", 1, noRoomNeeded), Want("b", 1, noRoomNeeded))
+        val route = planner(at, costPerDay = 100f).plan(wants, offers, plenty, endMarketId = null)
+        assertEquals(listOf("m2"), route.stops.map { it.marketId })
+        assertEquals(1, route.units("m2", "a"))
+        assertEquals(1, route.units("m2", "b"))
+        assertEquals(1_450f, route.goodsCost)
+    }
+
+    @Test
+    fun `a scarce stop moves ahead of a common stop within the cost tolerance`() {
+        // Origin -> common -> scarce is 1.0 + 1.487 = 2.487 days (cheaper total cost 11,248.7; scarce reached at 2.487).
+        // Origin -> scarce -> common is 1.1 + 1.487 = 2.587 days (delta 10 < 3% of 11,248.7; scarce reached at 1.1).
+        val at = mapOf(
+            "common" to (0f to 1.0f),
+            "scarce" to (1.1f to 0f),
+            "alt1" to (20f to 0f),
+            "alt2" to (21f to 0f),
+        )
+        val offers = listOf(
+            Offer("common", "open", "supplies", 1, 1_000f),
+            Offer("alt1", "open", "supplies", 1, 2_000f),
+            Offer("alt2", "open", "supplies", 1, 2_000f),
+            Offer("scarce", "military", "rare_gun", 1, 10_000f),
+        )
+        val wants = listOf(Want("supplies", 1, noRoomNeeded), Want("rare_gun", 1, noRoomNeeded))
+        val route = planner(at, costPerDay = 100f).plan(wants, offers, plenty, endMarketId = null)
+        assertEquals(listOf("scarce", "common"), route.stops.map { it.marketId })
+    }
+
+    @Test
+    fun `a cheaper black market hub does not displace legal suppliers during local search`() {
+        val at = mapOf("m1" to (0f to 6f), "m2" to (0f to -6f), "hub" to (1f to 0f))
+        val offers = listOf(
+            Offer("m1", "open", "a", 1, 1_000f),
+            Offer("m2", "open", "b", 1, 1_000f),
+            Offer("hub", "black", "a", 1, 100f, blackMarket = true),
+            Offer("hub", "black", "b", 1, 100f, blackMarket = true),
+        )
+        val wants = listOf(Want("a", 1, noRoomNeeded), Want("b", 1, noRoomNeeded))
+        val route = planner(at, costPerDay = 100f).plan(wants, offers, plenty, endMarketId = null)
+        assertTrue(route.stops.flatMap { it.purchases }.none { it.blackMarket })
+        assertEquals(setOf("m1", "m2"), route.stops.map { it.marketId }.toSet())
+    }
 }
