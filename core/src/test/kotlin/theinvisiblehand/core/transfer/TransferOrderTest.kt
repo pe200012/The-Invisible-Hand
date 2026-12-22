@@ -199,19 +199,117 @@ class TransferOrderTest {
     }
 
     @Test
-    fun `cancelling a milk run returns cargo to the active pickup stop`() {
-        val metalsLine = line(metals, 500f)
+    fun `top-up targets tighten remaining pickup when destination receives stock in transit`() {
+        val metalsLine = line(metals, 60f)
         val o = order(metalsLine).apply {
+            extraSources = mutableListOf("jangala")
+            currentSourceId = "culann"
+            topUpTargets = mutableMapOf(metals to 100f)
+        }
+
+        // Stop 1 loads 20 while destination holds 40.
+        o.loadTrip({ 20f }, CargoRoom(1000f, 0f, 0f), { unitRoom.getValue(it) })
+        o.recordLoadedFrom("culann", metals, 20f)
+        assertEquals(PickupAction.NEXT_SOURCE, o.nextActionAfterPickup(leftAtStop = false, fill = 0.02f))
+
+        // Destination receives 30 externally -> holds 70, plus 20 aboard -> only 10 still needed.
+        assertTrue(o.trimTopUpExcess(mapOf(metals to 70f)))
+        assertEquals(10f, metalsLine.remaining, 1e-4f)
+        assertEquals(0f, metalsLine.dropped, 1e-4f)
+
+        // Loading at stop 2 caps pickup at 10 instead of 40.
+        assertEquals(mapOf(metals to 10f), o.loadTrip({ 40f }, CargoRoom(980f, 0f, 0f), { unitRoom.getValue(it) }))
+        assertEquals(30, o.manifestUnits())
+        assertEquals(0f, metalsLine.remaining, 1e-4f)
+
+        // If destination already holds 95 while 20 are aboard, trimming leaves 0 remaining and no negative shortfall.
+        val o2 = order(line(metals, 60f)).apply {
+            extraSources = mutableListOf("jangala")
+            topUpTargets = mutableMapOf(metals to 100f)
+            loadTrip({ 20f }, CargoRoom(1000f, 0f, 0f), { unitRoom.getValue(it) })
+        }
+        assertTrue(o2.trimTopUpExcess(mapOf(metals to 95f)))
+        assertFalse(o2.hasMoreToMove())
+        assertEquals(0f, o2.lines.single().dropped, 1e-4f)
+    }
+
+    @Test
+    fun `stop after current delivery cancels queued stops and waiting ships but keeps cargo and towed ships`() {
+        val metalsLine = line(metals, 500f)
+        val shipA = TransferShip("a", "Eagle", 4f)
+        val shipB = TransferShip("b", "Falcon", 3f)
+        val o = order(metalsLine, ships = listOf(shipA, shipB)).apply {
+            extraSources = mutableListOf("jangala")
+            currentSourceId = "culann"
+        }
+
+        o.loadTrip({ 200f }, CargoRoom(1000f, 0f, 0f), { unitRoom.getValue(it) })
+        o.recordLoadedFrom("culann", metals, 200f)
+        o.shipTowed("a", "culann")
+
+        o.stopAfterCurrentDelivery()
+
+        assertTrue(o.stopAfterDelivery)
+        assertTrue(o.extraSources.isEmpty())
+        assertEquals(0f, metalsLine.remaining, 1e-4f)
+        assertEquals(300f, metalsLine.dropped, 1e-4f)
+        assertEquals(TransferShortfall.CANCELLED, metalsLine.shortfall)
+        assertEquals(200f, metalsLine.taken, 1e-4f)
+        assertEquals(200, o.manifestUnits())
+        assertEquals(TransferShipState.TOWED, shipA.state)
+        assertEquals(TransferShipState.CANCELLED, shipB.state)
+        assertFalse(o.hasMoreToMove())
+    }
+
+    @Test
+    fun `cancelling a milk run returns cargo and towed ships to each original source`() {
+        val metalsLine = line(metals, 500f)
+        val shipA = TransferShip("a", "Eagle", 4f)
+        val shipB = TransferShip("b", "Falcon", 3f)
+        val o = order(metalsLine, ships = listOf(shipA, shipB)).apply {
             extraSources = mutableListOf("jangala")
             currentSourceId = "culann"
         }
         o.loadTrip({ 150f }, CargoRoom(1000f, 0f, 0f), { unitRoom.getValue(it) })
+        o.recordLoadedFrom("culann", metals, 150f)
+        o.shipTowed("a", "culann")
         assertEquals(PickupAction.NEXT_SOURCE, o.nextActionAfterPickup(leftAtStop = false, fill = 0.15f))
-        assertEquals("jangala", o.returnSourceId())
+        assertEquals("jangala", o.activeSourceId())
+        assertEquals("culann", o.returnSourceId())
+
+        o.loadTrip({ 100f }, CargoRoom(850f, 0f, 0f), { unitRoom.getValue(it) })
+        o.recordLoadedFrom("jangala", metals, 100f)
+        o.shipTowed("b", "jangala")
 
         o.closeAll(TransferShortfall.CANCELLED)
         o.returnAboard(TransferShortfall.CANCELLED)
-        assertEquals(150, o.manifestUnits())
+        assertEquals(250, o.manifestUnits())
         assertFalse(o.hasMoreToMove())
+        assertEquals(listOf("culann", "jangala"), o.pendingReturnSources())
+
+        // Both sources accessible: only each source's own goods and ships are returned there.
+        val allOpen: (String) -> Boolean = { true }
+        assertEquals(150f, o.cargoToReturnAt("culann", includeOrphaned = false, allOpen).single().quantity, 1e-4f)
+        assertEquals(setOf("a"), o.shipsToReturnAt("culann", includeOrphaned = false, allOpen))
+        assertEquals(100f, o.cargoToReturnAt("jangala", includeOrphaned = false, allOpen).single().quantity, 1e-4f)
+        assertEquals(setOf("b"), o.shipsToReturnAt("jangala", includeOrphaned = false, allOpen))
+
+        // If jangala becomes inaccessible, returning at culann with includeOrphaned absorbs jangala's cargo and ship.
+        val onlyCulann: (String) -> Boolean = { it == "culann" }
+        assertEquals(250f, o.cargoToReturnAt("culann", includeOrphaned = true, onlyCulann).single().quantity, 1e-4f)
+        assertEquals(setOf("a", "b"), o.shipsToReturnAt("culann", includeOrphaned = true, onlyCulann))
+    }
+
+    @Test
+    fun `allSourceIds covers initial, active, queued, loaded cargo, and towed ship origins`() {
+        val ship = TransferShip("s1", "Hound", 1f)
+        val o = order(line(metals, 100f), ships = listOf(ship)).apply {
+            currentSourceId = "jangala"
+            extraSources = mutableListOf("eochu_bres")
+            recordLoadedFrom("asharu", metals, 20f)
+            shipTowed("s1", "kazeron")
+        }
+
+        assertEquals(setOf("culann", "jangala", "eochu_bres", "asharu", "kazeron"), o.allSourceIds())
     }
 }

@@ -422,6 +422,40 @@ class SaveCompatibilityTest {
         assertTrue(oldOrder.extraSources.isEmpty())
         assertEquals("culann", oldOrder.activeSourceId())
         assertEquals("culann", oldOrder.returnSourceId())
+        assertEquals(null, oldOrder.topUpTargets)
+        assertEquals(false, oldOrder.stopAfterDelivery)
+        assertEquals(null, oldOrder.cargoBySource)
+        assertEquals(null, oldOrder.returnedToNames)
+
+        // New milk-run order with top-up targets, per-source cargo/ship origins, and return names round-trips intact.
+        val shipA = TransferShip("m1", "Eagle", 4f)
+        val shipB = TransferShip("m2", "Falcon", 3f)
+        val milkOrder = TransferOrder(
+            "t_milk", "fleet", 10L, "culann",
+            listOf(TransferLine(metals.kind, metals.id, null, "Metals", 300f)),
+            listOf(shipA, shipB),
+        ).apply {
+            destination = TransferDestination.STORAGE
+            destinationMarketId = "eochu_bres"
+            stage = TransferStage.RETURNING
+            currentSourceId = "jangala"
+            topUpTargets = mutableMapOf(metals to 500f)
+            stopAfterDelivery = true
+            loadTrip({ 100f }, CargoRoom(1000f, 0f, 0f)) { CargoRoom(1f, 0f, 0f) }
+            recordLoadedFrom("culann", metals, 100f)
+            shipTowed("m1", "culann")
+            loadTrip({ 50f }, CargoRoom(900f, 0f, 0f)) { CargoRoom(1f, 0f, 0f) }
+            recordLoadedFrom("jangala", metals, 50f)
+            shipTowed("m2", "jangala")
+            recordReturnedTo("Culann")
+        }
+        val milkCopy = xs.fromXML(xs.toXML(milkOrder)) as TransferOrder
+        assertEquals(mapOf(metals to 500f), milkCopy.topUpTargets)
+        assertTrue(milkCopy.stopAfterDelivery)
+        assertEquals(listOf("culann", "jangala"), milkCopy.pendingReturnSources())
+        assertEquals(100f, milkCopy.cargoToReturnAt("culann", includeOrphaned = false) { true }.single().quantity, 1e-4f)
+        assertEquals(setOf("m2"), milkCopy.shipsToReturnAt("jangala", includeOrphaned = false) { true })
+        assertEquals(listOf("Culann"), milkCopy.returnedToNames)
     }
 
     @Test

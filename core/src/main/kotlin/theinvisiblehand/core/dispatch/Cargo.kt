@@ -6,7 +6,11 @@ import kotlin.math.min
 enum class CargoKind { COMMODITY, WEAPON, FIGHTER, SPECIAL }
 
 /** Identifies a cargo stack: a commodity ID, weapon ID, fighter wing ID, or special item ID plus its data. */
-data class CargoKey(val kind: CargoKind, val id: String, val data: String? = null)
+data class CargoKey(val kind: CargoKind, val id: String, val data: String? = null) : Serializable {
+    companion object {
+        private const val serialVersionUID = 1L
+    }
+}
 
 /** How much of each stack the player chose in the cargo picker. */
 class CargoSelection(quantities: Map<CargoKey, Float>) {

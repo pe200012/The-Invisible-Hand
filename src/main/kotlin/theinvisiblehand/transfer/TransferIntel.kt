@@ -166,8 +166,10 @@ class TransferIntel(val orderId: String, private val fleetName: String) : BaseIn
         o.storedAtName?.let { delivered(o.storedUnits, o.storedShips, it) },
         if (o.unitsSold > 0) Text.format("xfer.intel.result.sold", Counts.units(o.unitsSold), Text.credits(o.revenue)) else null,
         if (o.returnedUnits > 0) {
-            val back = o.returnSourceId()
-            Text.format("xfer.intel.result.returned", Counts.units(o.returnedUnits), Markets.byId(back)?.name ?: back)
+            val back = o.returnedToNames?.distinct()?.takeIf { it.isNotEmpty() }
+                ?.joinToString(Text.get("xfer.standing.listSeparator"))
+                ?: o.returnSourceId().let { Markets.byId(it)?.name ?: it }
+            Text.format("xfer.intel.result.returned", Counts.units(o.returnedUnits), back)
         } else null,
     ).ifEmpty { listOf(Text.get("xfer.intel.result.nothing")) }
 
@@ -213,7 +215,14 @@ class TransferIntel(val orderId: String, private val fleetName: String) : BaseIn
 
         fun nextTarget(o: TransferOrder): SectorEntityToken? = when (o.stage) {
             TransferStage.PICKING_UP -> Markets.byId(o.activeSourceId())?.primaryEntity
-            TransferStage.RETURNING -> Markets.byId(o.returnSourceId())?.primaryEntity
+            TransferStage.RETURNING -> {
+                val fleet = Fleets.byId(o.fleetId)
+                val accessible = o.pendingReturnSources().mapNotNull { id ->
+                    Markets.byId(id)?.takeIf { it.primaryEntity != null && Misc.playerHasStorageAccess(it) }
+                }
+                val chosen = if (fleet != null) accessible.minByOrNull { Misc.getDistanceLY(fleet, it.primaryEntity) } else accessible.firstOrNull()
+                chosen?.primaryEntity ?: Markets.byId(o.returnSourceId())?.primaryEntity
+            }
             TransferStage.DELIVERING ->
                 if (o.destination == TransferDestination.PLAYER) Global.getSector().playerFleet else Markets.byId(o.destinationMarketId)?.primaryEntity
             else -> null

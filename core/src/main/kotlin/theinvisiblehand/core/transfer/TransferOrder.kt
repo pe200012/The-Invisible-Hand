@@ -79,7 +79,7 @@ class TransferLine(
     val id: String,
     val data: String?,
     val name: String,
-    val wanted: Float,
+    var wanted: Float,
 ) : Serializable {
     /** Loaded aboard so far; goods that come back unsold are taken off again. */
     var taken: Float = 0f
@@ -114,6 +114,9 @@ class TransferShip(
     val fuelPerLy: Float,
 ) : Serializable {
     var state: TransferShipState = TransferShipState.WAITING
+
+    /** Market ID of the storage this ship was towed from; null falls back to [TransferOrder.sourceMarketId]. */
+    var sourceMarketId: String? = null
 
     companion object {
         private const val serialVersionUID = 1L
@@ -186,11 +189,59 @@ class TransferOrder(
     /** The pickup stop currently being visited; falls back to [sourceMarketId] for older saves. */
     var currentSourceId: String? = sourceMarketId
 
+    /**
+     * For multi-stop TOP_UP orders: target level S for each line triggered this cycle.
+     * Null for non-TOP_UP orders and older saves.
+     */
+    var topUpTargets: MutableMap<CargoKey, Float>? = null
+
+    /** Set when the standing rule is edited mid-run so the order finishes its current delivery and stops. */
+    var stopAfterDelivery: Boolean = false
+
+    /**
+     * Cargo currently aboard grouped by the storage market ID it was loaded from.
+     * Null for older saves, where any cargo aboard falls back to [sourceMarketId].
+     */
+    var cargoBySource: MutableMap<String, MutableList<ManifestLine>>? = null
+
+    /** Names of storage markets where returned cargo/ships were actually put back. */
+    var returnedToNames: MutableList<String>? = null
+
     /** The market ID of the pickup stop currently targeted. */
     fun activeSourceId(): String = currentSourceId ?: sourceMarketId
 
-    /** The market ID used when returning cargo aboard (prefers the active pickup stop). */
-    fun returnSourceId(): String = activeSourceId()
+    /** All pickup source market IDs involved in this order (initial, active, queued, and actual loaded origins). */
+    fun allSourceIds(): Set<String> {
+        val ids = LinkedHashSet<String>()
+        ids += sourceMarketId
+        currentSourceId?.let { ids += it }
+        ids.addAll(extraSources)
+        cargoBySource?.keys?.let { ids.addAll(it) }
+        for (ship in ships) ship.sourceMarketId?.let { ids += it }
+        return ids
+    }
+
+    /** Ordered unique original source market IDs that still have cargo or towed ships aboard to return. */
+    fun pendingReturnSources(): List<String> {
+        val result = LinkedHashSet<String>()
+        val bySource = cargoBySource
+        if (bySource != null) {
+            for ((src, list) in bySource) {
+                if (list.any { it.quantity > EPSILON }) result += src
+            }
+        } else if (manifest.any { it.quantity > EPSILON }) {
+            result += sourceMarketId
+        }
+        for (ship in ships) {
+            if (ship.state == TransferShipState.TOWED && ship.memberId in towedShipIds) {
+                result += (ship.sourceMarketId ?: sourceMarketId)
+            }
+        }
+        return result.toList()
+    }
+
+    /** The market ID used when returning cargo aboard: first pending original origin, else active pickup stop. */
+    fun returnSourceId(): String = pendingReturnSources().firstOrNull() ?: activeSourceId()
 
     /** Number of additional pickup stops queued after the current one. */
     fun remainingStops(): Int = extraSources.size
@@ -206,6 +257,160 @@ class TransferOrder(
         val next = extraSources.removeAt(0)
         currentSourceId = next
         return next
+    }
+
+    /**
+     * Re-checks live destination stock for triggered TOP_UP lines and tightens [TransferLine.wanted] so
+     * remaining pickup never overshoots S once [destinationHeld] and cargo currently aboard are counted.
+     * Returns true when any line was tightened.
+     */
+    fun trimTopUpExcess(destinationHeld: Map<CargoKey, Float>): Boolean {
+        val targets = topUpTargets ?: return false
+        var trimmed = false
+        for (line in lines) {
+            val target = targets[line.key] ?: continue
+            val destHeld = (destinationHeld[line.key] ?: 0f).coerceAtLeast(0f)
+            val aboard = manifest.filter { it.key == line.key }.sumOf { it.quantity.toDouble() }.toFloat()
+            val neededNow = (target - destHeld - aboard).coerceAtLeast(0f)
+            if (line.remaining > neededNow + EPSILON) {
+                line.wanted = line.taken + line.dropped + neededNow
+                trimmed = true
+            }
+        }
+        return trimmed
+    }
+
+    /** Stops after delivering what is already aboard: clears queued stops, unpicked cargo, and WAITING ships. */
+    fun stopAfterCurrentDelivery() {
+        stopAfterDelivery = true
+        extraSources.clear()
+        closeAll(TransferShortfall.CANCELLED)
+    }
+
+    /** Records [quantity] of [key] actually loaded from [marketId]. */
+    fun recordLoadedFrom(marketId: String, key: CargoKey, quantity: Float) {
+        if (quantity <= EPSILON) return
+        val map = cargoBySource ?: LinkedHashMap<String, MutableList<ManifestLine>>().also { cargoBySource = it }
+        val list = map.getOrPut(marketId) { ArrayList() }
+        val existing = list.firstOrNull { it.key == key }
+        if (existing != null) existing.quantity += quantity else list += ManifestLine(key.kind, key.id, key.data, quantity)
+    }
+
+    /** Removes [quantity] of [key] from [cargoBySource], preferring batches loaded from [marketId] when given. */
+    fun consumeCargo(key: CargoKey, quantity: Float, preferredMarketId: String? = null) {
+        var left = quantity
+        if (left <= EPSILON) return
+        val map = cargoBySource ?: return
+        fun drain(src: String) {
+            if (left <= EPSILON) return
+            val list = map[src] ?: return
+            for (entry in list) {
+                if (left <= EPSILON) break
+                if (entry.key != key || entry.quantity <= EPSILON) continue
+                val take = minOf(entry.quantity, left)
+                entry.quantity -= take
+                left -= take
+            }
+            list.removeAll { it.quantity <= EPSILON }
+            if (list.isEmpty()) map.remove(src)
+        }
+        if (preferredMarketId != null) drain(preferredMarketId)
+        for (src in map.keys.toList()) drain(src)
+        if (map.isEmpty()) cargoBySource = null
+    }
+
+    /** Drops any tracked origin entries that exceed what remains in [manifest]. */
+    fun syncCargoBySourceWithManifest() {
+        if (manifest.none { it.quantity > EPSILON }) {
+            cargoBySource = null
+            return
+        }
+        val map = cargoBySource ?: return
+        val manifestTotals = HashMap<CargoKey, Float>()
+        for (line in manifest) {
+            if (line.quantity > EPSILON) manifestTotals[line.key] = (manifestTotals[line.key] ?: 0f) + line.quantity
+        }
+        val trackedTotals = HashMap<CargoKey, Float>()
+        for (list in map.values) {
+            for (entry in list) {
+                if (entry.quantity > EPSILON) trackedTotals[entry.key] = (trackedTotals[entry.key] ?: 0f) + entry.quantity
+            }
+        }
+        for ((key, total) in trackedTotals) {
+            val excess = total - (manifestTotals[key] ?: 0f)
+            if (excess > EPSILON) consumeCargo(key, excess)
+        }
+        if (map.isEmpty()) cargoBySource = null
+    }
+
+    /** Clears origin cargo tracking once all cargo has been unloaded or put away. */
+    fun clearCargoBySource() {
+        cargoBySource = null
+    }
+
+    /** Records that returned goods or ships were placed back at [marketName]. */
+    fun recordReturnedTo(marketName: String) {
+        val names = returnedToNames ?: ArrayList<String>().also { returnedToNames = it }
+        if (marketName !in names) names += marketName
+    }
+
+    /**
+     * Cargo lines to return at [marketId]: always those loaded at [marketId], plus lines whose original
+     * source is inaccessible when [includeOrphaned] is true.
+     */
+    fun cargoToReturnAt(
+        marketId: String,
+        includeOrphaned: Boolean,
+        isAccessible: (String) -> Boolean,
+    ): List<ManifestLine> {
+        val out = ArrayList<ManifestLine>()
+        val bySource = cargoBySource
+        if (bySource == null) {
+            if (marketId == sourceMarketId || (includeOrphaned && !isAccessible(sourceMarketId))) {
+                for (line in manifest) {
+                    if (line.quantity > EPSILON) out += ManifestLine(line.kind, line.id, line.data, line.quantity)
+                }
+            }
+            return out
+        }
+        for ((src, list) in bySource) {
+            if (src != marketId && !(includeOrphaned && !isAccessible(src))) continue
+            for (line in list) {
+                if (line.quantity <= EPSILON) continue
+                val existing = out.firstOrNull { it.key == line.key }
+                if (existing != null) existing.quantity += line.quantity
+                else out += ManifestLine(line.kind, line.id, line.data, line.quantity)
+            }
+        }
+        return out
+    }
+
+    /** Removes returned batches belonging to [marketId] (and inaccessible sources when [includeOrphaned]). */
+    fun clearReturnedCargoAt(
+        marketId: String,
+        includeOrphaned: Boolean,
+        isAccessible: (String) -> Boolean,
+    ) {
+        val map = cargoBySource ?: return
+        for (src in map.keys.toList()) {
+            if (src == marketId || (includeOrphaned && !isAccessible(src))) map.remove(src)
+        }
+        if (map.isEmpty()) cargoBySource = null
+    }
+
+    /** Towed ship IDs to return at [marketId], matching the same rule as [cargoToReturnAt]. */
+    fun shipsToReturnAt(
+        marketId: String,
+        includeOrphaned: Boolean,
+        isAccessible: (String) -> Boolean,
+    ): Set<String> {
+        val out = LinkedHashSet<String>()
+        for (ship in ships) {
+            if (ship.state != TransferShipState.TOWED || ship.memberId !in towedShipIds) continue
+            val src = ship.sourceMarketId ?: sourceMarketId
+            if (src == marketId || (includeOrphaned && !isAccessible(src))) out += ship.memberId
+        }
+        return out
     }
 
     /**
@@ -270,9 +475,10 @@ class TransferOrder(
         return loaded
     }
 
-    fun shipTowed(memberId: String) {
+    fun shipTowed(memberId: String, sourceId: String? = null) {
         val ship = ship(memberId) ?: return
         ship.state = TransferShipState.TOWED
+        if (sourceId != null) ship.sourceMarketId = sourceId
         if (memberId !in towedShipIds) towedShipIds += memberId
     }
 

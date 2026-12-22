@@ -12,6 +12,7 @@ theinvisiblehand.core.dispatch.DispatchStage = PENDING_SPAWN INTERCEPTING AWAITI
 theinvisiblehand.core.dispatch.DispatchMode = SELL STORE
 theinvisiblehand.core.dispatch.CarrierKind = COURIER TASK_GROUP
 theinvisiblehand.core.dispatch.ManifestLine: kind id data quantity
+theinvisiblehand.core.dispatch.CargoKey: kind id data
 theinvisiblehand.core.dispatch.CargoKind = COMMODITY WEAPON FIGHTER SPECIAL
 theinvisiblehand.core.procurement.ProcurementOrder: id fleetId placedAt +allowBlackMarkets stage delivery storageMarketId lines stops manifest towedShipIds purchases spent towFuel towFeePaid lastHyperX lastHyperY trackingHyper handedUnits handedShips storedUnits storedShips storedAtName +hailed
 theinvisiblehand.core.procurement.OrderStage = WAITING_FOR_GROUP BUYING DELIVERING WITH_PLAYER
@@ -21,12 +22,12 @@ theinvisiblehand.core.procurement.Stop: marketId purchases
 theinvisiblehand.core.procurement.Purchase: timestamp marketName lineId quantity cost +blackMarket
 theinvisiblehand.core.procurement.Shortfall = SOLD_OUT TOO_EXPENSIVE UNAFFORDABLE NO_ROOM CANCELLED NOT_ALLOWED
 theinvisiblehand.core.procurement.PlannedPurchase: lineId submarketId quantity unitPrice +blackMarket +replacement
-theinvisiblehand.core.transfer.TransferOrder: id fleetId placedAt sourceMarketId stage destination destinationMarketId lines ships trips revenue unitsSold returnedUnits manifest towedShipIds towFuel towFeePaid lastHyperX lastHyperY trackingHyper handedUnits handedShips storedUnits storedShips storedAtName +hailed +standingId +extraSources +currentSourceId
+theinvisiblehand.core.transfer.TransferOrder: id fleetId placedAt sourceMarketId stage destination destinationMarketId lines ships trips revenue unitsSold returnedUnits manifest towedShipIds towFuel towFeePaid lastHyperX lastHyperY trackingHyper handedUnits handedShips storedUnits storedShips storedAtName +hailed +standingId +extraSources +currentSourceId +topUpTargets +stopAfterDelivery +cargoBySource +returnedToNames
 theinvisiblehand.core.transfer.TransferStage = WAITING_FOR_GROUP PICKING_UP DELIVERING WITH_PLAYER RETURNING
 theinvisiblehand.core.transfer.TransferDestination = STORAGE PLAYER SELL STOCKPILE
 theinvisiblehand.core.transfer.TransferLine: kind id data name wanted taken dropped shortfall
 theinvisiblehand.core.transfer.TransferShortfall = GONE NO_ROOM UNSOLD CANCELLED
-theinvisiblehand.core.transfer.TransferShip: memberId name fuelPerLy state
+theinvisiblehand.core.transfer.TransferShip: memberId name fuelPerLy state +sourceMarketId
 theinvisiblehand.core.transfer.TransferShipState = WAITING TOWED DELIVERED GONE CANCELLED RETURNED
 theinvisiblehand.core.transfer.StandingTransfer: id fleetId kind createdAt destinationMarketId sources lines everything ships intoStockpile +reorderRatio schedule pause runOrderId cycleSources lastCycleAt lastCycleMonth runNow runs unitsMoved shipsMoved unitsSold revenue towFees lastRunAt
 theinvisiblehand.core.transfer.StandingKind = GATHER CLEAR TOP_UP
