@@ -151,12 +151,41 @@ class RouteSearchTest {
     }
 
     @Test
-    fun `a claimed market side is closed to price trades`() {
+    fun `prior claims shift marginal prices instead of locking out price trades`() {
         val seller = market("a", 0f, quotes = arrayOf("food" to CommodityQuote(10f, 8f, 0, 0, supplied = true, shelf = 1_000)))
         val buyer = market("b", 2f, quotes = arrayOf("food" to CommodityQuote(30f, 25f, 0, 0, demanded = true)))
-        val claimed = FlowUsage().apply { claimDeficit("b", "food", 1) }
+        // Total margin over (prior + q) is 15(prior+q) - 0.02(prior+q)^2, peaking at 375 total units.
+        val prices = curvedPrices(buy = 10f, buyRise = 0.01f, sell = 25f, sellDrop = 0.01f)
 
-        assertTrue(search(listOf(seller, buyer)).candidates(SearchOrigin.Fleet, 1e6f, claimed, 5).isEmpty())
+        val partial = FlowUsage().apply {
+            claimExcess("a", "food", 200)
+            claimDeficit("b", "food", 200)
+        }
+        val second = search(listOf(seller, buyer), prices = prices).candidates(SearchOrigin.Fleet, 1e6f, partial, 5).single().leg
+        val lot = second.lots.single()
+        assertEquals(175, lot.quantity)
+        assertEquals(prices.buyTotal("a", "food", 375) - prices.buyTotal("a", "food", 200), lot.buyCost, 0.01f)
+        assertEquals(prices.sellTotal("b", "food", 375) - prices.sellTotal("b", "food", 200), lot.sellRevenue, 0.01f)
+
+        val exhausted = FlowUsage().apply {
+            claimExcess("a", "food", 375)
+            claimDeficit("b", "food", 375)
+        }
+        assertTrue(search(listOf(seller, buyer), prices = prices).candidates(SearchOrigin.Fleet, 1e6f, exhausted, 5).isEmpty())
+    }
+
+    @Test
+    fun `claims subtract from the market cap on price trades`() {
+        val seller = market("a", 0f, size = 3, quotes = arrayOf("food" to CommodityQuote(10f, 8f, 0, 0, supplied = true, shelf = 1_000)))
+        val buyer = market("b", 2f, size = 3, quotes = arrayOf("food" to CommodityQuote(30f, 25f, 0, 0, demanded = true)))
+        val cap = 3 * 3 * defaults.quantityQuadratic + 3 * defaults.quantityLinear
+
+        val partial = FlowUsage().apply { claimDeficit("b", "food", cap - 40) }
+        val leg = search(listOf(seller, buyer)).candidates(SearchOrigin.Fleet, 1e6f, partial, 5).single().leg
+        assertEquals(40, leg.lots.single().quantity)
+
+        val full = FlowUsage().apply { claimDeficit("b", "food", cap) }
+        assertTrue(search(listOf(seller, buyer)).candidates(SearchOrigin.Fleet, 1e6f, full, 5).isEmpty())
     }
 
     @Test

@@ -82,8 +82,8 @@ class SearchDiagnostics {
  * first, so one trip can carry several commodities. A lot earning under [MIN_LOT_SHARE] of the trip's margin is left out.
  *
  * Trading beyond excess or shortage relies on prices that only the game's next economy update corrects,
- * so it is allowed only on a market side nobody has claimed (claims include recent trades), and only
- * when the trade margin clears [SearchSettings.priceTradeMinMargin] of the purchase cost.
+ * so quantities already claimed or recently traded count toward the cap and shift the marginal buy and
+ * sell curves, and the trade margin must clear [SearchSettings.priceTradeMinMargin] of the purchase cost.
  *
  * Every leg's net profit must also reach [SearchSettings.minMarginPerDay] of its purchase cost for each day
  * of the trip, counted from where the search started.
@@ -234,7 +234,7 @@ class RouteSearch(
         val lots = ArrayList<Lot>()
         for ((commodity, best) in options) {
             val room = if (commodity.storedAsFuel) fuelLeft else cargoLeft
-            val lot = shrink(commodity, trip, best, unitsIn(commodity, room), budgetLeft) ?: continue
+            val lot = shrink(commodity, trip, best, unitsIn(commodity, room), budgetLeft, flow) ?: continue
             lots += lot
             if (commodity.storedAsFuel) fuelLeft -= lot.quantity else cargoLeft -= roomFor(commodity, lot.quantity)
             budgetLeft -= lot.buyCost
@@ -284,15 +284,24 @@ class RouteSearch(
         if (destQuote.unitSellPrice - sourceQuote.unitBuyPrice <= 0f) return reject("no_margin")
 
         val maxByCapacity = logistics.unitsFor(commodity)
-        // An upper bound: the price per unit only rises with the quantity bought.
-        val maxByBudget = (budget / sourceQuote.unitBuyPrice).toInt()
         val maxForMarketSize = sizeCap(min(source.size, dest.size))
-        val maxQuantity = minOf(maxByCapacity, maxByBudget, maxForMarketSize, sourceLeft(source, c, flow), destLeft(dest, c, flow))
-        if (maxQuantity <= 0) return reject("no_quantity")
+        val capWithoutBudget = minOf(maxByCapacity, maxForMarketSize, sourceLeft(source, c, flow), destLeft(dest, c, flow))
+        if (capWithoutBudget <= 0) return reject("no_quantity")
 
-        fun buy(q: Int) = prices.buyTotal(source.id, c, q)
-        fun margin(q: Int) = prices.sellTotal(dest.id, c, q) - buy(q)
+        val priorBuy = flow.excessUsed(source.id, c)
+        val priorSell = flow.deficitUsed(dest.id, c)
+        fun buy(q: Int) = prices.buyTotal(source.id, c, q, priorBuy)
+        fun sell(q: Int) = prices.sellTotal(dest.id, c, q, priorSell)
+        fun margin(q: Int) = sell(q) - buy(q)
         fun clearsPriceMargin(q: Int) = margin(q) >= buy(q) * settings.priceTradeMinMargin
+
+        val unitBuy = if (priorBuy > 0) max(buy(1), sourceQuote.unitBuyPrice) else sourceQuote.unitBuyPrice
+        val unitSell = if (priorSell > 0) sell(1) else destQuote.unitSellPrice
+        if (unitSell - unitBuy <= 0f) return reject("no_margin")
+        // An upper bound: the price per unit only rises with the quantity bought.
+        val maxByBudget = (budget / unitBuy).toInt()
+        val maxQuantity = min(capWithoutBudget, maxByBudget)
+        if (maxQuantity <= 0) return reject("over_budget")
 
         var quantity = QuantitySearch.peak(maxQuantity, ::margin)
         if (margin(quantity) <= 0f) return reject("no_trade_margin")
@@ -305,18 +314,20 @@ class RouteSearch(
             quantity = max(priceTraded, min(quantity, imbalance))
             if (quantity <= 0) return reject("thin_price_margin")
         }
-        return Lot(c, quantity, buy(quantity), prices.sellTotal(dest.id, c, quantity), sourceQuote.blackMarket, destQuote.blackMarket)
+        return Lot(c, quantity, buy(quantity), sell(quantity), sourceQuote.blackMarket, destQuote.blackMarket)
     }
 
     /** [lot] cut down to [maxUnits] and [budget]. Below its peak a lot earns less the smaller it is, so the largest that fits is best. */
-    private fun shrink(commodity: CommodityInfo, trip: Trip, lot: Lot, maxUnits: Int, budget: Float): Lot? {
+    private fun shrink(commodity: CommodityInfo, trip: Trip, lot: Lot, maxUnits: Int, budget: Float, flow: FlowUsage): Lot? {
         if (lot.quantity <= maxUnits && lot.buyCost <= budget) return lot
         val c = commodity.id
-        fun buy(q: Int) = prices.buyTotal(trip.source.id, c, q)
+        val priorBuy = flow.excessUsed(trip.source.id, c)
+        val priorSell = flow.deficitUsed(trip.dest.id, c)
+        fun buy(q: Int) = prices.buyTotal(trip.source.id, c, q, priorBuy)
         var quantity = min(lot.quantity, maxUnits)
         if (quantity > 0 && buy(quantity) > budget) quantity = QuantitySearch.largest(quantity) { buy(it) <= budget }
         if (quantity <= 0) return null
-        return lot.copy(quantity = quantity, buyCost = buy(quantity), sellRevenue = prices.sellTotal(trip.dest.id, c, quantity))
+        return lot.copy(quantity = quantity, buyCost = buy(quantity), sellRevenue = prices.sellTotal(trip.dest.id, c, quantity, priorSell))
     }
 
     /** 1 plus the bonuses for buying where [c] is in excess and selling where it is short. */
@@ -343,24 +354,25 @@ class RouteSearch(
     private fun sizeCap(size: Int): Int = size * size * settings.quantityQuadratic + size * settings.quantityLinear
 
     private fun excessLeft(m: MarketView, c: String, flow: FlowUsage): Int =
-        (m.allowedQuote(c)?.excess ?: 0).coerceAtLeast(0) - flow.excessUsed(m.id, c)
+        ((m.allowedQuote(c)?.excess ?: 0) - flow.excessUsed(m.id, c)).coerceAtLeast(0)
 
     private fun deficitLeft(m: MarketView, c: String, flow: FlowUsage): Int =
-        (m.allowedQuote(c)?.deficit ?: 0).coerceAtLeast(0) - flow.deficitUsed(m.id, c)
+        ((m.allowedQuote(c)?.deficit ?: 0) - flow.deficitUsed(m.id, c)).coerceAtLeast(0)
 
     private fun sourceLeft(m: MarketView, c: String, flow: FlowUsage): Int {
         val quote = m.allowedQuote(c) ?: return 0
-        val shelf = quote.shelf - flow.reserved(m.id, c)
+        val shelf = (quote.shelf - flow.reserved(m.id, c)).coerceAtLeast(0)
         if (shelf <= 0) return 0
-        val excess = excessLeft(m, c, flow)
-        val priceTrade = !settings.imbalancesOnly && quote.supplied && flow.excessUsed(m.id, c) == 0
-        return min(shelf, if (priceTrade) max(excess, sizeCap(m.size)) else excess)
+        val cap = if (!settings.imbalancesOnly && quote.supplied) max(quote.excess.coerceAtLeast(0), sizeCap(m.size))
+        else quote.excess.coerceAtLeast(0)
+        return min(shelf, (cap - flow.excessUsed(m.id, c)).coerceAtLeast(0))
     }
 
     private fun destLeft(m: MarketView, c: String, flow: FlowUsage): Int {
-        val fromDeficit = deficitLeft(m, c, flow)
-        if (settings.imbalancesOnly || m.allowedQuote(c)?.demanded != true || flow.deficitUsed(m.id, c) > 0) return fromDeficit
-        return maxOf(fromDeficit, sizeCap(m.size))
+        val quote = m.allowedQuote(c) ?: return 0
+        val cap = if (!settings.imbalancesOnly && quote.demanded) max(quote.deficit.coerceAtLeast(0), sizeCap(m.size))
+        else quote.deficit.coerceAtLeast(0)
+        return (cap - flow.deficitUsed(m.id, c)).coerceAtLeast(0)
     }
 
     private fun topDestinations(candidates: List<MarketView>, c: String, flow: FlowUsage): List<MarketView> =

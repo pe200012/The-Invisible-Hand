@@ -5,7 +5,7 @@ theinvisiblehand.core.dispatch.DispatchRecord: id requestedAt stage +mode fleetI
 theinvisiblehand.core.autotrade.AgentPhase = STAGING OFFLOADING EVALUATING IDLE RELOCATING TO_SOURCE TO_DEST
 theinvisiblehand.core.autotrade.PlannedLeg: sourceId destId expectedRevenue expectedNetProfit estimatedDays +lots commodityId quantity expectedBuyCost
 theinvisiblehand.core.autotrade.PlannedLot: commodityId quantity buyCost +blackMarketBuy +blackMarketSale
-theinvisiblehand.core.autotrade.IdleReason = NO_ROUTE CLAIMED_BY_OTHERS NO_MARKETS
+theinvisiblehand.core.autotrade.IdleReason = NO_ROUTE CLAIMED_BY_OTHERS BUDGET_CLAIMED MARKET_CLAIMED NO_MARKETS
 theinvisiblehand.core.autotrade.RecentTrade: marketId commodityId quantity sale timestamp
 theinvisiblehand.core.autotrade.TradeHistoryEntry: timestamp commodityId sourceName destName quantity revenue profit +blackMarketBuy +blackMarketSale
 theinvisiblehand.core.dispatch.DispatchStage = PENDING_SPAWN INTERCEPTING AWAITING_ORDERS TRAVELING RETURNING STANDING_DOWN TO_SITE ORPHANED DROPPING

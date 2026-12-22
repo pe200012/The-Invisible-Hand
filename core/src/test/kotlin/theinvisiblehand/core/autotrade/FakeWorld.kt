@@ -71,6 +71,7 @@ class FakeWorld(var settings: TIHSettings = TIHSettings.DEFAULTS) : GameClock, T
     val trades = ArrayList<CommodityTrade>()
     var onRefresh: (String) -> Unit = {}
     var snapshotInvalidations = 0
+    var priceModel: PriceModel? = null
 
     fun market(id: String, system: String = "sys_$id", x: Float, y: Float = 0f, size: Int = 6): Market =
         Market(id, system, x, y, size).also { markets[id] = it }
@@ -102,7 +103,7 @@ class FakeWorld(var settings: TIHSettings = TIHSettings.DEFAULTS) : GameClock, T
 
     override fun unitCosts(): UnitCosts = UnitCosts(supplies = 100f, fuel = 25f)
 
-    override fun prices(): PriceModel = object : PriceModel {
+    override fun prices(): PriceModel = priceModel ?: object : PriceModel {
         override fun buyTotal(marketId: String, commodityId: String, quantity: Int): Float =
             (markets[marketId]?.quotes?.get(commodityId)?.unitBuyPrice ?: 0f) * quantity
 

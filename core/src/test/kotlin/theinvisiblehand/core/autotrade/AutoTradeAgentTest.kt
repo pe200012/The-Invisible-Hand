@@ -100,7 +100,7 @@ class AutoTradeAgentTest {
             sim.step()
             assertEquals(180, first.leg!!.lots.single().quantity)
             assertEquals(120, second.leg!!.lots.single().quantity)
-            assertEquals(IdleReason.CLAIMED_BY_OTHERS, third.idleReason)
+            assertEquals(IdleReason.MARKET_CLAIMED, third.idleReason)
             sim.step()
             assertEquals(300f, world.trades.sumOf { it.quantity.toDouble() }.toFloat())
             assertEquals(0, sim.coordinator.flowFor("other").reserved("a", "food"))
@@ -318,12 +318,20 @@ class AutoTradeAgentTest {
             market("b", x = 2f)
             quote("a", "food", buy = 10f, sell = 8f, supplied = true)
             quote("b", "food", buy = 30f, sell = 25f, demanded = true)
+            // First leg peaks at 375 units where the marginal margin hits zero, so another trade cannot clear until prices refresh.
+            priceModel = object : theinvisiblehand.core.trade.PriceModel {
+                override fun buyTotal(marketId: String, commodityId: String, quantity: Int) =
+                    10f * quantity + 0.01f * quantity * quantity
+                override fun sellTotal(marketId: String, commodityId: String, quantity: Int) =
+                    25f * quantity - 0.01f * quantity * quantity
+            }
         }
         val sim = Simulation(world)
         val agent = sim.add(FakeFleet("f1", world, x = 0f))
 
         sim.run(3) // buy at "a", sell at "b", then plan again a day after the trades
         assertEquals(AgentPhase.IDLE, agent.phase)
+        assertEquals(IdleReason.MARKET_CLAIMED, agent.idleReason)
 
         sim.step(days = 3f) // more than three days after both trades
         sim.step()
@@ -655,21 +663,33 @@ class AutoTradeAgentTest {
     }
 
     @Test
-    fun `second fleet waits when the first holds the market flow and budget`() {
-        val world = foodRun().apply { wallet = 6_000f }
+    fun `second fleet distinguishes budget contention from market contention`() {
+        val world = foodRun().apply { wallet = 3_000f }
         val sim = Simulation(world)
-        val first = sim.add(FakeFleet("f1", world, x = 4f)) // plans first, buys at "a" one step later
+        val first = sim.add(FakeFleet("f1", world, x = 4f)) // buys 300 of 500 food, exhausting the 3,000 budget
         val second = sim.add(FakeFleet("f2", world, x = 0f))
 
         sim.run(2)
 
         assertEquals(AgentPhase.TO_DEST, first.phase)
         assertEquals(AgentPhase.IDLE, second.phase)
-        assertEquals(IdleReason.CLAIMED_BY_OTHERS, second.idleReason)
+        assertEquals(IdleReason.BUDGET_CLAIMED, second.idleReason)
+
+        // When the first fleet takes both the budget and all remaining market flow, both constraints block.
+        val tight = foodRun().apply {
+            wallet = 3_000f
+            quote("a", "food", buy = 10f, sell = 8f, excess = 300, shelf = 300)
+            quote("b", "food", buy = 30f, sell = 25f, deficit = 300)
+        }
+        val tightSim = Simulation(tight)
+        tightSim.add(FakeFleet("f1", tight, x = 4f))
+        val blocked = tightSim.add(FakeFleet("f2", tight, x = 0f))
+        tightSim.run(2)
+        assertEquals(IdleReason.CLAIMED_BY_OTHERS, blocked.idleReason)
     }
 
     @Test
-    fun `queued legs are claimed so other fleets plan around them`() {
+    fun `only the current leg is claimed so queued hops do not block other fleets`() {
         val world = foodRun().apply {
             market("c", x = 4f)
             quote("b", "metals", buy = 20f, sell = 15f, excess = 300)
@@ -683,10 +703,65 @@ class AutoTradeAgentTest {
         val coordinator = TradeCoordinator({ sim.agents.values.map { it.first } }, world, { world.settings }, world)
         val flow = coordinator.flowFor("f2")
         assertEquals("b", first.leg?.destId)
-        assertEquals(300, flow.excessUsed("b", "metals"))
-        assertEquals(300, flow.reserved("b", "metals"))
-        assertEquals(300, flow.deficitUsed("c", "metals"))
-        assertEquals(0, coordinator.flowFor("f1").excessUsed("b", "metals"))
+        assertEquals(500, flow.deficitUsed("b", "food"))
+        assertEquals(0, flow.excessUsed("b", "metals"))
+        assertEquals(0, flow.reserved("b", "metals"))
+        assertEquals(0, flow.deficitUsed("c", "metals"))
+    }
+
+    @Test
+    fun `recent trade claims stay in full until the stale-price window expires`() {
+        val world = foodRun()
+        val sim = Simulation(world)
+        sim.add(FakeFleet("f1", world, x = 0f))
+
+        sim.step() // buys 500 food at "a" at t = 0
+        assertEquals(500, sim.coordinator.flowFor("f2").excessUsed("a", "food"))
+
+        world.advanceDays(AutoTradeAgent.RECENT_TRADE_DAYS - 0.5f)
+        assertEquals(500, sim.coordinator.flowFor("f2").excessUsed("a", "food"))
+
+        world.advanceDays(0.5f)
+        assertEquals(0, sim.coordinator.flowFor("f2").excessUsed("a", "food"))
+    }
+
+    @Test
+    fun `fleet blocked by market claims relocates after waiting while budget-blocked fleet stays put`() {
+        fun setup(budgetBlocked: Boolean): Triple<Simulation, FakeFleet, AutoTradeAgent> {
+            val world = foodRun().apply {
+                settings = settings.copy(
+                    coordination = settings.coordination.copy(planningSlotSpacingDays = 0f),
+                    idle = settings.idle.copy(relocateAfterDays = 5f, relocationRadiusLy = 10f),
+                )
+                if (budgetBlocked) wallet = 3_000f
+                else {
+                    quote("a", "food", buy = 10f, sell = 8f, excess = 300, shelf = 300)
+                    quote("b", "food", buy = 30f, sell = 25f, deficit = 300)
+                }
+                market("far", system = "sys_far", x = 5f, size = 8)
+            }
+            val sim = Simulation(world)
+            val firstFleet = FakeFleet("f1", world, x = 4f)
+            sim.add(firstFleet)
+            val second = sim.add(FakeFleet("f2", world, x = 0f))
+            return Triple(sim, firstFleet, second)
+        }
+
+        val (marketSim, marketFirst, marketBlocked) = setup(budgetBlocked = false)
+        marketSim.run(2)
+        assertEquals(IdleReason.MARKET_CLAIMED, marketBlocked.idleReason)
+        marketFirst.stuck = true // keep the first fleet in transit holding the claim
+        marketSim.world.advanceDays(5f)
+        marketSim.step()
+        assertEquals(AgentPhase.RELOCATING, marketBlocked.phase)
+
+        val (budgetSim, budgetFirst, budgetBlocked) = setup(budgetBlocked = true)
+        budgetSim.run(2)
+        assertEquals(IdleReason.BUDGET_CLAIMED, budgetBlocked.idleReason)
+        budgetFirst.stuck = true // keep the first fleet in transit holding the budget
+        budgetSim.world.advanceDays(5f)
+        budgetSim.step()
+        assertEquals(AgentPhase.IDLE, budgetBlocked.phase)
     }
 
     @Test

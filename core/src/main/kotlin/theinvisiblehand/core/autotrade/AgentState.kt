@@ -28,8 +28,13 @@ enum class AgentPhase {
     TO_DEST,
 }
 
-/** Why planning failed. [CLAIMED_BY_OTHERS]: a route exists, but other fleets hold the budget or market flow it needs. */
-enum class IdleReason { NO_ROUTE, CLAIMED_BY_OTHERS, NO_MARKETS }
+/**
+ * Why planning failed.
+ * - [BUDGET_CLAIMED]: a route exists once the shared budget frees up.
+ * - [MARKET_CLAIMED]: a route exists once other fleets' stock or market claims clear.
+ * - [CLAIMED_BY_OTHERS]: both budget and market claims block the routes (also kept for older saves).
+ */
+enum class IdleReason { NO_ROUTE, CLAIMED_BY_OTHERS, BUDGET_CLAIMED, MARKET_CLAIMED, NO_MARKETS }
 
 /** One commodity of a leg. [buyCost] is the expected price until the purchase, and the price paid after it. */
 data class PlannedLot(

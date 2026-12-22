@@ -147,16 +147,11 @@ class AutoTradeAgent(
     }
 
     /**
-     * Market flow this agent's whole plan claims: the current leg and the legs queued after it, so that
-     * other fleets planning now do not pick the same trades. Only the current leg reserves budget, see
-     * [commitment]; queued legs are paid from the proceeds of the ones before them.
+     * Market flow this agent's current leg claims, so other fleets planning now account for its stock
+     * and price impact. Queued legs are left unclaimed: they are farther out and may be replanned
+     * before the fleet reaches them.
      */
-    fun flowClaims(): List<Commitment> {
-        val current = commitment() ?: return emptyList()
-        return listOf(current) + queued.map {
-            Commitment(fleetId, it.sourceId, it.destId, it.goods(), it.buyCost, paidCost = 0f)
-        }
-    }
+    fun flowClaims(): List<Commitment> = listOfNotNull(commitment())
 
     /** This fleet's trades whose market impact the game's prices may not show yet. */
     fun recentTrades(clock: GameClock): List<RecentTrade> =
@@ -264,11 +259,25 @@ class AutoTradeAgent(
             return
         }
         ctx.diagnosticsLog(fleet, diagnostics)
-        val unconstrained = ctx.coordinator.credits() * ctx.settings.search.creditsUsageFraction
-        // A plan exists exactly when a first leg exists, so one search answers "would it work without the others?".
-        val claimed = (budget < unconstrained || flow.hasReservations()) &&
-            search.candidates(SearchOrigin.Fleet, unconstrained, FlowUsage(), limit = 1).isNotEmpty()
-        becomeIdle(fleet, ctx, if (claimed) IdleReason.CLAIMED_BY_OTHERS else IdleReason.NO_ROUTE)
+        val unconstrained = ctx.ledger.credits().coerceAtLeast(0f) * ctx.settings.search.creditsUsageFraction
+        becomeIdle(fleet, ctx, diagnoseIdle(search, budget, unconstrained, flow))
+    }
+
+    private fun diagnoseIdle(search: RouteSearch, budget: Float, unconstrained: Float, flow: FlowUsage): IdleReason {
+        val budgetTight = budget < unconstrained
+        val flowTight = flow.hasClaims()
+        if (!budgetTight && !flowTight) return IdleReason.NO_ROUTE
+        // A plan exists exactly when a first leg exists. Check each constraint on its own first.
+        val withoutBudgetLimit = budgetTight && search.candidates(SearchOrigin.Fleet, unconstrained, flow, limit = 1).isNotEmpty()
+        val withoutFlowClaims = flowTight && search.candidates(SearchOrigin.Fleet, budget, FlowUsage(), limit = 1).isNotEmpty()
+        return when {
+            withoutBudgetLimit && withoutFlowClaims -> IdleReason.CLAIMED_BY_OTHERS
+            withoutBudgetLimit -> IdleReason.BUDGET_CLAIMED
+            withoutFlowClaims -> IdleReason.MARKET_CLAIMED
+            budgetTight && flowTight && search.candidates(SearchOrigin.Fleet, unconstrained, FlowUsage(), limit = 1).isNotEmpty() ->
+                IdleReason.CLAIMED_BY_OTHERS
+            else -> IdleReason.NO_ROUTE
+        }
     }
 
     private fun relocate(fleet: TradeFleet, ctx: AgentContext) {
@@ -513,7 +522,7 @@ class AutoTradeAgent(
         val idle = ctx.settings.idle
         return idle.relocationEnabled &&
             idleMarket(fleet, ctx) == null &&
-            idleReason == IdleReason.NO_ROUTE &&
+            (idleReason == IdleReason.NO_ROUTE || idleReason == IdleReason.MARKET_CLAIMED) &&
             ctx.clock.daysSinceOrInfinity(idleSince) >= idle.relocateAfterDays
     }
 

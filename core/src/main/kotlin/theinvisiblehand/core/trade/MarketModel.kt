@@ -79,6 +79,22 @@ interface TravelModel {
 interface PriceModel {
     fun buyTotal(marketId: String, commodityId: String, quantity: Int): Float
     fun sellTotal(marketId: String, commodityId: String, quantity: Int): Float
+
+    /** Cost of [quantity] units after [prior] units are already claimed or recently bought at this market. */
+    fun buyTotal(marketId: String, commodityId: String, quantity: Int, prior: Int): Float {
+        if (quantity <= 0) return 0f
+        if (prior <= 0) return buyTotal(marketId, commodityId, quantity)
+        val marginal = buyTotal(marketId, commodityId, prior + quantity) - buyTotal(marketId, commodityId, prior)
+        return maxOf(marginal, buyTotal(marketId, commodityId, quantity))
+    }
+
+    /** Proceeds of [quantity] units after [prior] units are already claimed or recently sold at this market. */
+    fun sellTotal(marketId: String, commodityId: String, quantity: Int, prior: Int): Float {
+        if (quantity <= 0) return 0f
+        if (prior <= 0) return sellTotal(marketId, commodityId, quantity)
+        val marginal = sellTotal(marketId, commodityId, prior + quantity) - sellTotal(marketId, commodityId, prior)
+        return minOf(marginal, sellTotal(marketId, commodityId, quantity)).coerceAtLeast(0f)
+    }
 }
 
 /** Pending purchases reserve shelf stock. Recent purchases only claim flow, as the goods are already gone. */
@@ -90,6 +106,8 @@ class FlowUsage private constructor(
     constructor() : this(HashMap(), HashMap(), HashMap())
 
     fun hasReservations() = reserved.isNotEmpty()
+
+    fun hasClaims() = reserved.isNotEmpty() || excessUsed.isNotEmpty() || deficitUsed.isNotEmpty()
 
     fun reserved(marketId: String, commodityId: String): Int = reserved[key(marketId, commodityId)] ?: 0
 
