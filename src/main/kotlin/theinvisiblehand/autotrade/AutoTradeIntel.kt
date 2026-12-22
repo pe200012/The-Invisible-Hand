@@ -18,6 +18,7 @@ import theinvisiblehand.core.autotrade.AutoTradeAgent
 import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.Fleets
 import theinvisiblehand.game.IntelEnding
+import theinvisiblehand.game.NexBridge
 import theinvisiblehand.game.StarsectorTradeMarkets
 import theinvisiblehand.text.Text
 import java.awt.Color
@@ -91,6 +92,20 @@ class AutoTradeIntel(val fleetId: String, fleetName: String) : BaseIntelPlugin()
 
         heading(info, "intel.section.status")
         info.addPara(ActivityText.forAgent(a), opad)
+        if (a.phase == AgentPhase.IDLE) {
+            a.lastDiagnostics?.takeIf { it.pairsChecked > 0 }?.let { diag ->
+                val topReasons = diag.rejections.entries
+                    .filter { it.key in DIAGNOSTIC_REASON_KEYS && it.value > 0 }
+                    .sortedByDescending { it.value }
+                    .take(2)
+                if (topReasons.isNotEmpty()) {
+                    val reasons = topReasons.joinToString(Text.get("intel.diag.joiner")) { (key, count) ->
+                        Text.format("intel.diag.item", count, Text.get("intel.diag.reason.$key"))
+                    }
+                    Text.para(info, pad, "intel.diag.summary", listOf(diag.pairsChecked to h, reasons to Misc.getGrayColor()))
+                }
+            }
+        }
         val blackLots = a.leg?.lots.orEmpty().filter {
             when (a.phase) {
                 AgentPhase.TO_SOURCE -> it.blackMarketBuy
@@ -137,9 +152,20 @@ class AutoTradeIntel(val fleetId: String, fleetName: String) : BaseIntelPlugin()
             Text.para(info, pad, "intel.bestTrade", Text.commodityName(it.commodityId), source, dest, Text.credits(it.profit))
         }
         val history = a.tradeHistory
-        a.averageProfit(CampaignClock)?.let {
+        val avg = a.averageProfit(CampaignClock)
+        avg?.let {
             val color = if (it.perDay >= 0f) h else Misc.getNegativeHighlightColor()
             Text.para(info, pad, "intel.profitPerDay", listOf(it.days to h, Text.credits(it.perDay) to color))
+        }
+        if (fleet != null) {
+            NexBridge.estimatedMonthlyUpkeep(fleet)?.let { upkeep ->
+                Text.para(info, pad, "intel.monthlyUpkeep", Text.credits(upkeep))
+                if (avg != null) {
+                    val estNet = avg.perDay * 30f - upkeep
+                    val netColor = if (estNet >= 0f) Misc.getPositiveHighlightColor() else Misc.getNegativeHighlightColor()
+                    Text.para(info, pad, "intel.monthlyNet", listOf(Text.credits(estNet) to netColor))
+                }
+            }
         }
         history.groupingBy { it.commodityId }.eachCount().maxByOrNull { it.value }?.let { (id, count) ->
             Text.para(info, pad, "intel.mostTraded", Text.commodityName(id), count)
@@ -231,6 +257,18 @@ class AutoTradeIntel(val fleetId: String, fleetName: String) : BaseIntelPlugin()
         private const val HEADER_FONT = Fonts.ORBITRON_20AA
         private const val MIN_ROUTE_SHARE = 0.35f
         private const val MIN_COMMODITY_SHARE = 0.15f
+
+        private val DIAGNOSTIC_REASON_KEYS = setOf(
+            "below_min_profit",
+            "thin_for_trip_length",
+            "over_budget",
+            "capital_cost",
+            "no_quantity",
+            "no_margin",
+            "no_trade_margin",
+            "thin_price_margin",
+            "negative_net_profit",
+        )
 
         /**
          * The tags Nexerelin files task groups under, so trade fleets are listed next to them. Read once:

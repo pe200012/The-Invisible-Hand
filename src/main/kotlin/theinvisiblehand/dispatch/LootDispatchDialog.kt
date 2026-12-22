@@ -14,6 +14,7 @@ import com.fs.starfarer.api.ui.Alignment
 import com.fs.starfarer.api.ui.TooltipMakerAPI
 import com.fs.starfarer.api.util.Misc
 import org.lwjgl.input.Keyboard
+import theinvisiblehand.autotrade.AutoTradeManager
 import theinvisiblehand.config.ModSettings
 import theinvisiblehand.core.dispatch.BestRouteCheck
 import theinvisiblehand.core.dispatch.CacheCost
@@ -26,6 +27,7 @@ import theinvisiblehand.core.dispatch.DispatchMenuState
 import theinvisiblehand.core.dispatch.DispatchMode
 import theinvisiblehand.core.dispatch.DispatchRules
 import theinvisiblehand.core.dispatch.MarketChoice
+import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.PlayerTreasury
@@ -181,11 +183,20 @@ class LootDispatchDialog(
         }
     }
 
+    private fun activeTradeRate(c: Carrier): Float? {
+        if (c !is Carrier.TaskGroup || !c.trading) return null
+        return AutoTradeManager.get().agent(c.fleet.id)?.averageProfit(CampaignClock)?.perDay?.takeIf { it > 0f }
+    }
+
     private fun carrierTerms(c: Carrier): String {
         val room = Text.format("dispatch.carrier.room", DispatchText.room(c.room()))
         val terms = when (c) {
             is Carrier.Courier -> Text.format("dispatch.carrier.courierTerms", percent(c.feeRate))
-            is Carrier.TaskGroup -> Text.get(if (c.trading) "dispatch.carrier.tradingGroupTerms" else "dispatch.carrier.groupTerms")
+            is Carrier.TaskGroup -> {
+                val base = Text.get(if (c.trading) "dispatch.carrier.tradingGroupTerms" else "dispatch.carrier.groupTerms")
+                val rate = activeTradeRate(c)
+                if (rate != null) base + "\n" + Text.format("dispatch.carrier.tradingRate", Text.credits(rate)) else base
+            }
         }
         return "$room\n\n$terms"
     }
@@ -423,6 +434,12 @@ class LootDispatchDialog(
                     Text.para(info, LINE, "dispatch.dialog.estimatedProfit", listOf(Text.credits(choice.estimatedProfit) to netColor(choice.estimatedProfit)))
                 } else if (state.mode == DispatchMode.SELL) {
                     warnings += Text.get("dispatch.dialog.targetBuysNothing")
+                }
+            }
+            activeTradeRate(c)?.let { rate ->
+                val missed = rate * tripDays(c, market.primaryEntity)
+                if (missed > 0f) {
+                    Text.para(info, LINE, "dispatch.dialog.opportunityCost", listOf(Text.credits(missed) to Misc.getHighlightColor()))
                 }
             }
         }

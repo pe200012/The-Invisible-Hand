@@ -109,6 +109,11 @@ class AutoTradeAgent(
     @Transient
     private var lastOpportunityCheck: Long = NEVER
 
+    /** Latest search diagnostics when planning failed; cleared once a new plan succeeds. */
+    @Transient
+    var lastDiagnostics: SearchDiagnostics? = null
+        private set
+
     /** Trades of the last few days, which still count as claims; see [RECENT_TRADE_DAYS]. */
     private var recentTrades: MutableList<RecentTrade> = ArrayList()
 
@@ -275,9 +280,11 @@ class AutoTradeAgent(
             ?: (if (shadowPrice > 0f) plan(baseSearch, baseSearch, ctx, share, flow, diagnostics) else null)
             ?: (if (share < budget) plan(baseSearch, baseSearch, ctx, budget, flow, diagnostics) else null)
         if (plan != null) {
+            lastDiagnostics = null
             startPlan(fleet, ctx, plan)
             return
         }
+        lastDiagnostics = diagnostics
         ctx.diagnosticsLog(fleet, diagnostics)
         val unconstrained = ctx.coordinator.unconstrainedBudget()
         becomeIdle(fleet, ctx, diagnoseIdle(baseSearch, ctx, budget, unconstrained, flow))

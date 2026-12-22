@@ -1,13 +1,18 @@
 package theinvisiblehand.game
 
+import com.fs.starfarer.api.Global
 import com.fs.starfarer.api.campaign.CampaignFleetAPI
 import com.fs.starfarer.api.campaign.SectorEntityToken
 import com.fs.starfarer.api.campaign.econ.MonthlyReport
 import com.fs.starfarer.api.campaign.econ.MonthlyReport.FDNode
+import com.fs.starfarer.api.impl.campaign.ids.Commodities
+import com.fs.starfarer.api.util.Misc
 import exerelin.campaign.intel.specialforces.PlayerSpecialForcesIntel
 import exerelin.campaign.intel.specialforces.SpecialForcesIntel
 import exerelin.campaign.intel.specialforces.SpecialForcesRouteAI.SpecialForcesTask
 import exerelin.campaign.intel.specialforces.SpecialForcesRouteAI.TaskType
+import exerelin.utilities.NexConfig
+import exerelin.utilities.NexUtilsFleet
 import theinvisiblehand.AutoTradeTask
 import theinvisiblehand.dispatch.LootHaulTask
 import theinvisiblehand.procurement.ProcurementTask
@@ -37,6 +42,24 @@ object NexBridge {
             node.icon = group.faction.crest
         }
         return node
+    }
+
+    /**
+     * Estimates a player task group's fixed monthly upkeep (excluding variable hyperspace fuel), mirroring
+     * PlayerSpecialForcesIntel.processCosts(). Returns null for non-STG fleets or if Nex APIs fail.
+     */
+    fun estimatedMonthlyUpkeep(fleet: CampaignFleetAPI): Float? {
+        if (intel(fleet) !is PlayerSpecialForcesIntel) return null
+        return runCatching {
+            val settings = Global.getSettings()
+            val mult = NexConfig.specialForcesMaintMult
+            val commanderFee = settings.getFloat("officerSalaryBase") * 5f
+            val officers = fleet.fleetData.officersCopy.sumOf { Misc.getOfficerSalary(it.person).toDouble() }.toFloat() * mult
+            val crew = fleet.fleetData.minCrew * settings.getInt("crewSalary").toFloat() * mult
+            val suppliesBasePrice = settings.getCommoditySpec(Commodities.SUPPLIES)?.basePrice ?: 30f
+            val supplies = NexUtilsFleet.getTrueMonthlyMaintenanceCost(fleet) * suppliesBasePrice * mult
+            commanderFee + officers + crew + supplies
+        }.getOrNull()
     }
 
     /** True while the group's current Nexerelin task is ours, i.e. the player has not given it another order. */

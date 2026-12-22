@@ -1175,4 +1175,23 @@ class AutoTradeAgentTest {
         assertEquals(3, agent.tradesCompleted)
         assertNull(agent.bestTrade)
     }
+
+    @Test
+    fun `lastDiagnostics is recorded on planning failure and cleared once a route is found`() {
+        val world = foodRun()
+        world.settings = TIHSettings.DEFAULTS.let { it.copy(search = it.search.copy(minProfitPerDay = 5_000f)) }
+        val sim = Simulation(world)
+        val agent = sim.add(FakeFleet("f1", world, x = 0f))
+
+        sim.step()
+        assertEquals(AgentPhase.IDLE, agent.phase)
+        assertTrue((agent.lastDiagnostics?.pairsChecked ?: 0) > 0)
+        assertTrue((agent.lastDiagnostics?.rejections?.get("below_min_profit") ?: 0) > 0)
+
+        world.settings = TIHSettings.DEFAULTS
+        world.advanceDays(world.settings.coordination.replanCooldownDays + 1f)
+        sim.step()
+        assertEquals(AgentPhase.TO_DEST, agent.phase)
+        assertNull(agent.lastDiagnostics)
+    }
 }
