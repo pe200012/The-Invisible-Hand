@@ -117,9 +117,9 @@ class AutoTradeAgent(
     var lastDiagnostics: SearchDiagnostics? = null
         private set
 
-    /** True while executing an en-route relocation backhaul leg whose hurdle is incremental gain over empty travel. */
-    @Transient
-    private var isBackhaulLeg: Boolean = false
+    /** Relocation target while executing an en-route backhaul leg; null for normal legs and older saves. */
+    var backhaulTargetId: String? = null
+        private set
 
     /** Trades of the last few days, which still count as claims; see [RECENT_TRADE_DAYS]. */
     private var recentTrades: MutableList<RecentTrade> = ArrayList()
@@ -268,6 +268,7 @@ class AutoTradeAgent(
             return
         }
         lastPlanned = ctx.clock.now()
+        lastDiagnostics = null
 
         val markets = ctx.markets.snapshot()
         if (markets.size < 2) {
@@ -278,21 +279,29 @@ class AutoTradeAgent(
         val share = ctx.coordinator.planningBudgetFor(fleetId)
         val shadowPrice = ctx.coordinator.budgetShadowPrice(fleetId)
         val flow = ctx.coordinator.flowFor(fleetId)
-        val diagnostics = SearchDiagnostics()
         val baseSearch = newSearch(fleet, ctx)
         val firstHopSearch = if (shadowPrice > 0f) newSearch(fleet, ctx, shadowPrice) else baseSearch
         // Three-step ladder: drop the shadow price before widening the soft fair-share, so a low-ROI
         // route that fits the share does not take the whole pool away from waiting fleets.
-        val plan = plan(firstHopSearch, baseSearch, ctx, share, flow, diagnostics)
-            ?: (if (shadowPrice > 0f) plan(baseSearch, baseSearch, ctx, share, flow, diagnostics) else null)
-            ?: (if (share < budget) plan(baseSearch, baseSearch, ctx, budget, flow, diagnostics) else null)
+        var lastAttemptDiag = SearchDiagnostics()
+        val plan = plan(firstHopSearch, baseSearch, ctx, share, flow, lastAttemptDiag)
+            ?: (if (shadowPrice > 0f) {
+                SearchDiagnostics().also { lastAttemptDiag = it }.let { diag ->
+                    plan(baseSearch, baseSearch, ctx, share, flow, diag)
+                }
+            } else null)
+            ?: (if (share < budget) {
+                SearchDiagnostics().also { lastAttemptDiag = it }.let { diag ->
+                    plan(baseSearch, baseSearch, ctx, budget, flow, diag)
+                }
+            } else null)
         if (plan != null) {
             lastDiagnostics = null
             startPlan(fleet, ctx, plan)
             return
         }
-        lastDiagnostics = diagnostics
-        ctx.diagnosticsLog(fleet, diagnostics)
+        lastDiagnostics = lastAttemptDiag
+        ctx.diagnosticsLog(fleet, lastAttemptDiag)
         val unconstrained = ctx.coordinator.unconstrainedBudget()
         becomeIdle(fleet, ctx, diagnoseIdle(baseSearch, ctx, budget, unconstrained, flow))
     }
@@ -368,8 +377,15 @@ class AutoTradeAgent(
         val totalBuy = surviving.sumOf { it.second.toDouble() }.toFloat()
         val totalSell = surviving.sumOf { it.third.toDouble() }.toFloat()
         val liveNet = totalSell - totalBuy - remainingFuel
-        val liveOk = if (isBackhaulLeg) {
-            totalSell - totalBuy > 0f
+        val backhaulTarget = backhaulTargetId
+        val liveOk = if (backhaulTarget != null) {
+            val directLy = if (m.isAccessible(backhaulTarget)) travel.lyFromFleet(backhaulTarget) else Float.POSITIVE_INFINITY
+            if (directLy.isFinite() && directLy < RouteSearch.UNREACHABLE_LY) {
+                val directFuel = fleet.logistics().fuelPerLy * directLy * m.unitCosts().fuel
+                totalSell - totalBuy - (remainingFuel - directFuel) > 0f
+            } else {
+                liveNet > 0f
+            }
         } else {
             val minLivePerDay = searchSettings.minProfitPerDay * EXECUTION_MARGIN_FACTOR
             liveNet > 0f && (minLivePerDay <= 0f || liveNet / remainingDays >= minLivePerDay)
@@ -410,7 +426,7 @@ class AutoTradeAgent(
         val goods = bought.map { Goods(it.commodityId, it.quantity, it.blackMarketBuy) }
         ctx.events.emit(fleet, AgentEvent.Bought(l.sourceId, goods, cargoCost, firstOfRun = !madeFirstPurchase))
         madeFirstPurchase = true
-        isBackhaulLeg = false
+        backhaulTargetId = null
         phase = AgentPhase.TO_DEST
         fleet.travelTo(l.destId, Activity.Selling(current.commodities(), l.sourceId, l.destId))
     }
@@ -602,12 +618,12 @@ class AutoTradeAgent(
         continuationSearch = continuationSearch,
     )
 
-    private fun startPlan(fleet: TradeFleet, ctx: AgentContext, plan: TradePlan, backhaul: Boolean = false) {
+    private fun startPlan(fleet: TradeFleet, ctx: AgentContext, plan: TradePlan, backhaulTarget: String? = null) {
         val legs = plan.legs.map(PlannedLeg::of)
         leg = legs.first()
         legStartedAt = ctx.clock.now()
         queued = ArrayList(legs.drop(1))
-        isBackhaulLeg = backhaul
+        backhaulTargetId = backhaulTarget
         opportunityDropChecked = false
         giveUpCargo(ctx.ledger)
         idleReason = null
@@ -668,7 +684,7 @@ class AutoTradeAgent(
             val backhaul = newSearch(fleet, ctx).backhaulToward(target.id, ctx.settings.idle.relocationRadiusLy, budget, flow)
             if (backhaul != null) {
                 lastDiagnostics = null
-                startPlan(fleet, ctx, TradePlan(listOf(backhaul.leg), backhaul.riskScorePerDay), backhaul = true)
+                startPlan(fleet, ctx, TradePlan(listOf(backhaul.leg), backhaul.riskScorePerDay), backhaulTarget = target.id)
                 return
             }
         }
@@ -753,20 +769,30 @@ class AutoTradeAgent(
             reroute(fleet, ctx, reason)
             return
         }
+        val resumeRelocation = backhaulTargetId?.takeIf { ctx.markets.isAccessible(it) }
         ctx.events.emit(fleet, AgentEvent.Replanned(reason))
         ctx.markets.invalidateSnapshot()
         leg = null
         queued.clear()
-        isBackhaulLeg = false
+        backhaulTargetId = null
         opportunityDropChecked = false
         giveUpCargo(ctx.ledger)
-        enter(AgentPhase.EVALUATING, target = null)
+        if (resumeRelocation != null) {
+            idleReason = null
+            idleSince = NEVER
+            enter(AgentPhase.RELOCATING, target = resumeRelocation)
+            ctx.events.emit(fleet, AgentEvent.Relocating(resumeRelocation))
+            fleet.travelTo(resumeRelocation, Activity.Relocating(resumeRelocation))
+        } else {
+            enter(AgentPhase.EVALUATING, target = null)
+        }
     }
 
     private fun cargoLost(fleet: TradeFleet, ctx: AgentContext) {
         leg?.let { l -> ctx.events.emit(fleet, AgentEvent.CargoLost(l.lots.map { Goods(it.commodityId, it.quantity) }, cargoCost, costOnAccount)) }
         leg = null
         queued.clear()
+        backhaulTargetId = null
         opportunityDropChecked = false
         giveUpCargo(ctx.ledger)
         enter(AgentPhase.EVALUATING, target = null)
@@ -779,7 +805,7 @@ class AutoTradeAgent(
     fun stop(ledger: Ledger) {
         leg = null
         queued.clear()
-        isBackhaulLeg = false
+        backhaulTargetId = null
         opportunityDropChecked = false
         giveUpCargo(ledger)
     }

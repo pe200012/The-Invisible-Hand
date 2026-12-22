@@ -1409,4 +1409,125 @@ class AutoTradeAgentTest {
         assertEquals(IdleReason.NO_ROUTE, agent.idleReason)
         assertTrue(events.filterIsInstance<AgentEvent.Replanned>().isEmpty())
     }
+
+    @Test
+    fun `backhaul aborted when margin falls below remaining detour fuel resumes relocating to original target`() {
+        val world = FakeWorld().apply {
+            // Fleet starts at (0, 0). Relocation target "h" sits in the core cluster at (20, 0) (direct = 20 ly, fuel = 1,000).
+            // Source "s" sits at (10, 10) (~14.14 ly from fleet, ~14.14 ly from "h" -> total ~28.28 ly, fuel ~1,414, detour ~414).
+            market("outpost", system = "far", x = 0f, y = 0f)
+            market("s", system = "detour", x = 10f, y = 10f)
+            market("f", system = "core1", x = 20.5f, y = 0f, size = 4)
+            market("g", system = "core2", x = 21f, y = 0f, size = 4)
+            market("h", system = "core3", x = 20f, y = 0f, size = 8)
+            // Initial margin: 100 * (20 - 10) = 1,000 (> detour 414).
+            quote("s", "food", buy = 10f, sell = 8f, excess = 100, shelf = 100)
+            quote("h", "food", buy = 30f, sell = 20f, deficit = 100)
+            settings = settings.copy(
+                search = settings.search.copy(minProfitPerDay = 200f, minMarginPerDay = 0.001f),
+                idle = settings.idle.copy(relocateAfterDays = 10f, relocationRadiusLy = 5f),
+            )
+        }
+        val sim = Simulation(world)
+        val fleet = FakeFleet("f1", world, x = 0f, y = 0f).apply { stuck = true }
+        val agent = sim.add(fleet)
+
+        sim.step()
+        assertEquals(AgentPhase.IDLE, agent.phase)
+        world.advanceDays(10f)
+        sim.step()
+        assertEquals(AgentPhase.TO_SOURCE, agent.phase)
+        assertEquals("s", agent.leg?.sourceId)
+        assertEquals("h", agent.leg?.destId)
+        assertEquals("h", agent.backhaulTargetId)
+
+        // Margin drops to 600 (> detour 414, but net = 600 - 1414 = -814 < 0): backhaul keeps going.
+        world.quote("h", "food", buy = 30f, sell = 16f, deficit = 100)
+        sim.step()
+        assertEquals(AgentPhase.TO_SOURCE, agent.phase)
+        assertEquals("h", agent.backhaulTargetId)
+
+        // Margin drops to 200 (still > 0, clears relaxed unit margin guard, but < remaining detour fuel ~414).
+        world.quote("h", "food", buy = 30f, sell = 12f, deficit = 100)
+        sim.step()
+
+        assertEquals(AgentPhase.RELOCATING, agent.phase)
+        assertEquals("h", agent.targetMarketId)
+        assertNull(agent.leg)
+        assertNull(agent.backhaulTargetId)
+        assertEquals(AgentEvent.Relocating("h"), sim.eventsOf<AgentEvent.Relocating>().single())
+        assertTrue(world.trades.isEmpty())
+    }
+
+    @Test
+    fun `idle diagnostics deduplicate market pairs, keep only final fallback pass, and clear on NO_MARKETS`() {
+        val world = FakeWorld().apply {
+            wallet = 10_000f
+            market("a", x = 0f)
+            market("b", x = 2f)
+            // Two commodities on the same single market pair (a -> b), both failing minProfitPerDay across all 3 passes.
+            quote("a", "food", buy = 10f, sell = 8f, excess = 500)
+            quote("b", "food", buy = 30f, sell = 25f, deficit = 500)
+            quote("a", "metals", buy = 20f, sell = 18f, excess = 300)
+            quote("b", "metals", buy = 50f, sell = 45f, deficit = 300)
+            settings = settings.copy(
+                search = settings.search.copy(minProfitPerDay = 5_000f),
+                coordination = settings.coordination.copy(planningSlotSpacingDays = 0f),
+            )
+        }
+        val sim = Simulation(world)
+        // A legacy agent ties up 7,000 of 10,000 so shadowPrice > 0, and another waiting fleet forces share < budget.
+        val xs = com.thoughtworks.xstream.XStream(com.thoughtworks.xstream.io.xml.DomDriver()).apply {
+            ignoreUnknownElements()
+            com.thoughtworks.xstream.XStream.setupDefaultSecurity(this)
+            allowTypesByWildcard(arrayOf("theinvisiblehand.**"))
+        }
+        val holder = xs.fromXML(
+            """
+            <theinvisiblehand.core.autotrade.AutoTradeAgent>
+              <fleetId>holder</fleetId>
+              <phase>TO_DEST</phase>
+              <leg>
+                <sourceId>x</sourceId><destId>y</destId><commodityId>ore</commodityId><quantity>100</quantity>
+                <expectedBuyCost>7000.0</expectedBuyCost><expectedRevenue>9000.0</expectedRevenue>
+                <expectedNetProfit>2000.0</expectedNetProfit><estimatedDays>4.0</estimatedDays>
+              </leg>
+              <cargoCost>7000.0</cargoCost>
+            </theinvisiblehand.core.autotrade.AutoTradeAgent>
+            """.trimIndent(),
+        ) as AutoTradeAgent
+        sim.add(FakeFleet("holder", world, x = 0f).apply { stuck = true }, holder)
+        sim.paused += "holder"
+        sim.add(FakeFleet("waiter", world, x = 0f))
+        val probe = sim.add(FakeFleet("f2", world, x = 0f))
+
+        val diagEvents = ArrayList<theinvisiblehand.core.trade.SearchDiagnostics>()
+        val coord = TradeCoordinator(
+            agents = { sim.agents.values.map { it.first } },
+            clock = world,
+            settings = { world.settings },
+            ledger = world,
+            canPlan = { it !in sim.paused },
+        )
+        assertTrue(coord.budgetShadowPrice("f2") > 0f)
+        assertTrue(coord.planningBudgetFor("f2") < coord.budgetFor("f2"))
+        val ctx = AgentContext(world, world.settings, world, world, coord, { _, _ -> }, diagnosticsLog = { _, d -> diagEvents += d })
+        probe.tick(sim.agents.getValue("f2").second, ctx)
+
+        assertEquals(AgentPhase.IDLE, probe.phase)
+        assertEquals(1, diagEvents.single().pairsChecked)
+        assertEquals(1, probe.lastDiagnostics?.pairsChecked)
+        // Two commodities on one pair: at most 2 rejections (not 4 or 6 from stacked fallback passes).
+        val totalRejections = probe.lastDiagnostics!!.rejections.values.sum()
+        assertTrue(totalRejections in 1..2, "expected single-pass rejections, got ${probe.lastDiagnostics}")
+
+        // Dropping accessible markets below 2 must clear stale lastDiagnostics on NO_MARKETS.
+        world.markets.getValue("b").accessible = false
+        world.advanceDays(world.settings.coordination.replanCooldownDays + 1f)
+        probe.tick(sim.agents.getValue("f2").second, ctx)
+
+        assertEquals(AgentPhase.IDLE, probe.phase)
+        assertEquals(IdleReason.NO_MARKETS, probe.idleReason)
+        assertNull(probe.lastDiagnostics)
+    }
 }

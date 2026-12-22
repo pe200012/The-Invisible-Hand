@@ -60,7 +60,13 @@ sealed interface SearchOrigin {
 /** Why candidate pairs were rejected; logged when a fleet finds nothing to do. */
 class SearchDiagnostics {
     val rejections: MutableMap<String, Int> = LinkedHashMap()
+    private val checkedPairs: MutableSet<Pair<String, String>> = HashSet()
     var pairsChecked: Int = 0
+        private set
+
+    internal fun recordPair(sourceId: String, destId: String) {
+        if (checkedPairs.add(sourceId to destId)) pairsChecked++
+    }
 
     internal fun reject(reason: String) {
         rejections.merge(reason, 1) { a, b -> a + b }
@@ -241,7 +247,7 @@ class RouteSearch(
                 val toSourceDays = if (originMarket == null) travel.daysFromFleet(source.id) else 0f
                 val toSourceLy = if (originMarket == null) travel.lyFromFleet(source.id) else 0f
                 for (dest in dests) {
-                    diagnostics?.let { it.pairsChecked++ }
+                    diagnostics?.recordPair(source.id, dest.id)
                     if (source.id == dest.id) {
                         diagnostics?.reject("same_market")
                         continue

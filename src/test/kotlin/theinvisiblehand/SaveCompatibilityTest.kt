@@ -248,8 +248,35 @@ class SaveCompatibilityTest {
         assertEquals(AgentPhase.EVALUATING, agent.phase)
         assertNotNull(agent.tradeHistory)
         assertEquals(0.0, agent.blackMarketSales)
+        assertEquals(null, agent.backhaulTargetId)
         assertEquals(DispatchStage.STANDING_DOWN, record.stage)
         assertEquals(0, record.manifestUnits())
+    }
+
+    @Test
+    fun `backhaulTargetId survives save and load and defaults to null in older saves`() {
+        val xs = gameLikeXStream()
+        val withTarget = xs.fromXML(
+            """
+            <theinvisiblehand.core.autotrade.AutoTradeAgent>
+              <fleetId>f</fleetId>
+              <phase>TO_SOURCE</phase>
+              <backhaulTargetId>jangala</backhaulTargetId>
+            </theinvisiblehand.core.autotrade.AutoTradeAgent>
+            """.trimIndent(),
+        ) as AutoTradeAgent
+        val roundTrip = xs.fromXML(xs.toXML(withTarget)) as AutoTradeAgent
+        assertEquals("jangala", roundTrip.backhaulTargetId)
+
+        val oldSave = xs.fromXML(
+            """
+            <theinvisiblehand.core.autotrade.AutoTradeAgent>
+              <fleetId>f</fleetId>
+              <phase>TO_SOURCE</phase>
+            </theinvisiblehand.core.autotrade.AutoTradeAgent>
+            """.trimIndent(),
+        ) as AutoTradeAgent
+        assertEquals(null, oldSave.backhaulTargetId)
     }
 
     @Test
