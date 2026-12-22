@@ -12,6 +12,7 @@ data class Offer(
     val unitPrice: Float,
     val blackMarket: Boolean = false,
     val replacement: Boolean = false,
+    val exclusiveId: String? = null,
 )
 
 /**
@@ -76,6 +77,8 @@ class PurchasePlanner(
         val goodsCost: Float,
         val totalBought: Int,
         val legalBought: Int,
+        val boughtByLine: Map<String, Int>,
+        val legalByLine: Map<String, Int>,
     )
 
     /**
@@ -91,22 +94,34 @@ class PurchasePlanner(
         val unsold = LinkedHashMap<String, Int>()
         val noRoom = LinkedHashMap<String, Int>()
         val fixedMarkets = HashSet<String>()
+        val usedExclusiveIds = HashSet<String>()
+        val boughtByLine = HashMap<String, Int>()
+        val legalByLine = HashMap<String, Int>()
         var free = room
         var goodsCost = 0f
 
+        fun availableOffer(offer: Offer): Boolean =
+            stock.getOrDefault(offer, 0) > 0 && (offer.exclusiveId == null || offer.exclusiveId !in usedExclusiveIds)
+
         fun buy(offer: Offer, quantity: Int) {
             stock[offer] = stock.getValue(offer) - quantity
+            offer.exclusiveId?.let { usedExclusiveIds += it }
             if (offer.marketId !in route) insert(route, offer.marketId, endMarketId)
             bought.getOrPut(offer.marketId) { ArrayList() } += PlannedPurchase(
                 offer.lineId, offer.submarketId, quantity, offer.unitPrice, offer.blackMarket, offer.replacement,
             )
             goodsCost += offer.unitPrice * quantity
+            boughtByLine[offer.lineId] = boughtByLine.getOrDefault(offer.lineId, 0) + quantity
+            if (!offer.blackMarket) {
+                legalByLine[offer.lineId] = legalByLine.getOrDefault(offer.lineId, 0) + quantity
+            }
         }
 
         val fixedWants = wants.filter { it.marketId != null }
         val flexWants = wants.filter { it.marketId == null }
+        val allLineIds = wants.map { it.lineId }
         for (want in fixedWants) {
-            val offer = byLine[want.lineId].orEmpty().firstOrNull { it.marketId == want.marketId && stock.getOrDefault(it, 0) > 0 }
+            val offer = byLine[want.lineId].orEmpty().firstOrNull { it.marketId == want.marketId && availableOffer(it) }
             val take = offer?.let { minOf(want.quantity, stock.getValue(it)) } ?: 0
             if (offer != null && take > 0) {
                 buy(offer, take)
@@ -120,7 +135,7 @@ class PurchasePlanner(
             var left = minOf(want.quantity, fits)
             if (want.quantity > fits) noRoom[want.lineId] = want.quantity - fits
             while (left > 0) {
-                val available = byLine[want.lineId].orEmpty().filter { stock.getOrDefault(it, 0) > 0 }
+                val available = byLine[want.lineId].orEmpty().filter { availableOffer(it) }
                 val legal = available.filterNot { it.blackMarket }
                 val best = legal.ifEmpty { available }.minByOrNull { offer ->
                     val take = minOf(left, stock.getValue(offer))
@@ -142,9 +157,9 @@ class PurchasePlanner(
             }
         }
 
-        val initialBought = bought.values.sumOf { list -> list.sumOf { it.quantity } }
-        val initialLegal = bought.values.sumOf { list -> list.filterNot { it.blackMarket }.sumOf { it.quantity } }
-        var curEval = Evaluation(bought, unsold, noRoom, goodsCost, initialBought, initialLegal)
+        val initialBought = boughtByLine.values.sum()
+        val initialLegal = legalByLine.values.sum()
+        var curEval = Evaluation(bought, unsold, noRoom, goodsCost, initialBought, initialLegal, boughtByLine, legalByLine)
         var curRoute = route.toMutableList()
 
         // Immediate reallocation on the initial stop set removes order bias from sequential greedy insertion.
@@ -155,14 +170,14 @@ class PurchasePlanner(
             twoOpt(curRoute, endMarketId)
             val curTotal = curEval.goodsCost + pathCost(curRoute, endMarketId)
             val reTotal = reallocated.goodsCost + pathCost(reRoute, endMarketId)
-            if (isStrictlyBetter(reallocated.totalBought, reallocated.legalBought, reTotal, curEval.totalBought, curEval.legalBought, curTotal)) {
+            if (isStrictlyBetter(reallocated, reTotal, curEval, curTotal, allLineIds)) {
                 curEval = reallocated
                 curRoute = reRoute
             }
         }
 
         if (flexWants.isNotEmpty() && curRoute.isNotEmpty()) {
-            val improved = improveWithVnd(curRoute, curEval, fixedMarkets, fixedWants, flexWants, offers, byLine, room, endMarketId)
+            val improved = improveWithVnd(curRoute, curEval, fixedMarkets, fixedWants, flexWants, offers, byLine, room, endMarketId, allLineIds)
             curRoute = improved.first
             curEval = improved.second
         }
@@ -202,24 +217,35 @@ class PurchasePlanner(
         val bought = LinkedHashMap<String, MutableList<PlannedPurchase>>()
         val unsold = LinkedHashMap<String, Int>()
         val noRoom = LinkedHashMap<String, Int>()
+        val usedExclusiveIds = HashSet<String>()
+        val boughtByLine = HashMap<String, Int>()
+        val legalByLine = HashMap<String, Int>()
         var free = room
         var goodsCost = 0f
         var totalBought = 0
         var legalBought = 0
 
+        fun availableOffer(offer: Offer): Boolean =
+            stock.getOrDefault(offer, 0) > 0 && (offer.exclusiveId == null || offer.exclusiveId !in usedExclusiveIds)
+
         fun buy(offer: Offer, quantity: Int) {
             stock[offer] = stock.getValue(offer) - quantity
+            offer.exclusiveId?.let { usedExclusiveIds += it }
             bought.getOrPut(offer.marketId) { ArrayList() } += PlannedPurchase(
                 offer.lineId, offer.submarketId, quantity, offer.unitPrice, offer.blackMarket, offer.replacement,
             )
             goodsCost += offer.unitPrice * quantity
             totalBought += quantity
-            if (!offer.blackMarket) legalBought += quantity
+            boughtByLine[offer.lineId] = boughtByLine.getOrDefault(offer.lineId, 0) + quantity
+            if (!offer.blackMarket) {
+                legalBought += quantity
+                legalByLine[offer.lineId] = legalByLine.getOrDefault(offer.lineId, 0) + quantity
+            }
         }
 
         for (want in fixedWants) {
             val offer = byLine[want.lineId].orEmpty()
-                .filter { it.marketId == want.marketId && stock.getOrDefault(it, 0) > 0 }
+                .filter { it.marketId == want.marketId && availableOffer(it) }
                 .minWithOrNull(compareBy({ it.blackMarket }, { it.unitPrice }))
             val take = offer?.let { minOf(want.quantity, stock.getValue(it)) } ?: 0
             if (offer != null && take > 0) buy(offer, take)
@@ -232,11 +258,12 @@ class PurchasePlanner(
             if (want.quantity > fits) noRoom[want.lineId] = want.quantity - fits
             if (left <= 0) continue
             val candidates = byLine[want.lineId].orEmpty()
-                .filter { stock.getOrDefault(it, 0) > 0 }
+                .filter { availableOffer(it) }
                 .sortedWith(compareBy({ it.blackMarket }, { it.unitPrice }))
             var taken = 0
             for (offer in candidates) {
                 if (left <= 0) break
+                if (!availableOffer(offer)) continue
                 val take = minOf(left, stock.getValue(offer))
                 buy(offer, take)
                 left -= take
@@ -252,7 +279,7 @@ class PurchasePlanner(
             }
         }
 
-        return Evaluation(bought, unsold, noRoom, goodsCost, totalBought, legalBought)
+        return Evaluation(bought, unsold, noRoom, goodsCost, totalBought, legalBought, boughtByLine, legalByLine)
     }
 
     private fun improveWithVnd(
@@ -265,6 +292,7 @@ class PurchasePlanner(
         byLine: Map<String, List<Offer>>,
         room: CargoRoom,
         endMarketId: String?,
+        allLineIds: List<String>,
     ): Pair<MutableList<String>, Evaluation> {
         var curRoute = initialRoute
         var curEval = initialEval
@@ -273,11 +301,11 @@ class PurchasePlanner(
 
         fun acceptIfBetter(rawRoute: MutableList<String>): Boolean {
             val eval = evaluateAllocation(rawRoute.toSet(), fixedWants, flexWants, byLine, room)
-            if (!meetsFloor(eval, curEval.totalBought, curEval.legalBought)) return false
+            if (!meetsFloor(eval, curEval, allLineIds)) return false
             val pruned = rawRoute.filter { it in fixedMarkets || !eval.bought[it].isNullOrEmpty() }.toMutableList()
             if (pruned.size > 1) twoOpt(pruned, endMarketId)
             val total = eval.goodsCost + pathCost(pruned, endMarketId)
-            if (!isStrictlyBetter(eval.totalBought, eval.legalBought, total, curEval.totalBought, curEval.legalBought, curTotal)) return false
+            if (!isStrictlyBetter(eval, total, curEval, curTotal, allLineIds)) return false
             curRoute = pruned
             curEval = eval
             curTotal = total
@@ -497,15 +525,19 @@ class PurchasePlanner(
         return best
     }
 
-    private fun meetsFloor(cand: Evaluation, floorBought: Int, floorLegal: Int): Boolean =
-        cand.totalBought > floorBought || (cand.totalBought == floorBought && cand.legalBought >= floorLegal)
+    private fun meetsFloor(cand: Evaluation, floor: Evaluation, lineIds: Collection<String>): Boolean =
+        lineIds.all { id ->
+            cand.boughtByLine.getOrDefault(id, 0) >= floor.boughtByLine.getOrDefault(id, 0) &&
+                cand.legalByLine.getOrDefault(id, 0) >= floor.legalByLine.getOrDefault(id, 0)
+        }
 
     private fun isStrictlyBetter(
-        candBought: Int, candLegal: Int, candTotal: Float,
-        curBought: Int, curLegal: Int, curTotal: Float,
-    ): Boolean = when {
-        candBought != curBought -> candBought > curBought
-        candLegal != curLegal -> candLegal > curLegal
+        cand: Evaluation, candTotal: Float,
+        cur: Evaluation, curTotal: Float,
+        lineIds: Collection<String>,
+    ): Boolean = meetsFloor(cand, cur, lineIds) && when {
+        cand.totalBought != cur.totalBought -> cand.totalBought > cur.totalBought
+        cand.legalBought != cur.legalBought -> cand.legalBought > cur.legalBought
         else -> candTotal < curTotal - EPSILON
     }
 

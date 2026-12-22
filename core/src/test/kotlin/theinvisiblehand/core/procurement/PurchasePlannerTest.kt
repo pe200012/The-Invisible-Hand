@@ -265,4 +265,67 @@ class PurchasePlannerTest {
         assertTrue(route.stops.flatMap { it.purchases }.none { it.blackMarket })
         assertEquals(setOf("m1", "m2"), route.stops.map { it.marketId }.toSet())
     }
+
+    @Test
+    fun `dropping an earlier stop cannot sacrifice an already filled line for another line's room`() {
+        val at = mapOf("a" to (1f to 0f), "b" to (2f to 0f))
+        val offers = listOf(
+            Offer("a", "open", "x", 5, 100f),
+            Offer("b", "open", "y", 10, 1f),
+        )
+        val wants = listOf(
+            Want("x", 5, CargoRoom(1f, 0f, 0f)),
+            Want("y", 10, CargoRoom(1f, 0f, 0f)),
+        )
+        val room = CargoRoom(cargo = 10f, fuel = 0f, personnel = 0f)
+        val route = planner(at, costPerDay = 10f).plan(wants, offers, room, endMarketId = null)
+        assertEquals(5, route.units("a", "x"))
+        assertEquals(5, route.units("b", "y"))
+        assertTrue(route.unsold.isEmpty())
+        assertEquals(mapOf("y" to 5), route.noRoom)
+    }
+
+    @Test
+    fun `dropping a legal stop cannot downgrade an earlier line to the black market even for more total units`() {
+        val at = mapOf("a" to (1f to 0f), "b" to (2f to 0f))
+        val offers = listOf(
+            Offer("a", "open", "x", 1, 100f),
+            Offer("a", "open", "z", 1, 50f),
+            Offer("b", "black", "x", 1, 10f, blackMarket = true),
+            Offer("b", "black", "y", 10, 1f, blackMarket = true),
+        )
+        val wants = listOf(
+            Want("x", 1, CargoRoom(1f, 0f, 0f)),
+            Want("z", 1, CargoRoom(1f, 0f, 0f)),
+            Want("y", 10, CargoRoom(0.1f, 0f, 0f)),
+        )
+        val room = CargoRoom(cargo = 2.5f, fuel = 0f, personnel = 0f)
+        val route = planner(at, costPerDay = 10f).plan(wants, offers, room, endMarketId = null)
+        assertEquals(1, route.units("a", "x"))
+        assertEquals(1, route.units("a", "z"))
+        assertEquals(5, route.units("b", "y"))
+        assertTrue(route.stops.flatMap { it.purchases }.filter { it.lineId == "x" }.none { it.blackMarket })
+        assertTrue(route.unsold.isEmpty())
+        assertEquals(mapOf("y" to 5), route.noRoom)
+    }
+
+    @Test
+    fun `two replacement ship lines sharing a hull cannot allocate the same ship entity twice`() {
+        val at = mapOf("a" to (1f to 0f), "b" to (5f to 0f))
+        val offers = listOf(
+            Offer("a", "military", "s1", 1, 10_000f, replacement = true, exclusiveId = "ship_a"),
+            Offer("b", "military", "s1", 1, 12_000f, replacement = true, exclusiveId = "ship_b"),
+            Offer("a", "military", "s2", 1, 10_000f, replacement = true, exclusiveId = "ship_a"),
+            Offer("b", "military", "s2", 1, 12_000f, replacement = true, exclusiveId = "ship_b"),
+        )
+        val wants = listOf(
+            Want("s1", 1, noRoomNeeded),
+            Want("s2", 1, noRoomNeeded),
+        )
+        val route = planner(at, costPerDay = 100f).plan(wants, offers, plenty, endMarketId = null)
+        assertEquals(setOf("a", "b"), route.stops.map { it.marketId }.toSet())
+        assertEquals(1, route.stops.flatMap { it.purchases }.count { it.lineId == "s1" })
+        assertEquals(1, route.stops.flatMap { it.purchases }.count { it.lineId == "s2" })
+        assertTrue(route.unsold.isEmpty())
+    }
 }

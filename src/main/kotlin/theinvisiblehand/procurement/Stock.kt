@@ -244,18 +244,24 @@ object Stock {
         // Ships another line picked are not anyone's replacement.
         val picked = lines.filter { it.isShip }.map { it.itemId }.toSet()
         val listed = open.filter { it.isShip && listedShip(it, allowBlackMarkets) != null }.map { it.id }.toSet()
+        val replacementsByHull = open.filter { it.isShip && it.id !in listed }.groupingBy { it.data }.eachCount()
         val out = ArrayList<Offer>()
         for (market in markets()) {
             for (sub in submarkets(market, allowBlackMarkets)) {
                 for (line in open) {
-                    val offer = when {
-                        !line.isShip -> goodsOffer(market, sub, line, fits.getValue(line.id))
-                        line.id in listed -> listedOffer(market, sub, line)
-                        else -> replacement(sub, line, picked)?.let { (_, price) ->
-                            Offer(market.id, sub.specId, line.id, 1, price, sub.blackMarket, replacement = true)
+                    when {
+                        !line.isShip -> goodsOffer(market, sub, line, fits.getValue(line.id))?.let { out += it }
+                        line.id in listed -> listedOffer(market, sub, line)?.let { out += it }
+                        else -> {
+                            val limit = replacementsByHull[line.data] ?: 1
+                            for ((member, price) in replacements(sub, line, picked, limit)) {
+                                out += Offer(
+                                    market.id, sub.specId, line.id, 1, price, sub.blackMarket,
+                                    replacement = true, exclusiveId = member.id,
+                                )
+                            }
                         }
                     }
-                    offer?.let { out += it }
                 }
             }
         }
@@ -276,15 +282,25 @@ object Stock {
         if (line.marketId != market.id) return null
         val member = ship(sub, line.itemId) ?: return null
         if (sub.plugin.isIllegalOnSubmarket(member, TransferAction.PLAYER_BUY)) return null
-        return Offer(market.id, sub.specId, line.id, 1, shipPrice(member, sub), sub.blackMarket)
+        return Offer(market.id, sub.specId, line.id, 1, shipPrice(member, sub), sub.blackMarket, exclusiveId = member.id)
     }
 
-    /** The cheapest ship of [line]'s base hull at [sub] the player may buy, and its price; ships in [picked] excluded. */
-    fun replacement(sub: SubmarketAPI, line: OrderLine, picked: Set<String>): Pair<FleetMemberAPI, Float>? =
+    /** Up to [limit] cheapest ships of [line]'s base hull at [sub] the player may buy, with prices; ships in [picked] excluded. */
+    fun replacements(
+        sub: SubmarketAPI,
+        line: OrderLine,
+        picked: Set<String>,
+        limit: Int = Int.MAX_VALUE,
+    ): List<Pair<FleetMemberAPI, Float>> =
         sub.cargo.mothballedShips?.membersListCopy.orEmpty()
             .filter { it.hullSpec.baseHullId == line.data && it.id !in picked && !sub.plugin.isIllegalOnSubmarket(it, TransferAction.PLAYER_BUY) }
             .map { it to shipPrice(it, sub) }
-            .minByOrNull { it.second }
+            .sortedBy { it.second }
+            .take(limit)
+
+    /** The cheapest ship of [line]'s base hull at [sub] the player may buy, and its price; ships in [picked] excluded. */
+    fun replacement(sub: SubmarketAPI, line: OrderLine, picked: Set<String>): Pair<FleetMemberAPI, Float>? =
+        replacements(sub, line, picked, limit = 1).firstOrNull()
 
     private fun goodsOffer(market: MarketAPI, sub: SubmarketAPI, line: OrderLine, fits: Int): Offer? {
         val key = line.key ?: return null
