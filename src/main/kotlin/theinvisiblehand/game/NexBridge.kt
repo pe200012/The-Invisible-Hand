@@ -4,7 +4,6 @@ import com.fs.starfarer.api.campaign.CampaignFleetAPI
 import com.fs.starfarer.api.campaign.SectorEntityToken
 import com.fs.starfarer.api.campaign.econ.MonthlyReport
 import com.fs.starfarer.api.campaign.econ.MonthlyReport.FDNode
-import com.fs.starfarer.api.impl.campaign.fleets.RouteLocationCalculator
 import exerelin.campaign.intel.specialforces.PlayerSpecialForcesIntel
 import exerelin.campaign.intel.specialforces.SpecialForcesIntel
 import exerelin.campaign.intel.specialforces.SpecialForcesRouteAI.SpecialForcesTask
@@ -161,7 +160,7 @@ object NexBridge {
         if (from != null) segment.from = from
         if (to != null) segment.to = to
         if (from != null && to != null) {
-            val days = RouteLocationCalculator.getTravelDays(from, to)
+            val days = TravelTime.days(fleet, from, to)
             if (days > 0f) segment.daysMax = days
         }
     }

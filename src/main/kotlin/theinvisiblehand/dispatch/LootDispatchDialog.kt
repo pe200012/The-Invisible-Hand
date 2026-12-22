@@ -10,7 +10,6 @@ import com.fs.starfarer.api.campaign.SectorEntityToken
 import com.fs.starfarer.api.campaign.econ.MarketAPI
 import com.fs.starfarer.api.campaign.rules.MemoryAPI
 import com.fs.starfarer.api.combat.EngagementResultAPI
-import com.fs.starfarer.api.impl.campaign.fleets.RouteLocationCalculator
 import com.fs.starfarer.api.ui.Alignment
 import com.fs.starfarer.api.ui.TooltipMakerAPI
 import com.fs.starfarer.api.util.Misc
@@ -30,6 +29,7 @@ import theinvisiblehand.core.dispatch.MarketChoice
 import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.PlayerTreasury
+import theinvisiblehand.game.TravelTime
 import theinvisiblehand.text.Text
 import theinvisiblehand.ui.UiSounds
 
@@ -357,7 +357,7 @@ class LootDispatchDialog(
         if (state.canEstimateTarget()) estimates().firstOrNull { it.marketId == market.id } else null
 
     private fun tripDays(c: Carrier, target: SectorEntityToken): Float =
-        c.daysTo(pickup) + RouteLocationCalculator.getTravelDays(pickup, target)
+        c.daysTo(pickup) + TravelTime.days(c.fleet, pickup, target)
 
     private fun tripCost(c: Carrier, target: SectorEntityToken, mode: DispatchMode): Float {
         val units = state.selection?.let { items(it, mode).values.sum() } ?: 0f

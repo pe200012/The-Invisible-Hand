@@ -3,7 +3,6 @@ package theinvisiblehand.transfer
 import com.fs.starfarer.api.Global
 import com.fs.starfarer.api.campaign.SectorEntityToken
 import com.fs.starfarer.api.campaign.comm.IntelInfoPlugin
-import com.fs.starfarer.api.impl.campaign.fleets.RouteLocationCalculator
 import com.fs.starfarer.api.impl.campaign.ids.Factions
 import com.fs.starfarer.api.impl.campaign.ids.Tags
 import com.fs.starfarer.api.impl.campaign.intel.BaseIntelPlugin
@@ -19,6 +18,7 @@ import theinvisiblehand.core.transfer.TransferStage
 import theinvisiblehand.game.Fleets
 import theinvisiblehand.game.IntelEnding
 import theinvisiblehand.game.Markets
+import theinvisiblehand.game.TravelTime
 import theinvisiblehand.procurement.Counts
 import theinvisiblehand.text.Text
 import java.awt.Color
@@ -186,7 +186,7 @@ class TransferIntel(val orderId: String, private val fleetName: String) : BaseIn
             if (o.stage == TransferStage.WITH_PLAYER) return Text.get("xfer.status.withPlayer")
             val fleet = Fleets.byId(o.fleetId)
             val target = nextTarget(o)
-            val days = if (fleet != null && target != null) Counts.days(RouteLocationCalculator.getTravelDays(fleet, target)) else "?"
+            val days = if (fleet != null && target != null) Counts.days(TravelTime.days(fleet, fleet, target)) else "?"
             val place = target?.market?.name ?: "?"
             return when (o.stage) {
                 TransferStage.PICKING_UP ->

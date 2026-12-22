@@ -32,6 +32,7 @@ import theinvisiblehand.core.procurement.Shortfall
 import theinvisiblehand.core.procurement.Stop
 import theinvisiblehand.core.procurement.TravelTimes
 import theinvisiblehand.core.procurement.Want
+import theinvisiblehand.core.trade.TravelScale
 import theinvisiblehand.dispatch.DispatchPricing
 import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.CargoRules
@@ -42,6 +43,7 @@ import theinvisiblehand.game.PlayerTreasury
 import theinvisiblehand.game.StarsectorTradeMarkets
 import theinvisiblehand.game.TradeBooks
 import theinvisiblehand.game.TravelCache
+import theinvisiblehand.game.TravelTime
 import theinvisiblehand.logistics.Handover
 import theinvisiblehand.logistics.Hauls
 import theinvisiblehand.logistics.Logistics
@@ -655,6 +657,8 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
 
     /** Travel from [fleet] and between markets. */
     private class FleetTravel(private val fleet: CampaignFleetAPI) : TravelTimes {
+        private val timeScale = TravelTime.scale(fleet)
+
         private fun place(id: String?): SectorEntityToken? = when (id) {
             null -> fleet
             PLAYER_END -> Global.getSector().playerFleet
@@ -662,10 +666,12 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         }
 
         override fun days(from: String?, to: String): Float {
-            if (from != null && from != PLAYER_END && to != PLAYER_END) return TravelCache.days(from, to)
+            if (from != null && from != PLAYER_END && to != PLAYER_END) {
+                return TravelScale.apply(TravelCache.days(from, to), timeScale, UNREACHABLE)
+            }
             val a = place(from) ?: return UNREACHABLE
             val b = place(to) ?: return UNREACHABLE
-            return RouteLocationCalculator.getTravelDays(a, b)
+            return RouteLocationCalculator.getTravelDays(a, b) * timeScale
         }
 
         override fun ly(from: String?, to: String): Float {

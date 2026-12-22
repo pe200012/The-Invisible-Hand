@@ -24,6 +24,7 @@ import theinvisiblehand.game.Markets
 import theinvisiblehand.game.PlayerTreasury
 import theinvisiblehand.game.StarsectorTradeMarkets
 import theinvisiblehand.game.TradeBooks
+import theinvisiblehand.game.TravelTime
 
 /** Prices and sales for dispatched loot, using the same prices the player would get in person. */
 object DispatchPricing {
@@ -64,7 +65,7 @@ object DispatchPricing {
     fun burnCost(fleet: CampaignFleetAPI, from: SectorEntityToken, to: SectorEntityToken): Float {
         val costs = StarsectorTradeMarkets.forFaction(Global.getSector().playerFaction).unitCosts()
         return DispatchEstimates.tripCost(
-            RouteLocationCalculator.getTravelDays(from, to), Misc.getDistanceLY(from, to),
+            TravelTime.days(fleet, from, to), Misc.getDistanceLY(from, to),
             fleet.logistics.totalSuppliesPerDay, fleet.logistics.fuelCostPerLightYear, costs.supplies, costs.fuel,
         )
     }
@@ -81,10 +82,11 @@ object DispatchPricing {
         val markets = Markets.tradeable(Global.getSector().playerFaction).associateBy { it.id }
         val units = items.values.sum()
         val toPickup = carrier.daysTo(pickup)
+        val scale = TravelTime.scale(carrier.fleet)
         return DispatchEstimates.rank(
             marketIds = markets.keys,
             revenueAt = { id -> revenue(markets.getValue(id), items) },
-            daysTo = { id -> toPickup + RouteLocationCalculator.getTravelDays(pickup, markets.getValue(id).primaryEntity) },
+            daysTo = { id -> toPickup + RouteLocationCalculator.getTravelDays(pickup, markets.getValue(id).primaryEntity) * scale },
             tripCostTo = { id -> carrier.tripCost(pickup, markets.getValue(id).primaryEntity, DispatchMode.SELL, units) },
             feeRate = carrier.feeRate,
         ).filter { it.estimatedRevenue > 0f }
@@ -93,10 +95,11 @@ object DispatchPricing {
     /** The market that pays most for [items] once [fleet] has flown there; for a carrier whose market fell through. */
     fun bestBuyer(fleet: CampaignFleetAPI, items: Map<CargoKey, Float>): MarketAPI? {
         val markets = Markets.tradeable(Global.getSector().playerFaction).associateBy { it.id }
+        val scale = TravelTime.scale(fleet)
         val best = DispatchEstimates.rank(
             marketIds = markets.keys,
             revenueAt = { id -> revenue(markets.getValue(id), items) },
-            daysTo = { id -> RouteLocationCalculator.getTravelDays(fleet, markets.getValue(id).primaryEntity) },
+            daysTo = { id -> RouteLocationCalculator.getTravelDays(fleet, markets.getValue(id).primaryEntity) * scale },
             tripCostTo = { id -> burnCost(fleet, fleet, markets.getValue(id).primaryEntity) },
             feeRate = 0f,
         ).firstOrNull { it.estimatedRevenue > 0f }

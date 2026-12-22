@@ -21,6 +21,7 @@ import theinvisiblehand.game.Fleets
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.NexBridge
 import theinvisiblehand.game.StarsectorTradeMarkets
+import theinvisiblehand.game.TravelTime
 import theinvisiblehand.logistics.Logistics
 import theinvisiblehand.text.Text
 
@@ -56,12 +57,13 @@ sealed class Carrier {
         /** Its fleet is not in the sector before booking, so only its market is checked. */
         override fun isAvailable(): Boolean = Markets.isTradeable(origin, Global.getSector().playerFaction)
 
-        override fun daysTo(pickup: SectorEntityToken): Float = RouteLocationCalculator.getTravelDays(origin.primaryEntity, pickup)
+        override fun daysTo(pickup: SectorEntityToken): Float = TravelTime.days(fleet, origin.primaryEntity, pickup)
 
         /** Fuel and supplies for both legs, origin to pickup to target, plus freight when storing. */
         override fun tripCost(pickup: SectorEntityToken, target: SectorEntityToken, mode: DispatchMode, units: Float): Float {
             val start = origin.primaryEntity
-            val days = RouteLocationCalculator.getTravelDays(start, pickup) + RouteLocationCalculator.getTravelDays(pickup, target)
+            val scale = TravelTime.scale(fleet)
+            val days = (RouteLocationCalculator.getTravelDays(start, pickup) + RouteLocationCalculator.getTravelDays(pickup, target)) * scale
             val deliveryLy = Misc.getDistanceLY(pickup, target)
             val ly = Misc.getDistanceLY(start, pickup) + deliveryLy
             val costs = StarsectorTradeMarkets.forFaction(Global.getSector().playerFaction).unitCosts()
@@ -94,7 +96,7 @@ sealed class Carrier {
         override fun isAvailable(): Boolean =
             fleet.isAlive && Logistics.isFree(fleet)
 
-        override fun daysTo(pickup: SectorEntityToken): Float = RouteLocationCalculator.getTravelDays(fleet, pickup)
+        override fun daysTo(pickup: SectorEntityToken): Float = TravelTime.days(fleet, fleet, pickup)
 
         override fun tripCost(pickup: SectorEntityToken, target: SectorEntityToken, mode: DispatchMode, units: Float): Float = 0f
     }

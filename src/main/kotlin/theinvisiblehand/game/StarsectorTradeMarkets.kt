@@ -29,6 +29,7 @@ import theinvisiblehand.core.trade.CommodityQuote
 import theinvisiblehand.core.trade.MarketView
 import theinvisiblehand.core.trade.PriceModel
 import theinvisiblehand.core.trade.TravelModel
+import theinvisiblehand.core.trade.TravelScale
 import theinvisiblehand.core.trade.UnitCosts
 
 /**
@@ -227,18 +228,20 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
 
     /** Travel estimates from one fleet; market-to-market values are shared through [TravelCache]. */
     private class FleetTravel(private val fleet: CampaignFleetAPI) : TravelModel {
+        private val timeScale = TravelTime.scale(fleet)
         private val fromFleetDays = HashMap<String, Float>()
         private val fromFleetLy = HashMap<String, Float>()
 
         override fun daysFromFleet(marketId: String) = fromFleetDays.getOrPut(marketId) {
-            entity(marketId)?.let { RouteLocationCalculator.getTravelDays(fleet, it) } ?: UNREACHABLE
+            entity(marketId)?.let { RouteLocationCalculator.getTravelDays(fleet, it) * timeScale } ?: UNREACHABLE
         }
 
         override fun lyFromFleet(marketId: String) = fromFleetLy.getOrPut(marketId) {
             entity(marketId)?.let { Misc.getDistanceLY(fleet, it) } ?: UNREACHABLE
         }
 
-        override fun days(fromMarketId: String, toMarketId: String) = TravelCache.days(fromMarketId, toMarketId)
+        override fun days(fromMarketId: String, toMarketId: String) =
+            TravelScale.apply(TravelCache.days(fromMarketId, toMarketId), timeScale, UNREACHABLE)
 
         override fun ly(fromMarketId: String, toMarketId: String) = TravelCache.ly(fromMarketId, toMarketId)
     }
