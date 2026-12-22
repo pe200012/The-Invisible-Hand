@@ -568,4 +568,125 @@ class RouteSearchTest {
         assertTrue(s.candidates(SearchOrigin.Fleet, 1_000f, FlowUsage(), 5, diagnostics).isEmpty())
         assertEquals(1, diagnostics.rejections["below_min_profit"])
     }
+
+    @Test
+    fun `greedy packing mix survives when higher-margin dual mix fails the whole-trip margin guard`() {
+        val src = market("a", 0f, quotes = arrayOf(
+            "food" to CommodityQuote(100f, 90f, excess = 2, deficit = 0, shelf = 2),
+            "metals" to CommodityQuote(1_000f, 900f, excess = 2, deficit = 0, shelf = 2),
+        ))
+        val dst = market("b", 2.5f, quotes = arrayOf( // 5 days
+            "food" to CommodityQuote(130f, 120f, excess = 0, deficit = 2),
+            "metals" to CommodityQuote(1_100f, 1_014f, excess = 0, deficit = 2),
+        ))
+        val byId = mapOf("a" to src, "b" to dst)
+        val prices = object : PriceModel {
+            override fun buyTotal(marketId: String, commodityId: String, quantity: Int): Float =
+                if (commodityId == "food") 100f * quantity else 1_000f * quantity
+            override fun sellTotal(marketId: String, commodityId: String, quantity: Int): Float = when (commodityId) {
+                "food" -> when (quantity) {
+                    1 -> 120f
+                    2 -> 230f
+                    else -> 0f
+                }
+                else -> when (quantity) {
+                    1 -> 1_014f
+                    2 -> 2_024f
+                    else -> 0f
+                }
+            }
+        }
+        val zeroFuelTravel = object : TravelModel {
+            override fun daysFromFleet(marketId: String) = lyFromFleet(marketId) * 2f
+            override fun lyFromFleet(marketId: String) = byId.getValue(marketId).hyperX
+            override fun days(fromMarketId: String, toMarketId: String) = ly(fromMarketId, toMarketId) * 2f
+            override fun ly(fromMarketId: String, toMarketId: String) = byId.getValue(fromMarketId).lyTo(byId.getValue(toMarketId))
+        }
+        val s = RouteSearch(
+            markets = listOf(src, dst),
+            commodities = listOf(food, metals),
+            travel = zeroFuelTravel,
+            prices = prices,
+            logistics = FleetLogistics(cargoSpaceLeft = 2f, fuelSpaceLeft = 0f, fuelPerLy = 0f),
+            fuelUnitCost = 0f,
+            settings = defaults.copy(minProfitPerDay = 0f, minMarginPerDay = 0.01f),
+        )
+
+        val leg = s.evaluateLeg("a", "b", 5_000f, FlowUsage())!!.leg
+        assertEquals(mapOf("food" to 2), leg.lots.associate { it.commodityId to it.quantity })
+        assertEquals(30f, leg.netProfit, 0.01f)
+    }
+
+    @Test
+    fun `budget remainder fill picks up a profitable batch whose first unit has zero floored margin`() {
+        val goodA = CommodityInfo("a_good", 2f, storedAsFuel = false)
+        val goodB = CommodityInfo("b_good", 1f, storedAsFuel = false)
+        val src = market("a", 0f, quotes = arrayOf(
+            "a_good" to CommodityQuote(2f, 1f, excess = 10, deficit = 0, shelf = 10),
+            "b_good" to CommodityQuote(10f, 9f, excess = 5, deficit = 0, shelf = 5),
+        ))
+        val dst = market("b", 1f, quotes = arrayOf(
+            "a_good" to CommodityQuote(4f, 3f, excess = 0, deficit = 10),
+            "b_good" to CommodityQuote(12f, 10f, excess = 0, deficit = 5),
+        ))
+        val byId = mapOf("a" to src, "b" to dst)
+        val prices = object : PriceModel {
+            override fun buyTotal(marketId: String, commodityId: String, quantity: Int): Float =
+                if (commodityId == "a_good") 2f * quantity else kotlin.math.floor(10.1 * quantity).toFloat()
+            override fun sellTotal(marketId: String, commodityId: String, quantity: Int): Float =
+                if (commodityId == "a_good") 3f * quantity else kotlin.math.floor(10.9 * quantity).toFloat()
+        }
+        val zeroFuelTravel = object : TravelModel {
+            override fun daysFromFleet(marketId: String) = lyFromFleet(marketId) * 2f
+            override fun lyFromFleet(marketId: String) = byId.getValue(marketId).hyperX
+            override fun days(fromMarketId: String, toMarketId: String) = ly(fromMarketId, toMarketId) * 2f
+            override fun ly(fromMarketId: String, toMarketId: String) = byId.getValue(fromMarketId).lyTo(byId.getValue(toMarketId))
+        }
+        val s = RouteSearch(
+            markets = listOf(src, dst),
+            commodities = listOf(goodA, goodB),
+            travel = zeroFuelTravel,
+            prices = prices,
+            logistics = FleetLogistics(cargoSpaceLeft = 30f, fuelSpaceLeft = 0f, fuelPerLy = 0f),
+            fuelUnitCost = 0f,
+            settings = defaults.copy(minProfitPerDay = 0f, minMarginPerDay = 0f),
+        )
+
+        val leg = s.evaluateLeg("a", "b", 50f, FlowUsage())!!.leg
+        assertEquals(mapOf("a_good" to 10, "b_good" to 3), leg.lots.associate { it.commodityId to it.quantity })
+        assertEquals(50f, leg.buyCost, 0.01f)
+        assertEquals(12f, leg.netProfit, 0.01f)
+    }
+
+    @Test
+    fun `lagrangian budget multiplier expands past 6_4 to pick high ROI commodity`() {
+        val src = market("a", 0f, quotes = arrayOf(
+            "fuel" to CommodityQuote(10f, 9f, excess = 100, deficit = 0, shelf = 100),
+            "food" to CommodityQuote(1f, 0.9f, excess = 200, deficit = 0, shelf = 200),
+        ))
+        val dst = market("b", 1f, quotes = arrayOf(
+            "fuel" to CommodityQuote(100f, 90f, excess = 0, deficit = 100),
+            "food" to CommodityQuote(12f, 10f, excess = 0, deficit = 200),
+        ))
+        val byId = mapOf("a" to src, "b" to dst)
+        val zeroFuelTravel = object : TravelModel {
+            override fun daysFromFleet(marketId: String) = lyFromFleet(marketId) * 2f
+            override fun lyFromFleet(marketId: String) = byId.getValue(marketId).hyperX
+            override fun days(fromMarketId: String, toMarketId: String) = ly(fromMarketId, toMarketId) * 2f
+            override fun ly(fromMarketId: String, toMarketId: String) = byId.getValue(fromMarketId).lyTo(byId.getValue(toMarketId))
+        }
+        val s = RouteSearch(
+            markets = listOf(src, dst),
+            commodities = listOf(food, fuel),
+            travel = zeroFuelTravel,
+            prices = linearPrices.also { it.markets = byId },
+            logistics = FleetLogistics(cargoSpaceLeft = 100f, fuelSpaceLeft = 10f, fuelPerLy = 0f),
+            fuelUnitCost = 0f,
+            settings = defaults.copy(minProfitPerDay = 0f, minMarginPerDay = 0f),
+        )
+
+        val leg = s.evaluateLeg("a", "b", 100f, FlowUsage())!!.leg
+        assertEquals(mapOf("food" to 100), leg.lots.associate { it.commodityId to it.quantity })
+        assertEquals(900f, leg.netProfit, 0.01f)
+    }
 }

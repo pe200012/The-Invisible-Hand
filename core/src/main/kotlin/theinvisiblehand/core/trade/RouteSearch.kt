@@ -179,22 +179,22 @@ class RouteSearch(
                 if (!lyLeg.isFinite() || lyLeg >= UNREACHABLE_LY) continue
                 if (lyToSource + lyLeg > maxDetourLy) continue
                 val trip = Trip(source, dest, daysToSource, lyToSource)
-                val lots = packLots(trip, budget, flow, capitalRate = 0f)
-                if (lots.isEmpty()) continue
-                val margin = lots.sumOf { it.margin.toDouble() }.toFloat()
-                val cost = lots.sumOf { it.buyCost.toDouble() }.toFloat()
-                val tripFuel = travelCost(trip.ly)
-                val incrementalNet = margin - (tripFuel - directFuel)
-                if (incrementalNet <= 0f) continue
-                if (margin < cost * settings.minMarginPerDay * trip.days * BACKHAUL_MARGIN_FACTOR) continue
-                if (incrementalNet > bestGain) {
-                    bestGain = incrementalNet
-                    val net = margin - tripFuel
-                    best = LegCandidate(
-                        leg = TradeLeg(source.id, dest.id, lots, net, trip.days),
-                        adjustedProfitPerDay = incrementalNet / max(trip.days, 1f),
-                        riskScorePerDay = incrementalNet,
-                    )
+                for (lots in packLotCandidates(trip, budget, flow, capitalRate = 0f)) {
+                    val margin = lots.sumOf { it.margin.toDouble() }.toFloat()
+                    val cost = lots.sumOf { it.buyCost.toDouble() }.toFloat()
+                    val tripFuel = travelCost(trip.ly)
+                    val incrementalNet = margin - (tripFuel - directFuel)
+                    if (incrementalNet <= 0f) continue
+                    if (margin < cost * settings.minMarginPerDay * trip.days * BACKHAUL_MARGIN_FACTOR) continue
+                    if (incrementalNet > bestGain) {
+                        bestGain = incrementalNet
+                        val net = margin - tripFuel
+                        best = LegCandidate(
+                            leg = TradeLeg(source.id, dest.id, lots, net, trip.days),
+                            adjustedProfitPerDay = incrementalNet / max(trip.days, 1f),
+                            riskScorePerDay = incrementalNet,
+                        )
+                    }
                 }
             }
         }
@@ -382,32 +382,69 @@ class RouteSearch(
 
     /** The leg that fills the fleet's room and budget with the most profitable mix of commodities for [trip], if it pays. */
     private fun legFor(trip: Trip, budget: Float, flow: FlowUsage, diagnostics: SearchDiagnostics?): LegCandidate? {
-        fun reject(reason: String): LegCandidate? {
-            diagnostics?.reject(reason)
-            return null
-        }
         val capitalRate = budgetShadowPricePerDay * trip.days
-        val lots = packLots(trip, budget, flow, capitalRate)
-        if (lots.isEmpty()) return null
+        val candidates = packLotCandidates(trip, budget, flow, capitalRate)
+        if (candidates.isEmpty()) return null
 
+        var best: LegCandidate? = null
+        var bestObjective = Float.NEGATIVE_INFINITY
+        var firstRejection: String? = null
+        for (lots in candidates) {
+            val candidate = buildLegCandidate(trip, lots, flow) { reason ->
+                if (firstRejection == null) firstRejection = reason
+            } ?: continue
+            val objective = lotObjective(lots, capitalRate)
+            if (best == null ||
+                candidate.riskScorePerDay > best.riskScorePerDay ||
+                (candidate.riskScorePerDay == best.riskScorePerDay && objective > bestObjective)
+            ) {
+                best = candidate
+                bestObjective = objective
+            }
+        }
+        if (best == null) firstRejection?.let { diagnostics?.reject(it) }
+        return best
+    }
+
+    private fun buildLegCandidate(
+        trip: Trip,
+        lots: List<Lot>,
+        flow: FlowUsage,
+        reject: (String) -> Unit,
+    ): LegCandidate? {
         val margin = lots.sumOf { it.margin.toDouble() }.toFloat()
         val net = margin - travelCost(trip.ly)
-        if (net <= 0f) return reject("negative_net_profit")
+        if (net <= 0f) {
+            reject("negative_net_profit")
+            return null
+        }
         // Prices drift while the cargo is under way: a thin margin on a long trip often ends in a loss.
         val cost = lots.sumOf { it.buyCost.toDouble() }.toFloat()
-        if (net < cost * settings.minMarginPerDay * trip.days) return reject("thin_for_trip_length")
+        if (net < cost * settings.minMarginPerDay * trip.days) {
+            reject("thin_for_trip_length")
+            return null
+        }
         // Enforce the execution floor on raw profit per day so bonuses cannot pick a leg that aborts on departure.
         val rawPerDay = net / trip.days
         val minRawPerDay = settings.minProfitPerDay * EXECUTION_MARGIN_FACTOR
-        if (minRawPerDay > 0f && rawPerDay < minRawPerDay) return reject("below_min_profit")
+        if (minRawPerDay > 0f && rawPerDay < minRawPerDay) {
+            reject("below_min_profit")
+            return null
+        }
         // Each lot's bonus for easing an imbalance, weighted by what the lot earns.
         var economyMultiplier = lots.sumOf { (it.margin * economyBonus(it.commodityId, trip, flow)).toDouble() }.toFloat() / margin
         if (trip.dest.disrupted) economyMultiplier += settings.disruptionBonus
         val adjustedPerDay = rawPerDay * economyMultiplier
-        if (adjustedPerDay <= settings.minProfitPerDay) return reject("below_min_profit")
+        if (adjustedPerDay <= settings.minProfitPerDay) {
+            reject("below_min_profit")
+            return null
+        }
 
         val effectivePerDay = adjustedPerDay - budgetShadowPricePerDay * cost
-        if (budgetShadowPricePerDay > 0f && effectivePerDay <= 0f) return reject("capital_cost")
+        if (budgetShadowPricePerDay > 0f && effectivePerDay <= 0f) {
+            reject("capital_cost")
+            return null
+        }
 
         val risk = riskMultiplier(trip.days, trip.source.disrupted || trip.dest.disrupted)
         return LegCandidate(
@@ -417,7 +454,8 @@ class RouteSearch(
         )
     }
 
-    private fun packLots(trip: Trip, budget: Float, flow: FlowUsage, capitalRate: Float): List<Lot> {
+    /** Returns both the greedy and Lagrangian lot mixes so callers validate whole-trip constraints before choosing. */
+    private fun packLotCandidates(trip: Trip, budget: Float, flow: FlowUsage, capitalRate: Float): List<List<Lot>> {
         val specs = ArrayList<ItemSpec>()
         val openingLots = ArrayList<Pair<CommodityInfo, Lot>>()
         for (c in tradeable) {
@@ -429,12 +467,9 @@ class RouteSearch(
 
         val greedyLots = packGreedy(openingLots, trip, budget, flow, capitalRate)
         val dualLots = if (specs.size > 1) packLagrangian(specs, budget, capitalRate) else emptyList()
-
-        return when {
-            dualLots.isEmpty() -> greedyLots
-            greedyLots.isEmpty() -> dualLots
-            lotObjective(dualLots, capitalRate) > lotObjective(greedyLots, capitalRate) -> dualLots
-            else -> greedyLots
+        return buildList(2) {
+            if (dualLots.isNotEmpty()) add(dualLots)
+            if (greedyLots.isNotEmpty()) add(greedyLots)
         }
     }
 
@@ -507,14 +542,17 @@ class RouteSearch(
         var muHi = INITIAL_MU
         var bestFeasible: Map<ItemSpec, Int>? = null
         var expand = 0
-        while (expand < MAX_BOUND_EXPANSIONS && muHi <= MAX_MU) {
-            val sol = solveForMu(muHi)
+        while (expand < MAX_BOUND_EXPANSIONS) {
+            val trialMu = min(muHi, MAX_MU)
+            val sol = solveForMu(trialMu)
             if (totalCost(sol) <= budget) {
                 bestFeasible = sol
+                muHi = trialMu
                 break
             }
-            muLo = muHi
-            muHi *= 2f
+            if (trialMu >= MAX_MU) break
+            muLo = trialMu
+            muHi = min(trialMu * 2f, MAX_MU)
             expand++
         }
         val seed = bestFeasible ?: return emptyList()
@@ -591,6 +629,15 @@ class RouteSearch(
         return q
     }
 
+    private fun probeSteps(maxAdd: Int): IntArray {
+        val out = ArrayList<Int>(5)
+        for (step in REMAINDER_PROBES) {
+            if (step < maxAdd) out += step
+        }
+        if (maxAdd > 0) out += maxAdd
+        return out.toIntArray()
+    }
+
     /** Patches discrete rounding slack inside one capacity pool by highest marginal objective per unit of room. */
     private fun fillPoolRemainder(
         items: List<ItemSpec>,
@@ -606,25 +653,56 @@ class RouteSearch(
         var pass = 0
         while (remaining > 0f && pass++ < maxPasses) {
             fun obj(spec: ItemSpec, q: Int): Float = spec.margin(q) - totalMu * spec.buy(q)
+            data class PoolCandidate(val spec: ItemSpec, val cur: Int, val maxAdd: Int, val bestAdd: Int, val rate: Float)
             val candidates = items.mapNotNull { spec ->
                 if (spec in blocked) return@mapNotNull null
                 val cur = qty[spec] ?: 0
                 val maxAdd = min(spec.cap - cur, unitsIn(spec.commodity, remaining))
                 if (maxAdd <= 0) return@mapNotNull null
-                val gainPerSpace = (obj(spec, cur + 1) - obj(spec, cur)) / spec.spacePerUnit
-                if (gainPerSpace <= 0f) null else Triple(spec, cur to maxAdd, gainPerSpace)
-            }.sortedByDescending { it.third }
+                val baseObj = obj(spec, cur)
+                var bestRate = 0f
+                var bestAdd = 0
+                for (step in probeSteps(maxAdd)) {
+                    val next = sanitizeAddedQuantity(spec, cur, cur + step, totalMu)
+                    if (next <= cur) continue
+                    val avgRate = (obj(spec, next) - baseObj) / ((next - cur) * spec.spacePerUnit)
+                    if (avgRate > bestRate) {
+                        bestRate = avgRate
+                        bestAdd = next - cur
+                    }
+                }
+                if (bestAdd <= 0 || bestRate <= 0f) null else PoolCandidate(spec, cur, maxAdd, bestAdd, bestRate)
+            }.sortedByDescending { it.rate }
             val top = candidates.firstOrNull() ?: break
-            val spec = top.first
-            val (cur, maxAdd) = top.second
-            val floorRate = candidates.getOrNull(1)?.third ?: 0f
-            var add = QuantitySearch.largest(maxAdd) { k ->
-                val marginal = (obj(spec, cur + k) - obj(spec, cur + k - 1)) / spec.spacePerUnit
-                marginal >= floorRate && marginal > 0f
+            val spec = top.spec
+            val cur = top.cur
+            val maxAdd = top.maxAdd
+            val floorRate = candidates.getOrNull(1)?.rate ?: 0f
+            val baseObj = obj(spec, cur)
+            var add = top.bestAdd
+            if (maxAdd > top.bestAdd) {
+                if (floorRate <= 0f) {
+                    val peakAdd = QuantitySearch.peak(maxAdd) { k -> obj(spec, cur + k) }
+                    if (obj(spec, cur + peakAdd) > obj(spec, cur + add)) add = peakAdd
+                } else {
+                    val anchorObj = obj(spec, cur + top.bestAdd)
+                    val extended = QuantitySearch.largestRobust(maxAdd) { k ->
+                        if (k <= top.bestAdd) true
+                        else obj(spec, cur + k) - anchorObj >= floorRate * (k - top.bestAdd) * spec.spacePerUnit
+                    }
+                    if (extended > add) add = extended
+                    val lo = max(top.bestAdd, add - REMAINDER_NEIGHBOR_CHECK)
+                    val hi = min(maxAdd, add + REMAINDER_NEIGHBOR_CHECK)
+                    for (k in hi downTo lo) {
+                        if (obj(spec, cur + k) - anchorObj >= floorRate * (k - top.bestAdd) * spec.spacePerUnit) {
+                            add = k
+                            break
+                        }
+                    }
+                }
             }
-            if (add <= 0) add = 1
             val next = sanitizeAddedQuantity(spec, cur, cur + add, totalMu)
-            if (next <= cur) {
+            if (next <= cur || obj(spec, next) <= baseObj) {
                 blocked += spec
                 continue
             }
@@ -653,34 +731,66 @@ class RouteSearch(
         var pass = 0
         while (budgetLeft > 0f && pass++ < maxPasses) {
             fun obj(spec: ItemSpec, q: Int): Float = spec.margin(q) - capitalRate * spec.buy(q)
+            data class BudgetCandidate(val spec: ItemSpec, val cur: Int, val maxAdd: Int, val baseCost: Float, val bestAdd: Int, val roi: Float)
             val ranked = specs.mapNotNull { spec ->
                 if (spec in blocked) return@mapNotNull null
                 val cur = qty[spec] ?: 0
                 val poolLeft = if (spec.commodity.storedAsFuel) fuelLeft else cargoLeft
                 val maxByRoom = min(spec.cap - cur, unitsIn(spec.commodity, poolLeft))
                 if (maxByRoom <= 0) return@mapNotNull null
-                val deltaCost1 = spec.buy(cur + 1) - spec.buy(cur)
-                if (deltaCost1 > budgetLeft) return@mapNotNull null
-                val roi = (obj(spec, cur + 1) - obj(spec, cur)) / max(deltaCost1, 1f)
-                if (roi <= 0f) null else Triple(spec, cur to maxByRoom, roi)
-            }.sortedByDescending { it.third }
+                val baseCost = spec.buy(cur)
+                val maxAdd = if (spec.buy(cur + maxByRoom) - baseCost <= budgetLeft) maxByRoom
+                else QuantitySearch.largest(maxByRoom) { k -> spec.buy(cur + k) - baseCost <= budgetLeft }
+                if (maxAdd <= 0) return@mapNotNull null
+                val baseObj = obj(spec, cur)
+                var bestRoi = 0f
+                var bestAdd = 0
+                for (step in probeSteps(maxAdd)) {
+                    val next = sanitizeAddedQuantity(spec, cur, cur + step, capitalRate)
+                    if (next <= cur) continue
+                    val addedCost = spec.buy(next) - baseCost
+                    if (addedCost > budgetLeft) continue
+                    val roi = (obj(spec, next) - baseObj) / max(addedCost, 1f)
+                    if (roi > bestRoi) {
+                        bestRoi = roi
+                        bestAdd = next - cur
+                    }
+                }
+                if (bestAdd <= 0 || bestRoi <= 0f) null else BudgetCandidate(spec, cur, maxAdd, baseCost, bestAdd, bestRoi)
+            }.sortedByDescending { it.roi }
             val top = ranked.firstOrNull() ?: break
-            val spec = top.first
-            val (cur, maxByRoom) = top.second
-            val baseCost = spec.buy(cur)
-            val maxAdd = if (spec.buy(cur + maxByRoom) - baseCost <= budgetLeft) maxByRoom
-            else QuantitySearch.largest(maxByRoom) { k -> spec.buy(cur + k) - baseCost <= budgetLeft }
-            if (maxAdd <= 0) {
-                blocked += spec
-                continue
+            val spec = top.spec
+            val cur = top.cur
+            val maxAdd = top.maxAdd
+            val baseCost = top.baseCost
+            val floorRoi = ranked.getOrNull(1)?.roi ?: 0f
+            var add = top.bestAdd
+            if (maxAdd > top.bestAdd) {
+                if (floorRoi <= 0f) {
+                    val peakAdd = QuantitySearch.peak(maxAdd) { k -> obj(spec, cur + k) }
+                    if (obj(spec, cur + peakAdd) > obj(spec, cur + add)) add = peakAdd
+                } else {
+                    val anchorObj = obj(spec, cur + top.bestAdd)
+                    val anchorCost = spec.buy(cur + top.bestAdd)
+                    val extended = QuantitySearch.largestRobust(maxAdd) { k ->
+                        if (k <= top.bestAdd) true
+                        else {
+                            val dCost = max(spec.buy(cur + k) - anchorCost, 1f)
+                            (obj(spec, cur + k) - anchorObj) / dCost >= floorRoi
+                        }
+                    }
+                    if (extended > add) add = extended
+                    val lo = max(top.bestAdd, add - REMAINDER_NEIGHBOR_CHECK)
+                    val hi = min(maxAdd, add + REMAINDER_NEIGHBOR_CHECK)
+                    for (k in hi downTo lo) {
+                        val dCost = max(spec.buy(cur + k) - anchorCost, 1f)
+                        if ((obj(spec, cur + k) - anchorObj) / dCost >= floorRoi) {
+                            add = k
+                            break
+                        }
+                    }
+                }
             }
-            val floorRoi = ranked.getOrNull(1)?.third ?: 0f
-            var add = QuantitySearch.largest(maxAdd) { k ->
-                val dCost = max(spec.buy(cur + k) - spec.buy(cur + k - 1), 1f)
-                val marginalRoi = (obj(spec, cur + k) - obj(spec, cur + k - 1)) / dCost
-                marginalRoi >= floorRoi && marginalRoi > 0f
-            }
-            if (add <= 0) add = 1
             val next = sanitizeAddedQuantity(spec, cur, cur + add, capitalRate)
             if (next <= cur) {
                 blocked += spec
@@ -921,7 +1031,9 @@ class RouteSearch(
         const val DUAL_BISECTION_ROUNDS = 10
         const val MAX_BOUND_EXPANSIONS = 16
         const val INITIAL_MU = 0.1f
-        const val MAX_MU = 10f
+        const val MAX_MU = 100f
+        const val REMAINDER_NEIGHBOR_CHECK = 2
+        private val REMAINDER_PROBES = intArrayOf(1, 2, 4, 8)
 
         /** Backhaul search bounds for carrying cargo en route to a relocation target. */
         const val BACKHAUL_MIN_SOURCE_LY = 12f
