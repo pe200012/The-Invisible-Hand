@@ -35,4 +35,34 @@ class RelocationTest {
     fun `isolated markets are never chosen`() {
         assertNull(Relocation.pickTarget(listOf(m("x", "x", 0f), m("y", "y", 100f)), null, 0f, 0f, 5f, emptyList()))
     }
+
+    @Test
+    fun `nearby large markets beat a distant cluster of small stations`() {
+        val list = listOf(
+            m("home", "home", 0f),
+            MarketView("big1", "big1", 7, "b1", 10f, 0f, false, emptyMap()),
+            MarketView("big2", "big2", 6, "b2", 11f, 0f, false, emptyMap()),
+            MarketView("s1", "s1", 3, "s1", 60f, 0f, false, emptyMap()),
+            MarketView("s2", "s2", 3, "s2", 61f, 0f, false, emptyMap()),
+            MarketView("s3", "s3", 3, "s3", 62f, 0f, false, emptyMap()),
+        )
+        val target = Relocation.pickTarget(list, "home", 0f, 0f, 5f, emptyList())
+        assertEquals("big1", target?.id)
+    }
+
+    @Test
+    fun `region with active imbalance signals beats an equally sized calm region`() {
+        val imbalance = mapOf(
+            "food" to CommodityQuote(10f, 8f, excess = 100, deficit = 0, shelf = 100, blackMarket = false),
+            "ore" to CommodityQuote(5f, 4f, excess = 0, deficit = 100, shelf = 10, blackMarket = false),
+        )
+        val list = listOf(
+            m("home", "home", 50f),
+            MarketView("calm1", "calm1", 5, "c1", 30f, 0f, false, emptyMap()),
+            MarketView("calm2", "calm2", 5, "c2", 31f, 0f, false, emptyMap()),
+            MarketView("hot1", "hot1", 5, "h1", 70f, 0f, false, imbalance),
+            MarketView("hot2", "hot2", 5, "h2", 71f, 0f, false, imbalance),
+        )
+        assertEquals("hot1", Relocation.pickTarget(list, "home", 50f, 0f, 5f, emptyList())?.id)
+    }
 }

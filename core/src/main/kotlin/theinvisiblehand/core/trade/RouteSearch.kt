@@ -148,6 +148,59 @@ class RouteSearch(
         return legFor(Trip(source, dest, 0f, 0f), budget, flow, diagnostics = null)
     }
 
+    /**
+     * Finds a cargo run heading toward [targetId] (landing within [radiusLy] of it) that pays more than
+     * the extra fuel over flying there empty, with relaxed margin protection.
+     */
+    fun backhaulToward(targetId: String, radiusLy: Float, budget: Float, flow: FlowUsage): LegCandidate? {
+        if (budget <= 0f) return null
+        val target = marketsById[targetId] ?: return null
+        val directLy = travel.lyFromFleet(targetId)
+        if (!directLy.isFinite() || directLy >= UNREACHABLE_LY) return null
+        val directFuel = travelCost(directLy)
+        val maxDetourLy = directLy * BACKHAUL_DETOUR_FACTOR + BACKHAUL_DETOUR_SLACK_LY
+        val nearest = markets.sortedBy { travel.lyFromFleet(it.id) }
+        val sourceLimit = max(radiusLy, BACKHAUL_MIN_SOURCE_LY)
+        val sources = LinkedHashSet<MarketView>()
+        nearest.filterTo(sources) { travel.lyFromFleet(it.id) <= sourceLimit }
+        nearest.take(BACKHAUL_NEAREST_SOURCES).forEach { sources += it }
+        val dests = markets.filter { it.lyTo(target) <= radiusLy }
+        if (sources.isEmpty() || dests.isEmpty()) return null
+
+        var best: LegCandidate? = null
+        var bestGain = 0f
+        for (source in sources) {
+            val lyToSource = travel.lyFromFleet(source.id)
+            if (!lyToSource.isFinite() || lyToSource >= UNREACHABLE_LY) continue
+            val daysToSource = travel.daysFromFleet(source.id)
+            for (dest in dests) {
+                if (dest.id == source.id) continue
+                val lyLeg = travel.ly(source.id, dest.id)
+                if (!lyLeg.isFinite() || lyLeg >= UNREACHABLE_LY) continue
+                if (lyToSource + lyLeg > maxDetourLy) continue
+                val trip = Trip(source, dest, daysToSource, lyToSource)
+                val lots = packLots(trip, budget, flow, capitalRate = 0f)
+                if (lots.isEmpty()) continue
+                val margin = lots.sumOf { it.margin.toDouble() }.toFloat()
+                val cost = lots.sumOf { it.buyCost.toDouble() }.toFloat()
+                val tripFuel = travelCost(trip.ly)
+                val incrementalNet = margin - (tripFuel - directFuel)
+                if (incrementalNet <= 0f) continue
+                if (margin < cost * settings.minMarginPerDay * trip.days * BACKHAUL_MARGIN_FACTOR) continue
+                if (incrementalNet > bestGain) {
+                    bestGain = incrementalNet
+                    val net = margin - tripFuel
+                    best = LegCandidate(
+                        leg = TradeLeg(source.id, dest.id, lots, net, trip.days),
+                        adjustedProfitPerDay = incrementalNet / max(trip.days, 1f),
+                        riskScorePerDay = incrementalNet,
+                    )
+                }
+            }
+        }
+        return best
+    }
+
     private fun rankedOpenings(
         origin: SearchOrigin,
         budget: Float,
@@ -296,24 +349,7 @@ class RouteSearch(
             return null
         }
         val capitalRate = budgetShadowPricePerDay * trip.days
-        val specs = ArrayList<ItemSpec>()
-        val openingLots = ArrayList<Pair<CommodityInfo, Lot>>()
-        for (c in tradeable) {
-            val lot = lotFor(c, trip.source, trip.dest, budget, flow, trip.days, null) ?: continue
-            openingLots += c to lot
-            specFor(c, trip, budget, flow)?.let { specs += it }
-        }
-        if (openingLots.isEmpty()) return null
-
-        val greedyLots = packGreedy(openingLots, trip, budget, flow, capitalRate)
-        val dualLots = if (specs.size > 1) packLagrangian(specs, budget, capitalRate) else emptyList()
-
-        val lots = when {
-            dualLots.isEmpty() -> greedyLots
-            greedyLots.isEmpty() -> dualLots
-            lotObjective(dualLots, capitalRate) > lotObjective(greedyLots, capitalRate) -> dualLots
-            else -> greedyLots
-        }
+        val lots = packLots(trip, budget, flow, capitalRate)
         if (lots.isEmpty()) return null
 
         val margin = lots.sumOf { it.margin.toDouble() }.toFloat()
@@ -337,6 +373,27 @@ class RouteSearch(
             adjustedProfitPerDay = adjustedPerDay,
             riskScorePerDay = effectivePerDay * risk,
         )
+    }
+
+    private fun packLots(trip: Trip, budget: Float, flow: FlowUsage, capitalRate: Float): List<Lot> {
+        val specs = ArrayList<ItemSpec>()
+        val openingLots = ArrayList<Pair<CommodityInfo, Lot>>()
+        for (c in tradeable) {
+            val lot = lotFor(c, trip.source, trip.dest, budget, flow, trip.days, null) ?: continue
+            openingLots += c to lot
+            specFor(c, trip, budget, flow)?.let { specs += it }
+        }
+        if (openingLots.isEmpty()) return emptyList()
+
+        val greedyLots = packGreedy(openingLots, trip, budget, flow, capitalRate)
+        val dualLots = if (specs.size > 1) packLagrangian(specs, budget, capitalRate) else emptyList()
+
+        return when {
+            dualLots.isEmpty() -> greedyLots
+            greedyLots.isEmpty() -> dualLots
+            lotObjective(dualLots, capitalRate) > lotObjective(greedyLots, capitalRate) -> dualLots
+            else -> greedyLots
+        }
     }
 
     private fun packGreedy(
@@ -820,5 +877,13 @@ class RouteSearch(
         const val MAX_BOUND_EXPANSIONS = 16
         const val INITIAL_MU = 0.1f
         const val MAX_MU = 10f
+
+        /** Backhaul search bounds for carrying cargo en route to a relocation target. */
+        const val BACKHAUL_MIN_SOURCE_LY = 12f
+        const val BACKHAUL_NEAREST_SOURCES = 3
+        const val BACKHAUL_DETOUR_FACTOR = 1.25f
+        const val BACKHAUL_DETOUR_SLACK_LY = 5f
+        const val BACKHAUL_MARGIN_FACTOR = 0.5f
+        const val UNREACHABLE_LY = 1e6f
     }
 }

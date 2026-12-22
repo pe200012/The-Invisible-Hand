@@ -1194,4 +1194,37 @@ class AutoTradeAgentTest {
         assertEquals(AgentPhase.TO_DEST, agent.phase)
         assertNull(agent.lastDiagnostics)
     }
+
+    @Test
+    fun `relocating fleet takes an en-route backhaul that clears detour fuel instead of flying empty`() {
+        val world = FakeWorld().apply {
+            market("outpost", system = "far", x = 100f)
+            market("f", system = "core1", x = 0f)
+            market("g", system = "core2", x = 1f)
+            market("h", system = "core3", x = 2f)
+            // Margin 6,000 over ~200 days (tripFuel = 5,000, directFuel = 4,900 -> net = 1,000, ~5/day < minProfitPerDay).
+            // Normal planning rejects it, but as a relocation backhaul it beats flying empty by 5,900 credits!
+            quote("outpost", "food", buy = 10f, sell = 8f, excess = 100)
+            quote("h", "food", buy = 90f, sell = 70f, deficit = 100)
+            settings = settings.copy(
+                search = settings.search.copy(minProfitPerDay = 200f, minMarginPerDay = 0.005f),
+                idle = settings.idle.copy(relocateAfterDays = 10f, relocationRadiusLy = 5f),
+            )
+        }
+        val sim = Simulation(world)
+        val fleet = FakeFleet("f1", world, x = 100f)
+        val agent = sim.add(fleet)
+
+        sim.step()
+        assertEquals(AgentPhase.IDLE, agent.phase)
+        assertEquals(IdleReason.NO_ROUTE, agent.idleReason)
+
+        world.advanceDays(10f)
+        sim.step()
+
+        assertEquals(AgentPhase.TO_DEST, agent.phase)
+        assertEquals("outpost", agent.leg?.sourceId)
+        assertEquals("h", agent.leg?.destId)
+        assertTrue(sim.eventsOf<AgentEvent.Relocating>().isEmpty())
+    }
 }
