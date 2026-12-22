@@ -251,6 +251,11 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
         internal const val UNREACHABLE = 1e6f
         private val byFaction = HashMap<String, StarsectorTradeMarkets>()
 
+        internal fun estimatedCommodityShelf(market: MarketAPI, sub: SubmarketAPI, commodityId: String, current: Float): Int {
+            val data = market.getCommodityData(commodityId) ?: return current.toInt()
+            return estimatedShelf(sub.plugin, data, current, ShelfAvailability.multiplier(sub, commodityId))
+        }
+
         // Opening a market resets its restock clock even when less than one unit has accrued.
         internal fun estimatedShelf(
             plugin: SubmarketPlugin, data: CommodityOnMarketAPI, current: Float, availability: Float,

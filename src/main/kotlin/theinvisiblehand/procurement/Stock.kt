@@ -7,12 +7,14 @@ import com.fs.starfarer.api.campaign.CargoAPI
 import com.fs.starfarer.api.campaign.CargoStackAPI
 import com.fs.starfarer.api.campaign.CoreUIAPI
 import com.fs.starfarer.api.campaign.SectorEntityToken
+import com.fs.starfarer.api.campaign.SubmarketPlugin
 import com.fs.starfarer.api.campaign.SubmarketPlugin.TransferAction
 import com.fs.starfarer.api.campaign.econ.MarketAPI
 import com.fs.starfarer.api.campaign.econ.SubmarketAPI
 import com.fs.starfarer.api.fleet.FleetMemberAPI
 import com.fs.starfarer.api.impl.campaign.DModManager
 import com.fs.starfarer.api.impl.campaign.fleets.RouteLocationCalculator
+import com.fs.starfarer.api.impl.campaign.submarkets.BaseSubmarketPlugin
 import com.fs.starfarer.api.impl.campaign.submarkets.BlackMarketPlugin
 import com.fs.starfarer.api.impl.campaign.submarkets.MilitarySubmarketPlugin
 import com.fs.starfarer.api.impl.campaign.submarkets.OpenMarketPlugin
@@ -30,7 +32,9 @@ import theinvisiblehand.game.BlackMarketTariff
 import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.Economy
 import theinvisiblehand.game.Markets
+import theinvisiblehand.game.StarsectorTradeMarkets
 import theinvisiblehand.game.TradeBooks
+import theinvisiblehand.game.TravelTime
 import theinvisiblehand.text.Text
 
 internal val SubmarketAPI.blackMarket: Boolean get() = plugin is BlackMarketPlugin
@@ -115,10 +119,27 @@ object Stock {
         for (sub in submarkets(market, allowBlackMarkets)) TradeBooks.refresh(sub)
     }
 
-    /** Refreshes open and military stock and measures travel from [fleet] once for both catalogs. */
+    internal fun shouldRefresh(plugin: SubmarketPlugin, cargoEmpty: () -> Boolean): Boolean =
+        plugin !is BaseSubmarketPlugin || cargoEmpty() || plugin.okToUpdateShipsAndWeapons()
+
+    internal fun refreshIfDue(sub: SubmarketAPI, refresh: (SubmarketAPI) -> Unit = TradeBooks::refresh): Boolean {
+        val cargoEmpty = {
+            val cargo = sub.cargo
+            cargo.isEmpty && (cargo.mothballedShips == null || cargo.mothballedShips.membersListCopy.isEmpty())
+        }
+        return if (shouldRefresh(sub.plugin, cargoEmpty)) {
+            refresh(sub)
+            true
+        } else {
+            false
+        }
+    }
+
+    /** Refreshes open and military stock only when due and measures travel from [fleet] once for both catalogs. */
     fun scan(fleet: CampaignFleetAPI): StockListing {
         val markets = markets()
-        val daysTo = markets.associate { it.id to RouteLocationCalculator.getTravelDays(fleet, it.primaryEntity) }
+        val scale = TravelTime.scale(fleet)
+        val daysTo = markets.associate { it.id to RouteLocationCalculator.getTravelDays(fleet, it.primaryEntity) * scale }
         val legal = catalog(markets, daysTo)
         return StockListing(legal) { catalog(markets, daysTo, legal) }
     }
@@ -132,16 +153,50 @@ object Stock {
         for (market in markets) {
             for (sub in submarkets(market, allowBlackMarkets = black)) {
                 if (sub.blackMarket != black) continue
-                TradeBooks.refresh(sub)
+                val refreshed = refreshIfDue(sub)
                 val cargo = sub.cargo
+                val plugin = sub.plugin
+                val seenCommodities = HashSet<String>()
                 for (stack in cargo.stacksCopy) {
                     val key = CargoRules.keyOf(stack) ?: continue
-                    if (stack.size < 1f || !mayBuy(sub, stack)) continue
-                    val price = if (key.kind == CargoKind.COMMODITY) commodityPrice(market, sub, key.id, 1f) else itemUnitPrice(stack, sub)
-                    goodsOffers.getOrPut(key) { ArrayList() } += Offer(
-                        market.id, sub.specId, OrderLine.goodsLineId(key), stack.size.toInt(), price, sub.blackMarket,
-                    )
-                    samples.putIfAbsent(key, stack)
+                    if (key.kind == CargoKind.COMMODITY) {
+                        seenCommodities += key.id
+                        if (!mayBuy(sub, stack)) continue
+                        val available = if (refreshed || plugin !is BaseSubmarketPlugin) {
+                            stack.size.toInt()
+                        } else {
+                            StarsectorTradeMarkets.estimatedCommodityShelf(market, sub, key.id, stack.size)
+                        }
+                        if (available < 1) continue
+                        val price = commodityPrice(market, sub, key.id, 1f)
+                        goodsOffers.getOrPut(key) { ArrayList() } += Offer(
+                            market.id, sub.specId, OrderLine.goodsLineId(key), available, price, sub.blackMarket,
+                        )
+                        samples.putIfAbsent(key, stack)
+                    } else {
+                        if (stack.size < 1f || !mayBuy(sub, stack)) continue
+                        val price = itemUnitPrice(stack, sub)
+                        goodsOffers.getOrPut(key) { ArrayList() } += Offer(
+                            market.id, sub.specId, OrderLine.goodsLineId(key), stack.size.toInt(), price, sub.blackMarket,
+                        )
+                        samples.putIfAbsent(key, stack)
+                    }
+                }
+                if (!refreshed && plugin is BaseSubmarketPlugin) {
+                    for (com in market.commoditiesCopy) {
+                        if (com.id in seenCommodities) continue
+                        val spec = com.commodity ?: continue
+                        if (spec.isMeta || spec.isNonEcon) continue
+                        if (!plugin.shouldHaveCommodity(com) || plugin.isIllegalOnSubmarket(com.id, TransferAction.PLAYER_BUY)) continue
+                        val available = StarsectorTradeMarkets.estimatedCommodityShelf(market, sub, com.id, 0f)
+                        if (available < 1) continue
+                        val key = CargoKey(CargoKind.COMMODITY, com.id)
+                        val sample = samples[key] ?: sampleCargo(key).stacksCopy.firstOrNull() ?: continue
+                        goodsOffers.getOrPut(key) { ArrayList() } += Offer(
+                            market.id, sub.specId, OrderLine.goodsLineId(key), available, commodityPrice(market, sub, com.id, 1f), sub.blackMarket,
+                        )
+                        samples.putIfAbsent(key, sample)
+                    }
                 }
                 for (member in cargo.mothballedShips?.membersListCopy.orEmpty()) {
                     if (sub.plugin.isIllegalOnSubmarket(member, TransferAction.PLAYER_BUY)) continue
@@ -233,16 +288,22 @@ object Stock {
 
     private fun goodsOffer(market: MarketAPI, sub: SubmarketAPI, line: OrderLine, fits: Int): Offer? {
         val key = line.key ?: return null
-        val stack = stack(sub.cargo, key) ?: return null
-        if (stack.size < 1f || !mayBuy(sub, stack)) return null
-        val available = stack.size.toInt()
-        val price = if (key.kind == CargoKind.COMMODITY) {
+        val stack = stack(sub.cargo, key)
+        if (key.kind == CargoKind.COMMODITY) {
+            if (sub.plugin.isIllegalOnSubmarket(key.id, TransferAction.PLAYER_BUY)) return null
+            val current = stack?.size ?: 0f
+            val available = if (sub.plugin is BaseSubmarketPlugin) {
+                StarsectorTradeMarkets.estimatedCommodityShelf(market, sub, key.id, current)
+            } else {
+                current.toInt()
+            }
+            if (available < 1) return null
             val quantity = minOf(available, line.open, fits).coerceAtLeast(1)
-            commodityPrice(market, sub, key.id, quantity.toFloat()) / quantity
-        } else {
-            itemUnitPrice(stack, sub)
+            val price = commodityPrice(market, sub, key.id, quantity.toFloat()) / quantity
+            return Offer(market.id, sub.specId, line.id, available, price, sub.blackMarket)
         }
-        return Offer(market.id, sub.specId, line.id, available, price, sub.blackMarket)
+        if (stack == null || stack.size < 1f || !mayBuy(sub, stack)) return null
+        return Offer(market.id, sub.specId, line.id, stack.size.toInt(), itemUnitPrice(stack, sub), sub.blackMarket)
     }
 
     /** The price of [quantity] units of the goods of [stack] at [sub], tariff included. */
