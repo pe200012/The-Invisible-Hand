@@ -118,4 +118,24 @@ class StandingTransferTest {
         assertEquals(0.5f, StandingTransfer.fill(CargoRoom(100f, 250f, 0f), room))
         assertTrue(StandingTransfer.fill(CargoRoom(0f, 0f, 10f), room) > 1f, "crew with no berths never fits")
     }
+
+    @Test
+    fun `top-up reorder threshold skips restocking above s and tops up to S at or below s`() {
+        val topUp = standing(StandingKind.TOP_UP, line(metals, 500f)).apply { reorderRatio = 0.5f }
+        // Above trigger (250): do not launch.
+        assertTrue(topUp.plan(mapOf(metals to 999f), mapOf(metals to 251f), sellable).isEmpty())
+        assertTrue(topUp.topUpNeed(mapOf(metals to 251f)).isEmpty())
+        // At trigger (250): top up all the way to 500 (need 250).
+        assertEquals(mapOf(metals to 250f), topUp.plan(mapOf(metals to 999f), mapOf(metals to 250f), sellable))
+        // Below trigger (100): top up to 500 (need 400).
+        assertEquals(mapOf(metals to 400f), topUp.plan(mapOf(metals to 999f), mapOf(metals to 100f), sellable))
+        // Continuation ignores threshold so multi-source loads still reach S.
+        assertEquals(mapOf(metals to 150f), topUp.plan(mapOf(metals to 999f), mapOf(metals to 350f), ignoreThreshold = true, sellable = sellable))
+    }
+
+    @Test
+    fun `top-up reorder ratio of zero normalizes to any shortage`() {
+        val topUp = standing(StandingKind.TOP_UP, line(metals, 500f)).apply { reorderRatio = 0f }
+        assertEquals(mapOf(metals to 1f), topUp.plan(mapOf(metals to 10f), mapOf(metals to 499f), sellable))
+    }
 }

@@ -92,7 +92,11 @@ class TransferIntel(val orderId: String, private val fleetName: String) : BaseIn
         }
         val o = order ?: return
         info.addPara(status(o), opad)
-        Text.para(info, pad, "xfer.intel.from", Markets.byId(o.sourceMarketId)?.name ?: o.sourceMarketId)
+        Text.para(info, pad, "xfer.intel.from", Markets.byId(o.activeSourceId())?.name ?: o.activeSourceId())
+        if (o.remainingStops() > 0) {
+            val rest = o.extraSources.joinToString(Text.get("xfer.standing.listSeparator")) { Markets.byId(it)?.name ?: it }
+            Text.para(info, pad, "xfer.intel.moreStops", rest)
+        }
         if (o.trips > 0) Text.para(info, pad, "xfer.intel.trips", o.trips)
         if (o.revenue > 0f) Text.para(info, pad, "xfer.intel.revenue", Text.credits(o.revenue))
         if (o.towFuel > 0f) Text.para(info, pad, "xfer.intel.towFuel", Math.round(o.towFuel))
@@ -189,8 +193,11 @@ class TransferIntel(val orderId: String, private val fleetName: String) : BaseIn
             val days = if (fleet != null && target != null) Counts.days(TravelTime.days(fleet, fleet, target)) else "?"
             val place = target?.market?.name ?: "?"
             return when (o.stage) {
-                TransferStage.PICKING_UP ->
-                    if (o.trips == 0) Text.format("xfer.status.pickingUp", place, days) else Text.format("xfer.status.nextTrip", place, days, o.trips + 1)
+                TransferStage.PICKING_UP -> when {
+                    o.remainingStops() > 0 -> Text.format("xfer.status.pickingUpMore", place, days, o.remainingStops())
+                    o.trips == 0 -> Text.format("xfer.status.pickingUp", place, days)
+                    else -> Text.format("xfer.status.nextTrip", place, days, o.trips + 1)
+                }
                 TransferStage.DELIVERING -> when (o.destination) {
                     TransferDestination.PLAYER -> Text.format("xfer.status.toPlayer", days)
                     TransferDestination.STORAGE -> Text.format("xfer.status.toStorage", place, days)
@@ -202,7 +209,8 @@ class TransferIntel(val orderId: String, private val fleetName: String) : BaseIn
         }
 
         fun nextTarget(o: TransferOrder): SectorEntityToken? = when (o.stage) {
-            TransferStage.PICKING_UP, TransferStage.RETURNING -> Markets.byId(o.sourceMarketId)?.primaryEntity
+            TransferStage.PICKING_UP -> Markets.byId(o.activeSourceId())?.primaryEntity
+            TransferStage.RETURNING -> Markets.byId(o.returnSourceId())?.primaryEntity
             TransferStage.DELIVERING ->
                 if (o.destination == TransferDestination.PLAYER) Global.getSector().playerFleet else Markets.byId(o.destinationMarketId)?.primaryEntity
             else -> null

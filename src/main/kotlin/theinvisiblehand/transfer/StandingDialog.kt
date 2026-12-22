@@ -36,6 +36,7 @@ internal class StandingDraft(val kind: StandingKind, val editingId: String?) {
     val sources = ArrayList<String>()
     var destination: String? = null
     var intoStockpile = false
+    var reorderRatio = 0.5f
     var picks: Map<CargoKey, Float> = emptyMap()
     var ships = false
     var schedule = StandingSchedule.EVERY_30_DAYS
@@ -46,6 +47,7 @@ internal class StandingDraft(val kind: StandingKind, val editingId: String?) {
             d.sources += s.sources
             d.destination = s.destinationMarketId
             d.intoStockpile = s.intoStockpile
+            d.reorderRatio = s.reorderRatio
             d.picks = if (s.kind == StandingKind.GATHER && s.everything) emptyMap() else s.lines.associate { it.key to it.amount }
             d.ships = s.ships
             d.schedule = s.schedule
@@ -67,7 +69,7 @@ class StandingDialog(private val fleet: CampaignFleetAPI, private val back: () -
 
     private enum class Act { RUN_NOW, PAUSE, CALL_OFF, CHANGE, DELETE, LIST }
 
-    private enum class Build { DESTINATION, STOCKPILE, SOURCES, PICK_GOODS, SHIPS, SCHEDULE, CONFIRM, LIST }
+    private enum class Build { DESTINATION, STOCKPILE, SOURCES, PICK_GOODS, REORDER, SHIPS, SCHEDULE, CONFIRM, LIST }
 
     private data class PickSchedule(val schedule: StandingSchedule)
 
@@ -287,6 +289,13 @@ class StandingDialog(private val fleet: CampaignFleetAPI, private val back: () -
             options.setEnabled(Build.PICK_GOODS, false)
             options.setTooltip(Build.PICK_GOODS, Text.get(if (d.sources.isEmpty()) "xfer.standing.dialog.option.goodsNoSources" else "xfer.standing.dialog.option.goodsNothing"))
         }
+        if (d.kind == StandingKind.TOP_UP) {
+            options.addOption(
+                Text.format("xfer.standing.dialog.option.reorder", StandingText.reorder(d.reorderRatio)),
+                Build.REORDER,
+                Text.get("xfer.standing.dialog.option.reorderTip"),
+            )
+        }
         if (d.kind == StandingKind.GATHER) {
             options.addOption(Text.get(if (d.ships) "xfer.standing.dialog.option.shipsYes" else "xfer.standing.dialog.option.shipsNo"), Build.SHIPS)
         }
@@ -308,6 +317,11 @@ class StandingDialog(private val fleet: CampaignFleetAPI, private val back: () -
             Build.STOCKPILE -> if (d.intoStockpile) pickStorage() else showStockpiles()
             Build.SOURCES -> pickSources()
             Build.PICK_GOODS -> pickGoods()
+            Build.REORDER -> {
+                val idx = REORDER_STEPS.indexOfFirst { kotlin.math.abs(it - d.reorderRatio) < 0.01f }
+                d.reorderRatio = REORDER_STEPS[(idx + 1) % REORDER_STEPS.size]
+                showBuilder()
+            }
             Build.SHIPS -> {
                 d.ships = !d.ships
                 showBuilder()
@@ -499,6 +513,7 @@ class StandingDialog(private val fleet: CampaignFleetAPI, private val back: () -
             it.everything = d.kind == StandingKind.GATHER && d.picks.isEmpty()
             it.ships = d.kind == StandingKind.GATHER && d.ships
             it.intoStockpile = d.kind == StandingKind.TOP_UP && d.intoStockpile
+            it.reorderRatio = if (d.kind == StandingKind.TOP_UP) d.reorderRatio else 1f
             it.schedule = d.schedule
         }
     }
@@ -550,5 +565,7 @@ class StandingDialog(private val fleet: CampaignFleetAPI, private val back: () -
 
         /** How much of a commodity a top-up level may ask for, whatever the storages hold now. */
         const val LEVEL_CAP = 10_000f
+
+        val REORDER_STEPS = listOf(0.25f, 0.50f, 0.75f, 1.0f)
     }
 }

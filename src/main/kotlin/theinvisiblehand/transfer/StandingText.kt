@@ -21,6 +21,10 @@ internal object StandingText {
 
     fun schedule(schedule: StandingSchedule): String = Text.get("xfer.standing.schedule.${schedule.name}")
 
+    fun reorder(ratio: Float): String =
+        if (ratio >= 0.99f || ratio <= 0f) Text.get("xfer.standing.reorder.any")
+        else Text.format("xfer.standing.reorder.below", Math.round(ratio * 100f))
+
     /** What the standing transfer does now or waits for. */
     fun status(s: StandingTransfer): String {
         val manager = TransferManager.get()
@@ -60,7 +64,10 @@ internal object StandingText {
             }
             StandingKind.CLEAR ->
                 if (s.lines.isEmpty()) para("xfer.standing.desc.keepsNothing") else para("xfer.standing.desc.keeps", names(s, withAmounts = true))
-            StandingKind.TOP_UP -> para("xfer.standing.desc.levels", names(s, withAmounts = true))
+            StandingKind.TOP_UP -> {
+                para("xfer.standing.desc.levels", names(s, withAmounts = true))
+                para("xfer.standing.desc.reorder", reorder(s.reorderRatio))
+            }
         }
         para("xfer.standing.desc.schedule", schedule(s.schedule))
         if (s.runs == 0) return

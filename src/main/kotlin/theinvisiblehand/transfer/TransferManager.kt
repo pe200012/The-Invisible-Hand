@@ -13,8 +13,11 @@ import com.fs.starfarer.api.util.Misc
 import theinvisiblehand.autotrade.AutoTradeManager
 import theinvisiblehand.config.ModSettings
 import theinvisiblehand.core.dispatch.CargoKey
+import theinvisiblehand.core.dispatch.CargoRoom
 import theinvisiblehand.core.dispatch.DispatchMode
 import theinvisiblehand.core.dispatch.DispatchRules
+import theinvisiblehand.core.transfer.MilkRun
+import theinvisiblehand.core.transfer.PickupAction
 import theinvisiblehand.core.transfer.StandingKind
 import theinvisiblehand.core.transfer.StandingPause
 import theinvisiblehand.core.transfer.StandingSchedule
@@ -91,11 +94,14 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         destination: TransferDestination,
         destinationMarketId: String?,
         standingId: String? = null,
+        extraSources: List<String> = emptyList(),
     ): TransferOrder {
         val order = TransferOrder("tih_transfer_${Misc.genUID()}", fleet.id, CampaignClock.now(), source.id, lines, ships)
         order.destination = destination
         order.destinationMarketId = destinationMarketId
         order.standingId = standingId
+        order.extraSources = ArrayList(extraSources)
+        order.currentSourceId = source.id
         orders[order.id] = order
         if (standingId == null) TransferIntel.add(order.id)
         if (Logistics.sellingTradeCargo(fleet)) order.stage = TransferStage.WAITING_FOR_GROUP else start(order, fleet)
@@ -214,6 +220,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         s.everything = changed.everything
         s.ships = changed.ships
         s.intoStockpile = changed.intoStockpile
+        s.reorderRatio = changed.reorderRatio
         s.schedule = changed.schedule
         s.endCycle()
         looked().remove(s.id)
@@ -303,6 +310,53 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
                 if (s.runNow) s.runNow = false else s.skipCycle(CampaignClock.now(), month)
                 return
             }
+            if ((s.kind == StandingKind.GATHER || s.kind == StandingKind.TOP_UP) && destination != null && runs.size >= 2) {
+                val fleetOrigin = "__fleet__"
+                val marketById = runs.keys.associateBy { it.id }
+                val stockById = runs.keys.associate { m -> m.id to Misc.getStorageCargo(m)?.let { CargoRules.quantities(it) }.orEmpty() }
+                val distance: (String, String) -> Float = { a, b ->
+                    val ea = if (a == fleetOrigin) fleet else Markets.byId(a)?.primaryEntity
+                    val eb = if (b == fleetOrigin) fleet else Markets.byId(b)?.primaryEntity
+                    if (ea != null && eb != null) Misc.getDistanceLY(ea, eb) else UNREACHABLE_LY
+                }
+                val topUpNeed = if (s.kind == StandingKind.TOP_UP) s.topUpNeed(destinationHeld(s, destination)) else emptyMap()
+                val ordered = if (s.kind == StandingKind.TOP_UP) {
+                    MilkRun.planTopUpStops(fleetOrigin, runs.keys.map { it.id }, destination.id, topUpNeed, { stockById[it].orEmpty() }, distance)
+                } else {
+                    MilkRun.orderStops(fleetOrigin, runs.keys.map { it.id }, destination.id, distance)
+                }
+                if (ordered.isEmpty()) {
+                    if (s.runNow) s.runNow = false else s.skipCycle(CampaignClock.now(), month)
+                    return
+                }
+                val totalGoods = LinkedHashMap<CargoKey, Float>()
+                if (s.kind == StandingKind.TOP_UP) {
+                    for ((key, missing) in topUpNeed) {
+                        val avail = ordered.sumOf { (stockById[it]?.get(key) ?: 0f).toDouble() }.toFloat()
+                        val amount = kotlin.math.floor(minOf(missing, avail) + 1e-3f)
+                        if (amount >= 1f) totalGoods[key] = amount
+                    }
+                } else {
+                    for (id in ordered) {
+                        val run = runs[marketById[id]] ?: continue
+                        for ((key, n) in run.goods) totalGoods.merge(key, n) { a, b -> a + b }
+                    }
+                }
+                val totalShips = if (s.kind == StandingKind.GATHER && s.ships) {
+                    ordered.flatMap { runs[marketById[it]]?.ships.orEmpty() }
+                } else {
+                    emptyList()
+                }
+                if (s.schedule == StandingSchedule.WHEN_HALF_FULL && !s.runNow) {
+                    if (StandingTransfer.fill(CargoRules.load(totalGoods), Logistics.roomFor(fleet)) < StandingTransfer.HALF) return
+                }
+                val firstMarket = marketById[ordered.first()] ?: return stopStanding(s, StandingPause.SOURCE_GONE)
+                val lines = totalGoods.map { (key, n) -> TransferLine(key.kind, key.id, key.data, DispatchPricing.displayName(key), n) }
+                val to = if (s.intoStockpile) TransferDestination.STOCKPILE else TransferDestination.STORAGE
+                s.startCycle(CampaignClock.now(), month, emptyList())
+                s.runOrderId = place(fleet, firstMarket, lines, totalShips, to, destination.id, s.id, extraSources = ordered.drop(1)).id
+                return
+            }
             if (s.schedule == StandingSchedule.WHEN_HALF_FULL && !s.runNow) {
                 val goods = HashMap<CargoKey, Float>()
                 for (run in runs.values) for ((key, n) in run.goods) goods.merge(key, n) { a, b -> a + b }
@@ -327,13 +381,15 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         }
     }
 
+    private fun destinationHeld(s: StandingTransfer, destination: MarketAPI?): Map<CargoKey, Float> = when {
+        destination == null -> emptyMap()
+        s.intoStockpile -> Stockpiles.held(destination)
+        else -> Misc.getStorageCargo(destination)?.let { CargoRules.quantities(it) }.orEmpty()
+    }
+
     private fun planRun(s: StandingTransfer, market: MarketAPI, destination: MarketAPI?): Run {
         val storage = Misc.getStorageCargo(market) ?: return Run(emptyMap(), emptyList())
-        val held = when {
-            destination == null -> emptyMap()
-            s.intoStockpile -> Stockpiles.held(destination)
-            else -> Misc.getStorageCargo(destination)?.let { CargoRules.quantities(it) }.orEmpty()
-        }
+        val held = destinationHeld(s, destination)
         val rules = DispatchRules(ModSettings.current.dispatch.protectedCommodities)
         val goods = s.plan(CargoRules.quantities(storage), held) { rules.allows(it, DispatchMode.SELL) }
         val ships = if (s.kind == StandingKind.GATHER && s.ships) {
@@ -440,7 +496,18 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
     }
 
     /** The source storage while the player may still use it. */
-    private fun source(order: TransferOrder): MarketAPI? = storage(order.sourceMarketId)
+    private fun source(order: TransferOrder): MarketAPI? = storage(order.activeSourceId())
+
+    private fun hasAvailableSource(order: TransferOrder): Boolean =
+        storage(order.activeSourceId()) != null || order.extraSources.any { storage(it) != null }
+
+    private fun advanceToAvailableSource(order: TransferOrder): MarketAPI? {
+        storage(order.activeSourceId())?.let { return it }
+        while (order.advanceSource() != null) {
+            storage(order.activeSourceId())?.let { return it }
+        }
+        return null
+    }
 
     private fun storage(marketId: String?): MarketAPI? =
         Markets.byId(marketId)?.takeIf { it.primaryEntity != null && Misc.playerHasStorageAccess(it) }
@@ -448,7 +515,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
     // --- picking up ----------------------------------------------------------------------------
 
     private fun pickingUp(order: TransferOrder, fleet: CampaignFleetAPI) {
-        val market = source(order)
+        val market = advanceToAvailableSource(order)
         if (market == null) {
             order.closeAll(TransferShortfall.GONE)
             notify(order, "xfer.notify.sourceGoneTitle") { Text.line(this, "xfer.notify.sourceGone", emptyList()) }
@@ -460,7 +527,11 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         // Goods the last sale left behind go back first.
         val returned = putBack(order, fleet, market)
         val before = order.lines.associate { it.key to it.dropped }
-        val loaded = order.loadTrip({ CargoRules.quantity(storage, it) }, CargoRules.room(Fleets.cargo(fleet))) { CargoRules.load(mapOf(it to 1f)) }
+        val loaded = order.loadTrip(
+            { CargoRules.quantity(storage, it) },
+            CargoRules.room(Fleets.cargo(fleet)),
+            dropMissing = !order.hasNextSource(),
+        ) { CargoRules.load(mapOf(it to 1f)) }
         for ((key, quantity) in loaded) {
             val moved = CargoRules.move(storage, fleet.cargo, key, quantity)
             // The storage held less than it reported: the rest is gone.
@@ -471,7 +542,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         for (ship in order.ships.filter { it.state == TransferShipState.WAITING }) {
             val member = storage.mothballedShips?.membersListCopy?.firstOrNull { it.id == ship.memberId }
             if (member == null) {
-                order.shipGone(ship.memberId)
+                if (!order.hasNextSource()) order.shipGone(ship.memberId)
                 continue
             }
             storage.mothballedShips.removeFleetMember(member)
@@ -492,6 +563,22 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
                 for (line in gone.take(NOTIFY_LINES)) Text.line(this, "xfer.notify.gone", listOf(line.name to Misc.getNegativeHighlightColor()))
                 for (line in left.take(NOTIFY_LINES)) Text.line(this, "xfer.notify.noRoom", listOf(line.name to Misc.getNegativeHighlightColor()))
             }
+        }
+        if (order.isMultiSource()) {
+            val leftAtStop = order.lines.any { it.remaining > 0.01f && CargoRules.quantity(storage, it.key) > 0.01f }
+            val aboard = CargoRules.load(order.manifest.associate { it.key to it.quantity })
+            val freeAfter = CargoRules.room(Fleets.cargo(fleet))
+            val totalRoom = CargoRoom(aboard.cargo + freeAfter.cargo, aboard.fuel + freeAfter.fuel, aboard.personnel + freeAfter.personnel)
+            val fill = StandingTransfer.fill(aboard, totalRoom)
+            when (order.nextActionAfterPickup(leftAtStop, fill)) {
+                PickupAction.NEXT_SOURCE -> order.stage = TransferStage.PICKING_UP
+                PickupAction.DELIVER -> order.stage = TransferStage.DELIVERING
+                PickupAction.FINISH -> {
+                    order.giveUpRest { CargoRules.quantity(storage, it) }
+                    return finish(order, fleet, if (order.trips > 1) END_DELIVERED else END_NOTHING)
+                }
+            }
+            return
         }
         if (!order.hasGoodsAboard()) {
             // Nothing could be loaded: what is left is gone from the source, or does not fit at all.
@@ -562,7 +649,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         val units = Stockpiles.deliver(order.manifest, fleet, market)
         order.storedUnits += units
         order.storedAtName = market.name
-        val more = order.hasMoreToMove() && source(order) != null
+        val more = order.hasMoreToMove() && hasAvailableSource(order)
         notify(order, if (more) "xfer.notify.tripTitle" else "xfer.notify.doneTitle") {
             Text.line(this, "xfer.notify.stockpiledAt", listOf(market.name to (market.textColorForFactionOrPlanet ?: hl())))
             if (units > 0) Text.line(this, "xfer.notify.storedGoods", listOf(Counts.units(units) to hl()))
@@ -589,7 +676,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         if (!Fleets.arrived(fleet, market.primaryEntity, ARRIVAL_DISTANCE)) return
         val fee = Hauls.chargeTow(order)
         val unloaded = Hauls.unload(order, fleet, market, readyShips = false) { order.shipDelivered(it.id) }
-        val more = order.hasMoreToMove() && source(order) != null
+        val more = order.hasMoreToMove() && hasAvailableSource(order)
         notify(order, if (more) "xfer.notify.tripTitle" else "xfer.notify.doneTitle") {
             Text.line(this, "xfer.notify.storedAt", listOf(market.name to (market.textColorForFactionOrPlanet ?: hl())))
             if (unloaded.units > 0) Text.line(this, "xfer.notify.storedGoods", listOf(Counts.units(unloaded.units) to hl()))
@@ -622,7 +709,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         order.revenue += sale.revenue
         order.unitsSold += sale.units
         if (order.manifest.isNotEmpty()) order.markUnsold()
-        val more = order.hasMoreToMove() && source(order) != null
+        val more = order.hasMoreToMove() && hasAvailableSource(order)
         notify(order, if (more) "xfer.notify.soldTripTitle" else "xfer.notify.soldTitle") {
             Text.line(this, "xfer.notify.soldAt", listOf(market.name to (market.textColorForFactionOrPlanet ?: hl())))
             Text.line(this, "xfer.notify.sold", listOf(Counts.units(sale.units) to hl(), Text.credits(sale.revenue) to Misc.getPositiveHighlightColor()))
@@ -635,7 +722,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
     /** After a delivery or sale: the next trip, the unsold goods back to the source, or done. */
     private fun afterTrip(order: TransferOrder, fleet: CampaignFleetAPI) {
         when {
-            order.hasMoreToMove() && source(order) != null -> order.stage = TransferStage.PICKING_UP
+            order.hasMoreToMove() && advanceToAvailableSource(order) != null -> order.stage = TransferStage.PICKING_UP
             order.hasGoodsAboard() -> order.stage = TransferStage.RETURNING
             else -> finish(order, fleet, END_DELIVERED)
         }
@@ -679,7 +766,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
     // --- bringing it back ----------------------------------------------------------------------
 
     private fun returning(order: TransferOrder, fleet: CampaignFleetAPI) {
-        val market = source(order) ?: DispatchPricing.nearestStorage(fleet)
+        val market = storage(order.returnSourceId()) ?: storage(order.sourceMarketId) ?: DispatchPricing.nearestStorage(fleet)
         if (market == null) {
             val put = Hauls.putAway(order, fleet, readyShips = false) { order.shipReturned(it.id) }
             notify(order, "xfer.notify.returnedTitle") { put?.let { putAway(it) } }
@@ -830,6 +917,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         private const val FOLLOW_DAYS = 1f
         private const val NOTIFY_LINES = 6
         private const val MONTHS = 12
+        private const val UNREACHABLE_LY = 1000f
         private val log = Global.getLogger(TransferManager::class.java)
 
         fun get(): TransferManager {

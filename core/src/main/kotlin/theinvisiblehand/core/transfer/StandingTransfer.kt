@@ -84,6 +84,12 @@ class StandingTransfer(
     /** [StandingKind.TOP_UP] fills the stockpile of the colony at [destinationMarketId] instead of its storage. */
     var intoStockpile: Boolean = false
 
+    /**
+     * For [StandingKind.TOP_UP]: fraction of each line's target level at or below which restocking triggers (s, S).
+     * Defaults to 1f so older saves without this field preserve their existing behavior.
+     */
+    var reorderRatio: Float = 1f
+
     var schedule: StandingSchedule = StandingSchedule.EVERY_30_DAYS
 
     var pause: StandingPause? = null
@@ -143,8 +149,20 @@ class StandingTransfer(
     /**
      * What a run from a source holding [stock] moves, in whole units. [destination] is what the destination
      * storage holds, for TOP_UP; [sellable] tells CLEAR which goods a market may buy.
+     * [ignoreThreshold] lets a multi-source TOP_UP continuation keep topping up to the target level once triggered.
      */
-    fun plan(stock: Map<CargoKey, Float>, destination: Map<CargoKey, Float>, sellable: (CargoKey) -> Boolean): Map<CargoKey, Float> {
+    fun plan(
+        stock: Map<CargoKey, Float>,
+        destination: Map<CargoKey, Float>,
+        sellable: (CargoKey) -> Boolean,
+    ): Map<CargoKey, Float> = plan(stock, destination, ignoreThreshold = false, sellable = sellable)
+
+    fun plan(
+        stock: Map<CargoKey, Float>,
+        destination: Map<CargoKey, Float>,
+        ignoreThreshold: Boolean,
+        sellable: (CargoKey) -> Boolean,
+    ): Map<CargoKey, Float> {
         val out = LinkedHashMap<CargoKey, Float>()
         fun put(key: CargoKey, amount: Float) {
             val whole = floor(amount + ROUNDING)
@@ -159,13 +177,39 @@ class StandingTransfer(
                 val keep = lines.associate { it.key to it.amount }
                 for ((key, held) in stock) if (sellable(key)) put(key, held - (keep[key] ?: 0f))
             }
-            StandingKind.TOP_UP -> for (line in lines) {
-                val missing = line.amount - (destination[line.key] ?: 0f)
-                put(line.key, minOf(missing, stock[line.key] ?: 0f))
+            StandingKind.TOP_UP -> {
+                val ratio = normalizedReorderRatio()
+                for (line in lines) {
+                    val held = destination[line.key] ?: 0f
+                    val trigger = line.amount * ratio
+                    if (ignoreThreshold || held <= trigger + ROUNDING) {
+                        val missing = line.amount - held
+                        put(line.key, minOf(missing, stock[line.key] ?: 0f))
+                    }
+                }
             }
         }
         return out
     }
+
+    /** Whole-unit TOP_UP shortages across the destination right now for lines at or below their reorder trigger. */
+    fun topUpNeed(destination: Map<CargoKey, Float>): Map<CargoKey, Float> {
+        if (kind != StandingKind.TOP_UP) return emptyMap()
+        val ratio = normalizedReorderRatio()
+        val out = LinkedHashMap<CargoKey, Float>()
+        for (line in lines) {
+            val held = destination[line.key] ?: 0f
+            val trigger = line.amount * ratio
+            if (held <= trigger + ROUNDING) {
+                val whole = floor((line.amount - held) + ROUNDING)
+                if (whole >= 1f) out[line.key] = whole
+            }
+        }
+        return out
+    }
+
+    private fun normalizedReorderRatio(): Float =
+        if (reorderRatio <= 0f || reorderRatio > 1f || reorderRatio.isNaN()) 1f else reorderRatio
 
     /** Books a finished run; one that moved and sold nothing, such as a run called off on the way, is not counted. */
     fun record(now: Long, moved: Int, ships: Int, sold: Int, revenue: Float, towFee: Float) {
@@ -184,6 +228,7 @@ class StandingTransfer(
         if (lines == null) lines = ArrayList()
         if (cycleSources == null) cycleSources = ArrayList()
         if (schedule == null) schedule = StandingSchedule.EVERY_30_DAYS
+        if (reorderRatio <= 0f || reorderRatio > 1f || reorderRatio.isNaN()) reorderRatio = 1f
         return this
     }
 

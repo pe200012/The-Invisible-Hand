@@ -153,4 +153,65 @@ class TransferOrderTest {
         assertEquals(400, o.manifestUnits())
         assertFalse(o.hasMoreToMove())
     }
+
+    @Test
+    fun `milk run picks up from multiple stops in one trip without marking shortages early`() {
+        val metalsLine = line(metals, 300f)
+        val o = order(metalsLine).apply {
+            extraSources = mutableListOf("jangala")
+            currentSourceId = "culann"
+        }
+
+        // Stop 1 only holds 100; remaining 200 must NOT be dropped as GONE while jangala is still queued.
+        assertEquals(mapOf(metals to 100f), o.loadTrip({ if (it == metals) 100f else 0f }, CargoRoom(1000f, 0f, 0f), { unitRoom.getValue(it) }))
+        assertEquals(0f, metalsLine.dropped)
+        assertEquals(200f, metalsLine.remaining)
+        assertEquals(PickupAction.NEXT_SOURCE, o.nextActionAfterPickup(leftAtStop = false, fill = 0.10f))
+        assertEquals("jangala", o.activeSourceId())
+        assertEquals(0, o.remainingStops())
+
+        // Stop 2 holds the remaining 200; now deliver once.
+        assertEquals(mapOf(metals to 200f), o.loadTrip({ if (it == metals) 200f else 0f }, CargoRoom(900f, 0f, 0f), { unitRoom.getValue(it) }))
+        assertEquals(300, o.manifestUnits())
+        assertEquals(PickupAction.DELIVER, o.nextActionAfterPickup(leftAtStop = false, fill = 0.30f))
+    }
+
+    @Test
+    fun `milk run keeps current stop when full before finishing it and advances when stop is empty`() {
+        val metalsLine = line(metals, 1500f)
+        val o = order(metalsLine).apply {
+            extraSources = mutableListOf("jangala")
+            currentSourceId = "culann"
+        }
+
+        // Full hold with cargo left at culann -> deliver and stay on culann.
+        o.load(mapOf(metals to 1200f), CargoRoom(1000f, 0f, 0f))
+        assertEquals(PickupAction.DELIVER, o.nextActionAfterPickup(leftAtStop = true, fill = 1.0f))
+        assertEquals("culann", o.activeSourceId())
+        assertEquals(1, o.remainingStops())
+
+        // After unloading, grab the last 200 from culann (fill = 0.95) -> advance to jangala then deliver.
+        o.manifest.clear()
+        o.loadTrip({ 200f }, CargoRoom(210f, 0f, 0f), dropMissing = false) { unitRoom.getValue(it) }
+        assertEquals(PickupAction.DELIVER, o.nextActionAfterPickup(leftAtStop = false, fill = 0.95f))
+        assertEquals("jangala", o.activeSourceId())
+        assertEquals(0, o.remainingStops())
+    }
+
+    @Test
+    fun `cancelling a milk run returns cargo to the active pickup stop`() {
+        val metalsLine = line(metals, 500f)
+        val o = order(metalsLine).apply {
+            extraSources = mutableListOf("jangala")
+            currentSourceId = "culann"
+        }
+        o.loadTrip({ 150f }, CargoRoom(1000f, 0f, 0f), { unitRoom.getValue(it) })
+        assertEquals(PickupAction.NEXT_SOURCE, o.nextActionAfterPickup(leftAtStop = false, fill = 0.15f))
+        assertEquals("jangala", o.returnSourceId())
+
+        o.closeAll(TransferShortfall.CANCELLED)
+        o.returnAboard(TransferShortfall.CANCELLED)
+        assertEquals(150, o.manifestUnits())
+        assertFalse(o.hasMoreToMove())
+    }
 }

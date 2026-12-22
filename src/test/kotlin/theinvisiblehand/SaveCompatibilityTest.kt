@@ -357,6 +357,47 @@ class SaveCompatibilityTest {
     }
 
     @Test
+    fun `old standing transfer and transfer order XML without milk-run or reorder fields stay compatible`() {
+        val xs = gameLikeXStream()
+        val metals = CargoKey(CargoKind.COMMODITY, "metals")
+        val oldStanding = xs.fromXML(
+            """
+            <theinvisiblehand.core.transfer.StandingTransfer>
+              <id>s_old</id>
+              <fleetId>f</fleetId>
+              <kind>TOP_UP</kind>
+              <sources><string>culann</string></sources>
+              <destinationMarketId>eochu_bres</destinationMarketId>
+              <lines>
+                <theinvisiblehand.core.transfer.StandingLine>
+                  <kind>COMMODITY</kind><id>metals</id><name>Metals</name><amount>500.0</amount>
+                </theinvisiblehand.core.transfer.StandingLine>
+              </lines>
+            </theinvisiblehand.core.transfer.StandingTransfer>
+            """.trimIndent(),
+        ) as StandingTransfer
+        assertEquals(1f, oldStanding.reorderRatio)
+        assertEquals(mapOf(metals to 1f), oldStanding.plan(mapOf(metals to 50f), mapOf(metals to 499f)) { true })
+
+        val oldOrder = xs.fromXML(
+            """
+            <theinvisiblehand.core.transfer.TransferOrder>
+              <id>t_old</id>
+              <fleetId>f</fleetId>
+              <sourceMarketId>culann</sourceMarketId>
+              <stage>PICKING_UP</stage>
+              <destination>STORAGE</destination>
+              <destinationMarketId>eochu_bres</destinationMarketId>
+            </theinvisiblehand.core.transfer.TransferOrder>
+            """.trimIndent(),
+        ) as TransferOrder
+        assertNotNull(oldOrder.extraSources)
+        assertTrue(oldOrder.extraSources.isEmpty())
+        assertEquals("culann", oldOrder.activeSourceId())
+        assertEquals("culann", oldOrder.returnSourceId())
+    }
+
+    @Test
     fun `a v2_0_0 dispatch on its way to market loads as a courier delivery`() {
         val xml = """
             <theinvisiblehand.core.dispatch.DispatchRecord>

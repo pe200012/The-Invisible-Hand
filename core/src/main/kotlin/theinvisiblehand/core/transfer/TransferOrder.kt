@@ -123,6 +123,18 @@ class TransferShip(
 /** Under this, an amount counts as nothing; cargo quantities are floats. */
 private const val EPSILON = 0.01f
 
+/** Action after finishing pickup at the current stop of a transfer order. */
+enum class PickupAction {
+    /** Move on to the next queued source without delivering yet. */
+    NEXT_SOURCE,
+
+    /** Deliver what is aboard (keeping or advancing the current source depending on whether more stays here). */
+    DELIVER,
+
+    /** Nothing is aboard and no more stops remain; end the transfer. */
+    FINISH,
+}
+
 /** One storage transfer of one task group: goods and ships from [sourceMarketId]'s storage to [destination]. */
 class TransferOrder(
     override val id: String,
@@ -168,6 +180,50 @@ class TransferOrder(
     /** The standing transfer this order is a run of; null for a one-off transfer. */
     var standingId: String? = null
 
+    /** Remaining pickup stops after [currentSourceId] for a multi-stop milk-run transfer. */
+    var extraSources: MutableList<String> = ArrayList()
+
+    /** The pickup stop currently being visited; falls back to [sourceMarketId] for older saves. */
+    var currentSourceId: String? = sourceMarketId
+
+    /** The market ID of the pickup stop currently targeted. */
+    fun activeSourceId(): String = currentSourceId ?: sourceMarketId
+
+    /** The market ID used when returning cargo aboard (prefers the active pickup stop). */
+    fun returnSourceId(): String = activeSourceId()
+
+    /** Number of additional pickup stops queued after the current one. */
+    fun remainingStops(): Int = extraSources.size
+
+    fun hasNextSource(): Boolean = extraSources.isNotEmpty()
+
+    /** True when this order represents a multi-stop milk run. */
+    fun isMultiSource(): Boolean = extraSources.isNotEmpty() || (currentSourceId != null && currentSourceId != sourceMarketId)
+
+    /** Advances [currentSourceId] to the next queued pickup stop, or returns null when none remain. */
+    fun advanceSource(): String? {
+        if (extraSources.isEmpty()) return null
+        val next = extraSources.removeAt(0)
+        currentSourceId = next
+        return next
+    }
+
+    /**
+     * Decides whether to keep picking up at the next stop, head to deliver, or finish after loading at the
+     * current stop. [leftAtStop] is true when room ran out while this stop still held requested cargo.
+     */
+    fun nextActionAfterPickup(leftAtStop: Boolean, fill: Float): PickupAction {
+        val aboard = hasGoodsAboard()
+        if (leftAtStop && aboard) return PickupAction.DELIVER
+        if (!hasNextSource()) return if (aboard) PickupAction.DELIVER else PickupAction.FINISH
+        if (aboard && fill >= MILK_RUN_DELIVER_FILL) {
+            advanceSource()
+            return PickupAction.DELIVER
+        }
+        advanceSource()
+        return PickupAction.NEXT_SOURCE
+    }
+
     /** True while some goods or ships are still to be fetched from the source. */
     fun hasMoreToMove(): Boolean = lines.any { it.remaining > EPSILON } || ships.any { it.state == TransferShipState.WAITING }
 
@@ -178,17 +234,28 @@ class TransferOrder(
     /**
      * Loads the goods of the next trip and returns them: of each line, in order, what is still to move as far
      * as the source still holds it ([stock]) and the load fits into [room]. What the source no longer holds
-     * is given up as [TransferShortfall.GONE]. A trip to the player is the only one, so what is left after
-     * it is given up as [TransferShortfall.NO_ROOM].
+     * is given up as [TransferShortfall.GONE] when [dropMissing] is true (single source or final milk-run stop).
+     * A trip to the player is the only one, so what is left after it is given up as [TransferShortfall.NO_ROOM].
      */
-    fun loadTrip(stock: (CargoKey) -> Float, room: CargoRoom, unitRoom: (CargoKey) -> CargoRoom): Map<CargoKey, Float> {
+    fun loadTrip(
+        stock: (CargoKey) -> Float,
+        room: CargoRoom,
+        unitRoom: (CargoKey) -> CargoRoom,
+    ): Map<CargoKey, Float> = loadTrip(stock, room, dropMissing = extraSources.isEmpty(), unitRoom = unitRoom)
+
+    fun loadTrip(
+        stock: (CargoKey) -> Float,
+        room: CargoRoom,
+        dropMissing: Boolean,
+        unitRoom: (CargoKey) -> CargoRoom,
+    ): Map<CargoKey, Float> {
         val loaded = LinkedHashMap<CargoKey, Float>()
         var free = room
         for (line in lines) {
             if (line.remaining <= EPSILON) continue
             val key = line.key
             val held = stock(key).coerceAtLeast(0f)
-            if (held < line.remaining - EPSILON) line.drop(line.remaining - held, TransferShortfall.GONE)
+            if (dropMissing && held < line.remaining - EPSILON) line.drop(line.remaining - held, TransferShortfall.GONE)
             val unit = unitRoom(key)
             val wanted = minOf(line.remaining, held)
             val fits = fitting(free, unit)
@@ -268,11 +335,16 @@ class TransferOrder(
         if (ships == null) ships = ArrayList()
         if (manifest == null) manifest = ArrayList()
         if (towedShipIds == null) towedShipIds = ArrayList()
+        if (extraSources == null) extraSources = ArrayList()
+        if (currentSourceId == null) currentSourceId = sourceMarketId
         return this
     }
 
     companion object {
         private const val serialVersionUID = 1L
+
+        /** Fill threshold at which a multi-stop milk run heads to deliver before visiting the remaining stops. */
+        const val MILK_RUN_DELIVER_FILL = 0.90f
 
         /** How much of something taking [unit] per unit fits into [room]. */
         fun fitting(room: CargoRoom, unit: CargoRoom): Float {
