@@ -165,7 +165,10 @@ class TransferIntel(val orderId: String, private val fleetName: String) : BaseIn
         delivered(o.handedUnits, o.handedShips, Text.get("proc.intel.toYou")),
         o.storedAtName?.let { delivered(o.storedUnits, o.storedShips, it) },
         if (o.unitsSold > 0) Text.format("xfer.intel.result.sold", Counts.units(o.unitsSold), Text.credits(o.revenue)) else null,
-        if (o.returnedUnits > 0) Text.format("xfer.intel.result.returned", Counts.units(o.returnedUnits), Markets.byId(o.sourceMarketId)?.name ?: o.sourceMarketId) else null,
+        if (o.returnedUnits > 0) {
+            val back = o.returnSourceId()
+            Text.format("xfer.intel.result.returned", Counts.units(o.returnedUnits), Markets.byId(back)?.name ?: back)
+        } else null,
     ).ifEmpty { listOf(Text.get("xfer.intel.result.nothing")) }
 
     private fun delivered(units: Int, ships: Int, to: String): String? = when {

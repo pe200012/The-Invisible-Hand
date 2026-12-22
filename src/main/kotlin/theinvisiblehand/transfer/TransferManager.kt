@@ -115,8 +115,10 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
     fun cancel(orderId: String) {
         val order = orders[orderId] ?: return
         order.closeAll(TransferShortfall.CANCELLED)
-        // Picking up, all the group may carry is goods a sale left behind, already given up as unsold.
-        if (order.stage == TransferStage.DELIVERING) order.returnAboard(TransferShortfall.CANCELLED)
+        // Picking up for a sale may carry unsold goods from an earlier trip; milk-run pickups carry cargo meant for delivery.
+        if (order.stage == TransferStage.DELIVERING || (order.stage == TransferStage.PICKING_UP && order.destination != TransferDestination.SELL)) {
+            order.returnAboard(TransferShortfall.CANCELLED)
+        }
         when {
             order.stage == TransferStage.WAITING_FOR_GROUP -> end(order, END_CANCELLED)
             order.stage == TransferStage.WITH_PLAYER -> Unit
@@ -519,13 +521,17 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         if (market == null) {
             order.closeAll(TransferShortfall.GONE)
             notify(order, "xfer.notify.sourceGoneTitle") { Text.line(this, "xfer.notify.sourceGone", emptyList()) }
-            return if (order.hasGoodsAboard()) afterTrip(order, fleet) else finish(order, fleet, END_NOTHING)
+            if (order.hasGoodsAboard()) {
+                if (order.destination == TransferDestination.SELL) afterTrip(order, fleet) else order.stage = TransferStage.DELIVERING
+                return
+            }
+            return finish(order, fleet, END_NOTHING)
         }
         go(fleet, market.primaryEntity, Text.format("xfer.activity.pickingUp", market.name))
         if (!Fleets.arrived(fleet, market.primaryEntity, ARRIVAL_DISTANCE)) return
         val storage = Misc.getStorageCargo(market)
-        // Goods the last sale left behind go back first.
-        val returned = putBack(order, fleet, market)
+        // Goods a previous sale left behind go back first; milk-run pickups keep cargo loaded at earlier stops.
+        val returned = if (order.destination == TransferDestination.SELL) putBack(order, fleet, market) else 0
         val before = order.lines.associate { it.key to it.dropped }
         val loaded = order.loadTrip(
             { CargoRules.quantity(storage, it) },
@@ -823,7 +829,9 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         val fleet = Fleets.byId(order.fleetId)
         try {
             order.closeAll(TransferShortfall.CANCELLED)
-            if (order.stage == TransferStage.DELIVERING) order.returnAboard(TransferShortfall.CANCELLED)
+            if (order.stage == TransferStage.DELIVERING || (order.stage == TransferStage.PICKING_UP && order.destination != TransferDestination.SELL)) {
+                order.returnAboard(TransferShortfall.CANCELLED)
+            }
             if (fleet != null && order.hasGoodsAboard() && order.stage != TransferStage.RETURNING) {
                 order.stage = TransferStage.RETURNING
                 return

@@ -929,7 +929,7 @@
     "xfer.standing.desc.reorder": "Restocks when %1$s",
     "xfer.standing.reorder.any": "any shortage",
     "xfer.standing.reorder.below": "below %1$s percent",
-    "xfer.standing.dialog.option.reorder": "Restock below: %1$s",
+    "xfer.standing.dialog.option.reorder": "Restock threshold: %1$s",
     "xfer.standing.dialog.option.reorderTip": "Wait until stock falls to or below this share of the target before starting a run, then top it all the way back up.",
     "xfer.standing.desc.schedule": "Runs %1$s",
     "xfer.standing.desc.runs": "Runs so far: %1$s",
