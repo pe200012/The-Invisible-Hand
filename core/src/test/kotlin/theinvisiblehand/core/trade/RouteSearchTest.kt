@@ -42,10 +42,11 @@ class RouteSearchTest {
         commodities: List<CommodityInfo> = listOf(food, fuel),
         prices: PriceModel = linearPrices,
         allowBlackMarkets: Boolean = false,
+        budgetShadowPricePerDay: Float = 0f,
     ): RouteSearch {
         val byId = markets.associateBy { it.id }
         linearPrices.markets = byId
-        return RouteSearch(markets, commodities, travel(byId), prices, logistics, 25f, settings, allowBlackMarkets)
+        return RouteSearch(markets, commodities, travel(byId), prices, logistics, 25f, settings, allowBlackMarkets, budgetShadowPricePerDay)
     }
 
     /** Each unit bought costs more than the last, and each unit sold fetches less: totals are quadratic in the quantity. */
@@ -349,5 +350,43 @@ class RouteSearchTest {
 
         assertEquals("near", sale.marketId)
         assertNull(search(listOf(near)).bestSaleFor(mapOf("food" to 100), 1_000f, exclude = setOf("near")))
+    }
+
+    @Test
+    fun `budget shadow price prefers higher return on capital over capital-heavy routes`() {
+        // Both trips take 4 days (2 ly).
+        // Heavy route (a -> heavy): costs 100_000, earns 12_000 gross (3% per day).
+        // Light route (a -> light): costs 20_000, earns 10_000 gross (12.5% per day).
+        val src = market("a", 0f, quotes = arrayOf(
+            "food" to CommodityQuote(20f, 18f, excess = 1_000, deficit = 0, shelf = 1_000),
+            "metals" to CommodityQuote(100f, 90f, excess = 1_000, deficit = 0, shelf = 1_000),
+        ))
+        val heavy = market("heavy", 2f, quotes = arrayOf("metals" to CommodityQuote(120f, 112f, excess = 0, deficit = 1_000)))
+        val light = market("light", 2f, quotes = arrayOf("food" to CommodityQuote(35f, 30f, excess = 0, deficit = 1_000)))
+        val markets = listOf(src, heavy, light)
+
+        val unconstrained = search(markets, commodities = listOf(food, metals))
+            .candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5).first().leg
+        assertEquals("heavy", unconstrained.destId)
+
+        val tightCapital = search(markets, commodities = listOf(food, metals), budgetShadowPricePerDay = 0.02f)
+            .candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5).first().leg
+        assertEquals("light", tightCapital.destId)
+    }
+
+    @Test
+    fun `budget shadow price trims low-margin tail units on curved prices`() {
+        val seller = market("a", 0f, quotes = arrayOf("food" to CommodityQuote(10f, 8f, 0, 0, supplied = true, shelf = 1_000)))
+        val buyer = market("b", 2f, quotes = arrayOf("food" to CommodityQuote(30f, 25f, 0, 0, demanded = true)))
+        val prices = curvedPrices(buy = 10f, buyRise = 0.01f, sell = 25f, sellDrop = 0.01f)
+
+        val normal = search(listOf(seller, buyer), prices = prices)
+            .candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5).single().leg.lots.single()
+        val trimmed = search(listOf(seller, buyer), prices = prices, budgetShadowPricePerDay = 0.03f)
+            .candidates(SearchOrigin.Fleet, 1e6f, FlowUsage(), 5).single().leg.lots.single()
+
+        assertEquals(375, normal.quantity)
+        assertTrue(trimmed.quantity in 300 until normal.quantity)
+        assertTrue(trimmed.buyCost < normal.buyCost)
     }
 }

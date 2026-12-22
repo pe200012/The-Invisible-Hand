@@ -40,6 +40,12 @@ interface CoordinatorView {
 
     fun budgetFor(fleetId: String): Float
 
+    /** Soft budget share for a fleet's first planning pass; equals [budgetFor] when no other fleet is waiting on budget. */
+    fun planningBudgetFor(fleetId: String): Float = budgetFor(fleetId)
+
+    /** Daily capital opportunity cost (per credit-day) applied while the shared budget is tight across multiple fleets. */
+    fun budgetShadowPrice(fleetId: String): Float = 0f
+
     fun flowFor(fleetId: String): FlowUsage
 
     /** False while another fleet holds the planning slot or this fleet planned too recently. */
@@ -249,18 +255,28 @@ class AutoTradeAgent(
             becomeIdle(fleet, ctx, IdleReason.NO_MARKETS)
             return
         }
-        val search = newSearch(fleet, ctx)
         val budget = ctx.coordinator.budgetFor(fleetId)
+        val share = ctx.coordinator.planningBudgetFor(fleetId)
+        val shadowPrice = ctx.coordinator.budgetShadowPrice(fleetId)
         val flow = ctx.coordinator.flowFor(fleetId)
         val diagnostics = SearchDiagnostics()
-        val plan = plan(search, ctx, budget, flow, diagnostics)
+        val guided = newSearch(fleet, ctx, shadowPrice)
+        val plan = plan(guided, ctx, share, flow, diagnostics)
         if (plan != null) {
             startPlan(fleet, ctx, plan)
             return
         }
+        val baseSearch = if (shadowPrice > 0f) newSearch(fleet, ctx) else guided
+        if (share < budget || shadowPrice > 0f) {
+            val fallback = plan(baseSearch, ctx, budget, flow, diagnostics)
+            if (fallback != null) {
+                startPlan(fleet, ctx, fallback)
+                return
+            }
+        }
         ctx.diagnosticsLog(fleet, diagnostics)
         val unconstrained = ctx.ledger.credits().coerceAtLeast(0f) * ctx.settings.search.creditsUsageFraction
-        becomeIdle(fleet, ctx, diagnoseIdle(search, budget, unconstrained, flow))
+        becomeIdle(fleet, ctx, diagnoseIdle(baseSearch, budget, unconstrained, flow))
     }
 
     private fun diagnoseIdle(search: RouteSearch, budget: Float, unconstrained: Float, flow: FlowUsage): IdleReason {
@@ -430,7 +446,7 @@ class AutoTradeAgent(
 
     // --- Helpers -------------------------------------------------------------------------------
 
-    private fun newSearch(fleet: TradeFleet, ctx: AgentContext) = RouteSearch(
+    private fun newSearch(fleet: TradeFleet, ctx: AgentContext, budgetShadowPrice: Float = 0f) = RouteSearch(
         markets = ctx.markets.snapshot(),
         commodities = ctx.markets.commodities(),
         travel = ctx.markets.travelFor(fleet),
@@ -439,6 +455,7 @@ class AutoTradeAgent(
         fuelUnitCost = ctx.markets.unitCosts().fuel,
         settings = ctx.settings.search,
         allowBlackMarkets = ctx.allowBlackMarkets,
+        budgetShadowPricePerDay = budgetShadowPrice,
     )
 
     /** What [quantity] units of [lot] cost: the leg's actual cost shared by planned cost, which for lots this version bought is each lot's own price. */

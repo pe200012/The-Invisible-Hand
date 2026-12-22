@@ -37,6 +37,34 @@ class TradeCoordinator(
         )
     }
 
+    override fun planningBudgetFor(fleetId: String): Float {
+        val pool = budgetFor(fleetId)
+        return Coordination.softBudgetShare(pool, budgetContenders(fleetId), settings().coordination.enabled)
+    }
+
+    override fun budgetShadowPrice(fleetId: String): Float {
+        val s = settings()
+        val all = agents()
+        val anyBlocked = all.any { it.fleetId != fleetId && it.isWaitingForBudget() }
+        return Coordination.budgetShadowPrice(
+            credits = credits(),
+            fraction = s.search.creditsUsageFraction,
+            coordinated = s.coordination.enabled,
+            commitments = commitments(),
+            forFleetId = fleetId,
+            fleetCount = all.size,
+            anyBudgetBlocked = anyBlocked,
+        )
+    }
+
+    private fun budgetContenders(fleetId: String): Int {
+        val others = agents().count { it.fleetId != fleetId && (it.phase == AgentPhase.EVALUATING || it.isWaitingForBudget()) }
+        return 1 + others
+    }
+
+    private fun AutoTradeAgent.isWaitingForBudget(): Boolean =
+        phase == AgentPhase.IDLE && (idleReason == IdleReason.BUDGET_CLAIMED || idleReason == IdleReason.CLAIMED_BY_OTHERS)
+
     /**
      * Market flow [fleetId] must leave alone: what other fleets plan to trade, plus what any fleet,
      * including this one, traded recently, because the game's prices do not show that yet.

@@ -58,6 +58,49 @@ object Coordination {
         return min(max(allowed - paid - reservedByOthers, 0f), credits)
     }
 
+    /**
+     * Soft first-pass share of [pool] when [contenders] fleets are ready to plan or waiting on budget.
+     * Callers fall back to the full [pool] if this share cannot fund any profitable route.
+     */
+    fun softBudgetShare(pool: Float, contenders: Int, coordinated: Boolean): Float {
+        if (!coordinated || contenders <= 1 || pool <= 0f) return max(pool, 0f)
+        return pool / contenders
+    }
+
+    /**
+     * Daily capital opportunity cost (credits per credit-day) used to steer constrained multi-fleet
+     * budgets toward higher return-on-capital routes and trim low-margin quantity tails.
+     *
+     * Returns zero for a single fleet, when coordination is off, or while capital utilization is low.
+     */
+    fun budgetShadowPrice(
+        credits: Float,
+        fraction: Float,
+        coordinated: Boolean,
+        commitments: Collection<Commitment>,
+        forFleetId: String,
+        fleetCount: Int,
+        anyBudgetBlocked: Boolean,
+    ): Float {
+        val p = fraction.coerceIn(0f, 1f)
+        if (!coordinated || fleetCount <= 1 || p <= 0f) return 0f
+
+        var paid = 0f
+        var reservedByOthers = 0f
+        for (c in commitments) {
+            if (c.bought) paid += c.paidCost
+            else if (c.fleetId != forFleetId) reservedByOthers += c.plannedCost
+        }
+        val allowed = (credits + paid) * p
+        if (allowed <= 0f) return 0f
+        val used = (paid + reservedByOthers).coerceAtLeast(0f)
+        val rawUtilization = (used / allowed).coerceIn(0f, 1f)
+        val utilization = if (anyBudgetBlocked) max(rawUtilization, STARVED_MIN_UTILIZATION) else rawUtilization
+        if (utilization <= SHADOW_PRICE_START_UTILIZATION) return 0f
+        val pressure = (utilization - SHADOW_PRICE_START_UTILIZATION) / (1f - SHADOW_PRICE_START_UTILIZATION)
+        return MAX_SHADOW_PRICE_PER_DAY * pressure
+    }
+
     /** Even fleets with independent budgets must leave other groups their share of the shelf. */
     fun flowClaimedByOthers(commitments: Collection<Commitment>, forFleetId: String, coordinated: Boolean): FlowUsage {
         val usage = FlowUsage()
@@ -73,6 +116,15 @@ object Coordination {
         }
         return usage
     }
+
+    /** Utilization below which capital is considered plentiful and carries no shadow price. */
+    const val SHADOW_PRICE_START_UTILIZATION = 0.25f
+
+    /** Effective utilization floor while another fleet is actively waiting for budget. */
+    const val STARVED_MIN_UTILIZATION = 0.75f
+
+    /** Maximum daily opportunity cost charged against tied-up purchase capital when fully utilized. */
+    const val MAX_SHADOW_PRICE_PER_DAY = 0.03f
 }
 
 /** Lets one fleet plan at a time, at most once per spacing interval, so many fleets don't plan in one frame. */

@@ -100,6 +100,7 @@ class RouteSearch(
     private val fuelUnitCost: Float,
     private val settings: SearchSettings,
     private val allowBlackMarkets: Boolean = false,
+    private val budgetShadowPricePerDay: Float = 0f,
 ) {
     private val markets: List<MarketView> = markets.filter { it.id !in settings.marketBlacklist }
     private val marketsById: Map<String, MarketView> = this.markets.associateBy { it.id }
@@ -159,9 +160,14 @@ class RouteSearch(
                 val toSourceLy = if (originMarket == null) travel.lyFromFleet(source.id) else 0f
                 for (dest in dests) {
                     diagnostics?.let { it.pairsChecked++ }
-                    val lot = lotFor(commodity, source, dest, budget, flow, diagnostics) ?: continue
+                    if (source.id == dest.id) {
+                        diagnostics?.reject("same_market")
+                        continue
+                    }
                     val trip = Trip(source, dest, toSourceDays, toSourceLy)
-                    val opening = Opening(trip, (lot.margin - travelCost(trip.ly)) / trip.days)
+                    val lot = lotFor(commodity, source, dest, budget, flow, trip.days, diagnostics) ?: continue
+                    val capitalCharge = budgetShadowPricePerDay * lot.buyCost * trip.days
+                    val opening = Opening(trip, (lot.margin - travelCost(trip.ly) - capitalCharge) / trip.days)
                     openings.merge(source.id to dest.id, opening) { a, b -> if (b.score > a.score) b else a }
                 }
             }
@@ -225,9 +231,10 @@ class RouteSearch(
             diagnostics?.reject(reason)
             return null
         }
+        val capitalRate = budgetShadowPricePerDay * trip.days
         val options = tradeable
-            .mapNotNull { c -> lotFor(c, trip.source, trip.dest, budget, flow, null)?.let { c to it } }
-            .sortedByDescending { (c, lot) -> lot.margin / roomFor(c, lot.quantity) }
+            .mapNotNull { c -> lotFor(c, trip.source, trip.dest, budget, flow, trip.days, null)?.let { c to it } }
+            .sortedByDescending { (c, lot) -> (lot.margin - capitalRate * lot.buyCost) / roomFor(c, lot.quantity) }
         var cargoLeft = logistics.cargoSpaceLeft
         var fuelLeft = logistics.fuelSpaceLeft
         var budgetLeft = budget
@@ -256,11 +263,14 @@ class RouteSearch(
         val adjustedPerDay = net / trip.days * economyMultiplier
         if (adjustedPerDay <= settings.minProfitPerDay) return reject("below_min_profit")
 
+        val effectivePerDay = adjustedPerDay - budgetShadowPricePerDay * cost
+        if (budgetShadowPricePerDay > 0f && effectivePerDay <= 0f) return reject("capital_cost")
+
         val risk = riskMultiplier(trip.days, trip.source.disrupted || trip.dest.disrupted)
         return LegCandidate(
             leg = TradeLeg(trip.source.id, trip.dest.id, lots, net, trip.days),
             adjustedProfitPerDay = adjustedPerDay,
-            riskScorePerDay = adjustedPerDay * risk,
+            riskScorePerDay = effectivePerDay * risk,
         )
     }
 
@@ -271,6 +281,7 @@ class RouteSearch(
         dest: MarketView,
         budget: Float,
         flow: FlowUsage,
+        tripDays: Float,
         diagnostics: SearchDiagnostics?,
     ): Lot? {
         fun reject(reason: String): Lot? {
@@ -290,21 +301,25 @@ class RouteSearch(
 
         val priorBuy = flow.excessUsed(source.id, c)
         val priorSell = flow.deficitUsed(dest.id, c)
+        val capitalRate = budgetShadowPricePerDay * tripDays
         fun buy(q: Int) = prices.buyTotal(source.id, c, q, priorBuy)
         fun sell(q: Int) = prices.sellTotal(dest.id, c, q, priorSell)
         fun margin(q: Int) = sell(q) - buy(q)
+        fun objective(q: Int) = margin(q) - buy(q) * capitalRate
         fun clearsPriceMargin(q: Int) = margin(q) >= buy(q) * settings.priceTradeMinMargin
 
         val unitBuy = if (priorBuy > 0) max(buy(1), sourceQuote.unitBuyPrice) else sourceQuote.unitBuyPrice
         val unitSell = if (priorSell > 0) sell(1) else destQuote.unitSellPrice
         if (unitSell - unitBuy <= 0f) return reject("no_margin")
+        if (capitalRate > 0f && unitSell - unitBuy * (1f + capitalRate) <= 0f) return reject("capital_cost")
         // An upper bound: the price per unit only rises with the quantity bought.
         val maxByBudget = (budget / unitBuy).toInt()
         val maxQuantity = min(capWithoutBudget, maxByBudget)
         if (maxQuantity <= 0) return reject("over_budget")
 
-        var quantity = QuantitySearch.peak(maxQuantity, ::margin)
+        var quantity = QuantitySearch.peak(maxQuantity, ::objective)
         if (margin(quantity) <= 0f) return reject("no_trade_margin")
+        if (capitalRate > 0f && objective(quantity) <= 0f) return reject("capital_cost")
         // Below the peak the margin falls with the quantity, so the largest affordable quantity earns most.
         if (buy(quantity) > budget) quantity = QuantitySearch.largest(quantity) { buy(it) <= budget }
         if (quantity <= 0) return reject("over_budget")
