@@ -6,7 +6,6 @@ import com.fs.starfarer.api.campaign.SectorEntityToken
 import com.fs.starfarer.api.campaign.econ.MonthlyReport
 import com.fs.starfarer.api.campaign.econ.MonthlyReport.FDNode
 import com.fs.starfarer.api.impl.campaign.ids.Commodities
-import com.fs.starfarer.api.util.Misc
 import exerelin.campaign.intel.specialforces.PlayerSpecialForcesIntel
 import exerelin.campaign.intel.specialforces.SpecialForcesIntel
 import exerelin.campaign.intel.specialforces.SpecialForcesRouteAI.SpecialForcesTask
@@ -54,7 +53,7 @@ object NexBridge {
             val settings = Global.getSettings()
             val mult = NexConfig.specialForcesMaintMult
             val commanderFee = settings.getFloat("officerSalaryBase") * 5f
-            val officers = fleet.fleetData.officersCopy.sumOf { Misc.getOfficerSalary(it.person).toDouble() }.toFloat() * mult
+            val officers = fleet.fleetData.officersCopy.sumOf { OfficerSalary.of(it.person).toDouble() }.toFloat() * mult
             val crew = fleet.fleetData.minCrew * settings.getInt("crewSalary").toFloat() * mult
             val suppliesBasePrice = settings.getCommoditySpec(Commodities.SUPPLIES)?.basePrice ?: 30f
             val supplies = NexUtilsFleet.getTrueMonthlyMaintenanceCost(fleet) * suppliesBasePrice * mult

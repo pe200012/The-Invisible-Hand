@@ -26,6 +26,7 @@ import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.Fleets
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.PlayerTreasury
+import theinvisiblehand.game.TravelTime
 import theinvisiblehand.text.Text
 import theinvisiblehand.ui.UiSounds
 
@@ -253,8 +254,9 @@ class DispatchOrdersDialog(
     /** Days until the carrier reaches [target], by way of the site while it has not collected the cargo. */
     private fun daysTo(r: DispatchRecord, target: SectorEntityToken): Float {
         val fleet = Fleets.byId(r.fleetId) ?: return 0f
-        val site = CargoSites.byId(r.siteId) ?: return RouteLocationCalculator.getTravelDays(fleet, target)
-        return RouteLocationCalculator.getTravelDays(fleet, site) + RouteLocationCalculator.getTravelDays(site, target)
+        val scale = TravelTime.scale(fleet)
+        val site = CargoSites.byId(r.siteId) ?: return RouteLocationCalculator.getTravelDays(fleet, target) * scale
+        return (RouteLocationCalculator.getTravelDays(fleet, site) + RouteLocationCalculator.getTravelDays(site, target)) * scale
     }
 
     private fun redirect(mode: DispatchMode, market: MarketAPI) {

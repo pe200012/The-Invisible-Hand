@@ -18,6 +18,7 @@ import theinvisiblehand.core.procurement.ProcurementOrder
 import theinvisiblehand.game.Fleets
 import theinvisiblehand.game.IntelEnding
 import theinvisiblehand.game.Markets
+import theinvisiblehand.game.TravelTime
 import theinvisiblehand.text.Text
 import java.awt.Color
 
@@ -166,7 +167,7 @@ class ProcurementIntel(val orderId: String, private val fleetName: String) : Bas
             if (next == null || fleet == null) {
                 Text.get("proc.status.planning")
             } else {
-                val days = RouteLocationCalculator.getTravelDays(fleet, next.primaryEntity)
+                val days = TravelTime.days(fleet, fleet, next.primaryEntity)
                 Text.format("proc.status.buying", next.name, Counts.days(days), Counts.markets(o.stops.size))
             }
         }
@@ -197,7 +198,7 @@ class ProcurementIntel(val orderId: String, private val fleetName: String) : Bas
             days += RouteLocationCalculator.getTravelDays(from, to)
             from = to
         }
-        return days
+        return days * TravelTime.scale(fleet)
     }
 
     /** What reached the player in person and what went into a storage, one line each. */

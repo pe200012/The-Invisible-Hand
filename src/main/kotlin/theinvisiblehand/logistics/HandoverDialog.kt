@@ -22,6 +22,7 @@ import theinvisiblehand.core.logistics.Haul
 import theinvisiblehand.dispatch.DispatchPricing
 import theinvisiblehand.dispatch.DispatchText
 import theinvisiblehand.game.CargoRules
+import theinvisiblehand.game.TravelTime
 import theinvisiblehand.procurement.Counts
 import theinvisiblehand.text.Text
 import theinvisiblehand.transfer.StorageWindow
@@ -265,9 +266,12 @@ class HandoverDialog(
 
     private class StorageChoice(val market: MarketAPI, val days: Float)
 
-    private fun nearestStorage(): StorageChoice? = DispatchPricing.storageMarkets()
-        .map { StorageChoice(it, RouteLocationCalculator.getTravelDays(player, it.primaryEntity)) }
-        .minByOrNull { it.days }
+    private fun nearestStorage(): StorageChoice? {
+        val scale = TravelTime.scale(player)
+        return DispatchPricing.storageMarkets()
+            .map { StorageChoice(it, RouteLocationCalculator.getTravelDays(player, it.primaryEntity) * scale) }
+            .minByOrNull { it.days }
+    }
 
     private fun showStorageOptions() {
         val options = dialog.optionPanel

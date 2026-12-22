@@ -18,6 +18,7 @@ import theinvisiblehand.core.dispatch.DispatchStage
 import theinvisiblehand.game.Fleets
 import theinvisiblehand.game.IntelEnding
 import theinvisiblehand.game.Markets
+import theinvisiblehand.game.TravelTime
 import theinvisiblehand.text.Text
 import java.awt.Color
 
@@ -135,10 +136,11 @@ class LootDispatchIntel(val recordId: String) : BaseIntelPlugin() {
         val fleet = Fleets.byId(r.fleetId) ?: return null
         val target = Markets.byId(r.targetMarketId)?.primaryEntity ?: return null
         val site = CargoSites.byId(r.siteId)
+        val scale = TravelTime.scale(fleet)
         return when (r.stage) {
             DispatchStage.TO_SITE ->
-                site?.let { RouteLocationCalculator.getTravelDays(fleet, it) + RouteLocationCalculator.getTravelDays(it, target) }
-            DispatchStage.TRAVELING -> RouteLocationCalculator.getTravelDays(fleet, target)
+                site?.let { (RouteLocationCalculator.getTravelDays(fleet, it) + RouteLocationCalculator.getTravelDays(it, target)) * scale }
+            DispatchStage.TRAVELING -> RouteLocationCalculator.getTravelDays(fleet, target) * scale
             else -> null
         }
     }

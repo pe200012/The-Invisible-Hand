@@ -3,6 +3,7 @@ package theinvisiblehand.transfer
 import com.fs.starfarer.api.Global
 import com.fs.starfarer.api.campaign.BaseCustomDialogDelegate
 import com.fs.starfarer.api.campaign.BaseCustomUIPanelPlugin
+import com.fs.starfarer.api.campaign.CampaignFleetAPI
 import com.fs.starfarer.api.campaign.CargoAPI
 import com.fs.starfarer.api.campaign.CustomDialogDelegate.CustomDialogCallback
 import com.fs.starfarer.api.campaign.CustomUIPanelPlugin
@@ -24,6 +25,7 @@ import theinvisiblehand.core.transfer.StoredGoods
 import theinvisiblehand.core.transfer.StoredShip
 import theinvisiblehand.dispatch.DispatchPricing
 import theinvisiblehand.game.CargoRules
+import theinvisiblehand.game.TravelTime
 import theinvisiblehand.procurement.Counts
 import theinvisiblehand.text.Text
 import theinvisiblehand.ui.PolledButton
@@ -294,7 +296,10 @@ class StorageWindow(
         private const val MAX_SHIPS = 500
         private const val SEARCH_DELAY = 0.25f
 
-        /** Travel days from [from] to each storage. */
-        fun daysFrom(from: SectorEntityToken): (MarketAPI) -> Float = { RouteLocationCalculator.getTravelDays(from, it.primaryEntity) }
+        /** Travel days from [from] to each storage, calibrated to [from]'s burn when it is a fleet. */
+        fun daysFrom(from: SectorEntityToken): (MarketAPI) -> Float {
+            val scale = if (from is CampaignFleetAPI) TravelTime.scale(from) else 1f
+            return { RouteLocationCalculator.getTravelDays(from, it.primaryEntity) * scale }
+        }
     }
 }

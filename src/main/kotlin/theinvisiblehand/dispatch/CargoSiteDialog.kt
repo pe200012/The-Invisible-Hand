@@ -9,12 +9,12 @@ import com.fs.starfarer.api.campaign.InteractionDialogPlugin
 import com.fs.starfarer.api.campaign.SectorEntityToken
 import com.fs.starfarer.api.campaign.rules.MemoryAPI
 import com.fs.starfarer.api.combat.EngagementResultAPI
-import com.fs.starfarer.api.impl.campaign.fleets.RouteLocationCalculator
 import org.lwjgl.input.Keyboard
 import theinvisiblehand.core.dispatch.CarrierKind
 import theinvisiblehand.core.dispatch.DispatchRecord
 import theinvisiblehand.core.dispatch.DispatchStage
 import theinvisiblehand.game.Fleets
+import theinvisiblehand.game.TravelTime
 import theinvisiblehand.text.Text
 
 /** Clicking a cache or a drop: see its cargo, who is coming for it and when salvagers will find it; take the cargo back, or call a carrier. */
@@ -73,7 +73,7 @@ class CargoSiteDialog : InteractionDialogPlugin {
         DispatchText.manifest(panel, r.manifest)
         val carrier = Fleets.byId(r.fleetId)
         if (r.stage == DispatchStage.TO_SITE && carrier != null) {
-            Text.para(panel, "dispatch.site.carrierComing", carrier.name, Text.days(RouteLocationCalculator.getTravelDays(carrier, site)))
+            Text.para(panel, "dispatch.site.carrierComing", carrier.name, Text.days(TravelTime.days(carrier, carrier, site)))
         } else {
             panel.addPara(Text.get("dispatch.site.noCarrier"))
         }

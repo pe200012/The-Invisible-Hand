@@ -23,6 +23,7 @@ import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.PlayerTreasury
+import theinvisiblehand.game.TravelTime
 import theinvisiblehand.logistics.HandoverDialog
 import theinvisiblehand.logistics.Logistics
 import theinvisiblehand.text.Text
@@ -307,8 +308,9 @@ class ProcurementDialog(
 
     private fun nearestStorage(): StorageChoice? {
         val player = Global.getSector().playerFleet
+        val scale = TravelTime.scale(player)
         return DispatchPricing.storageMarkets()
-            .map { StorageChoice(it, RouteLocationCalculator.getTravelDays(player, it.primaryEntity)) }
+            .map { StorageChoice(it, RouteLocationCalculator.getTravelDays(player, it.primaryEntity) * scale) }
             .minByOrNull { it.days }
     }
 

@@ -39,6 +39,7 @@ import theinvisiblehand.dispatch.DispatchText
 import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.StarsectorTradeMarkets
+import theinvisiblehand.game.TravelTime
 import theinvisiblehand.logistics.HandoverDialog
 import theinvisiblehand.logistics.Logistics
 import theinvisiblehand.logistics.Stockpiles
@@ -383,8 +384,9 @@ class TransferDialog(
 
     /** Days from the group to the source and on to [target]. */
     private fun daysVia(target: SectorEntityToken): Float {
-        val from = source?.primaryEntity ?: return RouteLocationCalculator.getTravelDays(fleet, target)
-        return RouteLocationCalculator.getTravelDays(fleet, from) + RouteLocationCalculator.getTravelDays(from, target)
+        val scale = TravelTime.scale(fleet)
+        val from = source?.primaryEntity ?: return RouteLocationCalculator.getTravelDays(fleet, target) * scale
+        return (RouteLocationCalculator.getTravelDays(fleet, from) + RouteLocationCalculator.getTravelDays(from, target)) * scale
     }
 
     /** Markets for the destination submenu, with "bring it to me" ahead of them. */
@@ -489,8 +491,9 @@ class TransferDialog(
         }
         if (problems.isEmpty() && from != null && to != null && target != null) {
             val p = preview(to)
-            val toSource = RouteLocationCalculator.getTravelDays(fleet, from)
-            val leg = RouteLocationCalculator.getTravelDays(from, target)
+            val scale = TravelTime.scale(fleet)
+            val toSource = RouteLocationCalculator.getTravelDays(fleet, from) * scale
+            val leg = RouteLocationCalculator.getTravelDays(from, target) * scale
             Text.para(info, 0f, "xfer.dialog.receipt.load", source?.name ?: "?", Counts.units(units(goods)), Counts.ships(ships.size))
             Text.para(info, LINE, "xfer.dialog.receipt.firstDelivery", Counts.days(toSource + leg))
             if (p.trips > 1) Text.para(info, LINE, "xfer.dialog.receipt.allMoved", Counts.days(toSource + leg + (p.trips - 1) * 2f * leg), p.trips)
