@@ -258,13 +258,29 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
 
         // Opening a market resets its restock clock even when less than one unit has accrued.
         internal fun estimatedShelf(
-            plugin: SubmarketPlugin, data: CommodityOnMarketAPI, current: Float, availability: Float,
+            plugin: SubmarketPlugin,
+            data: CommodityOnMarketAPI,
+            current: Float,
+            availability: Float,
+            nonEcon: Boolean = data.isNonEcon,
+            meta: Boolean = data.commodity?.isMeta == true,
         ): Int {
-            if (plugin !is BaseSubmarketPlugin || !plugin.shouldHaveCommodity(data)) return current.toInt()
+            if (nonEcon || meta) return current.toInt()
+            if (plugin !is BaseSubmarketPlugin || plugin.sinceLastCargoUpdate <= 0f) return current.toInt()
             val limit = plugin.getStockpileLimit(data) * availability
-            val rate = limit / 30f * plugin.getStockpilingAddRateMult(data)
-            val projected = current + plugin.sinceLastCargoUpdate * rate
-            return if (projected < 1f) current.toInt() else minOf(projected, limit).toInt()
+            val days = plugin.sinceLastCargoUpdate
+            return when {
+                current > limit -> {
+                    val decay = (current - limit) * (2f / 30f) * days * availability
+                    if (decay >= 1f) maxOf(limit, current - decay).toInt() else current.toInt()
+                }
+                plugin.shouldHaveCommodity(data) -> {
+                    val add = (limit / 30f) * plugin.getStockpilingAddRateMult(data) * days
+                    val projected = current + add
+                    if (projected < 1f) current.toInt() else minOf(limit, projected).toInt()
+                }
+                else -> current.toInt()
+            }
         }
 
         // Completed buys no longer reserve stock. Patch every faction's snapshot before the next group plans.

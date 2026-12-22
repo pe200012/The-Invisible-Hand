@@ -119,21 +119,16 @@ object Stock {
         for (sub in submarkets(market, allowBlackMarkets)) TradeBooks.refresh(sub)
     }
 
-    internal fun shouldRefresh(plugin: SubmarketPlugin, cargoEmpty: () -> Boolean): Boolean =
-        plugin !is BaseSubmarketPlugin || cargoEmpty() || plugin.okToUpdateShipsAndWeapons()
+    internal fun shouldRefresh(plugin: SubmarketPlugin): Boolean =
+        plugin !is BaseSubmarketPlugin || plugin.okToUpdateShipsAndWeapons()
 
-    internal fun refreshIfDue(sub: SubmarketAPI, refresh: (SubmarketAPI) -> Unit = TradeBooks::refresh): Boolean {
-        val cargoEmpty = {
-            val cargo = sub.cargo
-            cargo.isEmpty && (cargo.mothballedShips == null || cargo.mothballedShips.membersListCopy.isEmpty())
-        }
-        return if (shouldRefresh(sub.plugin, cargoEmpty)) {
+    internal fun refreshIfDue(sub: SubmarketAPI, refresh: (SubmarketAPI) -> Unit = TradeBooks::refresh): Boolean =
+        if (shouldRefresh(sub.plugin)) {
             refresh(sub)
             true
         } else {
             false
         }
-    }
 
     /** Refreshes open and military stock only when due and measures travel from [fleet] once for both catalogs. */
     fun scan(fleet: CampaignFleetAPI): StockListing {
@@ -162,11 +157,7 @@ object Stock {
                     if (key.kind == CargoKind.COMMODITY) {
                         seenCommodities += key.id
                         if (!mayBuy(sub, stack)) continue
-                        val available = if (refreshed || plugin !is BaseSubmarketPlugin) {
-                            stack.size.toInt()
-                        } else {
-                            StarsectorTradeMarkets.estimatedCommodityShelf(market, sub, key.id, stack.size)
-                        }
+                        val available = StarsectorTradeMarkets.estimatedCommodityShelf(market, sub, key.id, stack.size)
                         if (available < 1) continue
                         val price = commodityPrice(market, sub, key.id, 1f)
                         goodsOffers.getOrPut(key) { ArrayList() } += Offer(
@@ -308,11 +299,7 @@ object Stock {
         if (key.kind == CargoKind.COMMODITY) {
             if (sub.plugin.isIllegalOnSubmarket(key.id, TransferAction.PLAYER_BUY)) return null
             val current = stack?.size ?: 0f
-            val available = if (sub.plugin is BaseSubmarketPlugin) {
-                StarsectorTradeMarkets.estimatedCommodityShelf(market, sub, key.id, current)
-            } else {
-                current.toInt()
-            }
+            val available = StarsectorTradeMarkets.estimatedCommodityShelf(market, sub, key.id, current)
             if (available < 1) return null
             val quantity = minOf(available, line.open, fits).coerceAtLeast(1)
             val price = commodityPrice(market, sub, key.id, quantity.toFloat()) / quantity
