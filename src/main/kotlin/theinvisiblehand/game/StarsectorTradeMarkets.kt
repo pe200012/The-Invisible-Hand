@@ -8,6 +8,7 @@ import com.fs.starfarer.api.campaign.FactionAPI
 import com.fs.starfarer.api.campaign.PlayerMarketTransaction
 import com.fs.starfarer.api.campaign.SectorEntityToken
 import com.fs.starfarer.api.campaign.SubmarketPlugin
+import com.fs.starfarer.api.campaign.SubmarketPlugin.TransferAction
 import com.fs.starfarer.api.campaign.econ.CommodityOnMarketAPI
 import com.fs.starfarer.api.campaign.econ.MarketAPI
 import com.fs.starfarer.api.campaign.econ.SubmarketAPI
@@ -15,9 +16,11 @@ import com.fs.starfarer.api.impl.campaign.fleets.RouteLocationCalculator
 import com.fs.starfarer.api.impl.campaign.ids.Commodities
 import com.fs.starfarer.api.impl.campaign.ids.Conditions
 import com.fs.starfarer.api.impl.campaign.ids.Submarkets
+import com.fs.starfarer.api.impl.campaign.intel.MessageIntel
 import com.fs.starfarer.api.impl.campaign.submarkets.BaseSubmarketPlugin
 import com.fs.starfarer.api.impl.campaign.submarkets.BlackMarketPlugin
 import com.fs.starfarer.api.util.Misc
+import theinvisiblehand.autotrade.TradeNotifications
 import theinvisiblehand.config.ModSettings
 import theinvisiblehand.core.autotrade.CommodityTrade
 import theinvisiblehand.core.autotrade.TradeFleet
@@ -31,6 +34,7 @@ import theinvisiblehand.core.trade.PriceModel
 import theinvisiblehand.core.trade.TravelModel
 import theinvisiblehand.core.trade.TravelScale
 import theinvisiblehand.core.trade.UnitCosts
+import theinvisiblehand.text.Text
 
 /**
  * [TradeMarkets] for fleets of one faction. Keeps a market snapshot that is rebuilt every
@@ -82,7 +86,7 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
         if (black) blackMarket(market) else market.getSubmarket(Submarkets.SUBMARKET_OPEN)
 
     override fun refresh(marketId: String, commodities: List<String>, allowBlackMarkets: Boolean) {
-        val market = Markets.byId(marketId) ?: return
+        val market = Markets.byId(marketId)?.takeIf { Markets.isTradeable(it, faction) && it.primaryEntity?.isExpired == false } ?: return
         if (commodities.any { !market.isIllegal(it) }) venue(market, false)?.let {
             TradeBooks.refresh(it)
             updateShelf(it)
@@ -124,7 +128,20 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
 
     override fun trade(fleet: TradeFleet, trades: List<CommodityTrade>): Boolean {
         if (trades.isEmpty()) return true
-        val market = Markets.byId(trades.first().marketId) ?: return false
+        val marketId = trades.first().marketId
+        if (trades.any { it.marketId != marketId }) {
+            log.warn("Trade rejected (mixed markets) for ${fleet.name} [${fleet.id}] ${diagTag(marketId)}")
+            return false
+        }
+        val market = Markets.byId(marketId) ?: return false
+        if (!Markets.isTradeable(market, faction) || market.primaryEntity?.isExpired != false) {
+            log.warn("Trade rejected (market unreachable) for ${fleet.name} [${fleet.id}] ${diagTag(marketId)}")
+            return false
+        }
+        if (!fleet.isAt(marketId)) {
+            log.warn("Trade rejected (fleet not at market) for ${fleet.name} [${fleet.id}] ${diagTag(marketId)}")
+            return false
+        }
         val receipts = trades.groupBy { it.blackMarket }.map { (black, lines) ->
             val sub = venue(market, black) ?: return false
             val transaction = PlayerMarketTransaction(market, sub, CoreUITradeMode.OPEN)
@@ -156,33 +173,94 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
             }
             shelf.removeEmptyStacks()
         }
-        receipts.forEach(TradeBooks::report)
+        receipts.forEach { receipt ->
+            TradeBooks.report(receipt)
+            val venueName = if (receipt.submarket.plugin is BlackMarketPlugin) "black" else "open"
+            val net = Math.round(receipt.creditValue)
+            log.info("Trade committed ${diagTag(marketId)} fleet=${fleet.name}[${fleet.id}] venue=$venueName net=$net")
+        }
         return true
     }
 
     override fun offload(fleet: TradeFleet, marketId: String, allowBlackMarkets: Boolean): List<CommodityTrade> {
         val market = Markets.byId(marketId) ?: return emptyList()
+        if (!Markets.isTradeable(market, faction) || market.primaryEntity?.isExpired != false || !fleet.isAt(marketId)) {
+            log.warn("Offload skipped (not at accessible market) ${diagTag(marketId)} fleet=${fleet.name}[${fleet.id}]")
+            return emptyList()
+        }
         val campaignFleet = (fleet as StarsectorTradeFleet).fleet
         val cargo = campaignFleet.cargo
-        val storage = storageNear(campaignFleet, market) ?: Global.getSector().playerFleet.cargo
+        val storage = storageNear(campaignFleet, market)
         val sales = ArrayList<CommodityTrade>()
+        val toStore = ArrayList<Pair<String, Float>>()
+        val keptSummaries = ArrayList<String>()
         val loose = cargo.stacksCopy.filter(CargoRules::isLooseCommodity)
         refresh(marketId, loose.mapNotNull { it.commodityId }, allowBlackMarkets)
         for (stack in loose) {
             val id = stack.commodityId ?: continue
             val quantity = stack.size
             val black = market.isIllegal(id)
-            if ((black && !allowBlackMarkets) || venue(market, black) == null) {
-                storage.addCommodity(id, quantity)
-                cargo.removeCommodity(id, quantity)
+            val sub = if (black && !allowBlackMarkets) null else venue(market, black)
+            val legalToSell = sub != null && try {
+                !sub.plugin.isIllegalOnSubmarket(stack, TransferAction.PLAYER_SELL)
+            } catch (e: RuntimeException) {
+                false
+            }
+            val price = if (legalToSell) Markets.sellPrice(market, id, quantity, payTariffs(), black) else 0f
+            if (!legalToSell || price <= 0f) {
+                if (storage != null) {
+                    toStore += id to quantity
+                } else {
+                    keptSummaries += "$id:${quantity.toInt()}"
+                }
                 continue
             }
-            val price = Markets.sellPrice(market, id, quantity, payTariffs(), black)
             sales += CommodityTrade(marketId, id, quantity, price, sale = true, blackMarket = black)
         }
-        CargoRules.moveItems(cargo, storage)
+        val sold = if (trade(fleet, sales)) sales else emptyList()
+        var storedCount = 0
+        if (storage != null) {
+            for ((id, quantity) in toStore) {
+                val moved = minOf(quantity, cargo.getCommodityQuantity(id))
+                if (moved > 0f) {
+                    cargo.removeCommodity(id, moved)
+                    storage.addCommodity(id, moved)
+                    storedCount++
+                }
+            }
+            CargoRules.moveItems(cargo, storage)
+        } else {
+            for (stack in cargo.stacksCopy) {
+                if (CargoRules.isItem(stack)) keptSummaries += "${CargoRules.keyOf(stack)?.id ?: stack.displayName}:${stack.size.toInt()}"
+            }
+        }
         cargo.removeEmptyStacks()
-        return if (trade(fleet, sales)) sales else emptyList()
+        if (storedCount > 0) {
+            log.info("Offload stored $storedCount commodity stack(s) locally ${diagTag(marketId)} fleet=${fleet.name}[${fleet.id}]")
+        }
+        if (keptSummaries.isNotEmpty()) {
+            log.info("Offload kept ${keptSummaries.size} stack(s) aboard (no local storage access) ${diagTag(marketId)} fleet=${fleet.name}[${fleet.id}] items=$keptSummaries")
+            notifyOffloadKept(fleet.id, fleet.name, market, keptSummaries)
+        } else {
+            lastOffloadKeptKey.remove(fleet.id)
+        }
+        return sold
+    }
+
+    private fun notifyOffloadKept(fleetId: String, fleetName: String, market: MarketAPI, keptSummaries: List<String>) {
+        val signature = "${market.id}|${keptSummaries.sorted().joinToString(",")}"
+        if (lastOffloadKeptKey[fleetId] == signature) return
+        lastOffloadKeptKey[fleetId] = signature
+        if (!ModSettings.current.notifications.offload) return
+        val message = MessageIntel(Text.get("notify.offloadKeptTitle"), Misc.getBasePlayerColor())
+        Text.line(
+            message,
+            "notify.offloadKept",
+            listOf(fleetName to Misc.getHighlightColor(), market.name to (market.textColorForFactionOrPlanet ?: Misc.getHighlightColor()), keptSummaries.size to Misc.getHighlightColor()),
+        )
+        message.icon = TradeNotifications.ICON
+        message.sound = "ui_intel_log_update"
+        Text.notify(message, null)
     }
 
     // --- snapshot ------------------------------------------------------------------------------
@@ -209,13 +287,13 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
         }
     }
 
-    private fun storageNear(fleet: CampaignFleetAPI, market: MarketAPI): CargoAPI? {
-        if (market.hasSubmarket(Submarkets.SUBMARKET_STORAGE)) return market.getSubmarket(Submarkets.SUBMARKET_STORAGE).cargo
-        return Global.getSector().economy.marketsCopy
-            .filter { it.primaryEntity != null && it.hasSubmarket(Submarkets.SUBMARKET_STORAGE) }
-            .minByOrNull { Misc.getDistanceLY(fleet, it.primaryEntity) }
-            ?.getSubmarket(Submarkets.SUBMARKET_STORAGE)?.cargo
-    }
+    /** Only returns storage at [market] itself when the player is authorised to use it; never teleports across systems. */
+    private fun storageNear(fleet: CampaignFleetAPI, market: MarketAPI): CargoAPI? =
+        localAuthorizedStorage(
+            hasStorage = market.hasSubmarket(Submarkets.SUBMARKET_STORAGE),
+            playerHasAccess = Misc.playerHasStorageAccess(market),
+            sameLocation = fleet.containingLocation != null && fleet.containingLocation === market.primaryEntity?.containingLocation,
+        )?.let { market.getSubmarket(Submarkets.SUBMARKET_STORAGE).cargo }
 
     /** Player prices for whole quantities, read live. */
     private object LivePrices : PriceModel {
@@ -249,7 +327,22 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
     companion object {
         private const val TRADE_DISRUPTION_CONDITION = "event_trade_disruption"
         internal const val UNREACHABLE = 1e6f
+        private val log = Global.getLogger(StarsectorTradeMarkets::class.java)
         private val byFaction = HashMap<String, StarsectorTradeMarkets>()
+        private val lastOffloadKeptKey = HashMap<String, String>()
+
+        /** Diagnostic context shared by trade, offload, dispatch and procurement logs. */
+        internal fun diagTag(marketId: String): String {
+            val date = Global.getSector()?.clock?.dateString ?: "?"
+            val backend = if (Economy.usesLtv) "ltv" else "vanilla"
+            return listOf("date=$date", "mode=${GameMode.modeName()}", "econ=$backend", "market=$marketId").joinToString(" ")
+        }
+
+        internal fun localAuthorizedStorage(
+            hasStorage: Boolean,
+            playerHasAccess: Boolean,
+            sameLocation: Boolean,
+        ): Unit? = if (hasStorage && playerHasAccess && sameLocation) Unit else null
 
         internal fun estimatedCommodityShelf(market: MarketAPI, sub: SubmarketAPI, commodityId: String, current: Float): Int {
             val data = market.getCommodityData(commodityId) ?: return current.toInt()
@@ -302,6 +395,7 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
         /** Drops every cache, e.g. after loading a save or changing settings. */
         fun resetCaches() {
             byFaction.clear()
+            lastOffloadKeptKey.clear()
             TravelCache.clear()
         }
 

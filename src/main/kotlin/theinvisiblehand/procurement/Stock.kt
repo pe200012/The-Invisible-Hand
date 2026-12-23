@@ -98,17 +98,37 @@ object Stock {
     /** The submarkets of [market] an order may buy at. */
     fun submarkets(market: MarketAPI, allowBlackMarkets: Boolean): List<SubmarketAPI> = market.submarketsCopy.filter { sub ->
         val plugin = sub.plugin
-        when {
-            plugin.isHidden || plugin.isFreeTransfer -> false
-            plugin is BlackMarketPlugin -> allowBlackMarkets
-            plugin.isBlackMarket -> false
-            plugin !is OpenMarketPlugin && plugin !is MilitarySubmarketPlugin -> false
-            else -> try {
-                plugin.isEnabled(openTradeScreen)
-            } catch (e: RuntimeException) {
-                false
-            }
-        }
+        isSubmarketAllowed(
+            isHidden = plugin.isHidden,
+            isFreeTransfer = plugin.isFreeTransfer,
+            isBlackMarketPlugin = plugin is BlackMarketPlugin,
+            isOtherBlackMarket = plugin.isBlackMarket,
+            isOpenOrMilitary = plugin is OpenMarketPlugin || plugin is MilitarySubmarketPlugin,
+            allowBlackMarkets = allowBlackMarkets,
+            isEnabled = {
+                try {
+                    plugin.isEnabled(openTradeScreen)
+                } catch (e: RuntimeException) {
+                    false
+                }
+            },
+        )
+    }
+
+    internal fun isSubmarketAllowed(
+        isHidden: Boolean,
+        isFreeTransfer: Boolean,
+        isBlackMarketPlugin: Boolean,
+        isOtherBlackMarket: Boolean,
+        isOpenOrMilitary: Boolean,
+        allowBlackMarkets: Boolean,
+        isEnabled: () -> Boolean,
+    ): Boolean = when {
+        isHidden || isFreeTransfer -> false
+        isBlackMarketPlugin -> allowBlackMarkets && isEnabled()
+        isOtherBlackMarket -> false
+        !isOpenOrMilitary -> false
+        else -> isEnabled()
     }
 
     /**
@@ -178,11 +198,12 @@ object Stock {
                         if (com.id in seenCommodities) continue
                         val spec = com.commodity ?: continue
                         if (spec.isMeta || spec.isNonEcon) continue
-                        if (!plugin.shouldHaveCommodity(com) || plugin.isIllegalOnSubmarket(com.id, TransferAction.PLAYER_BUY)) continue
-                        val available = StarsectorTradeMarkets.estimatedCommodityShelf(market, sub, com.id, 0f)
-                        if (available < 1) continue
+                        if (!plugin.shouldHaveCommodity(com)) continue
                         val key = CargoKey(CargoKind.COMMODITY, com.id)
                         val sample = samples[key] ?: sampleCargo(key).stacksCopy.firstOrNull() ?: continue
+                        if (!mayBuy(sub, sample)) continue
+                        val available = StarsectorTradeMarkets.estimatedCommodityShelf(market, sub, com.id, 0f)
+                        if (available < 1) continue
                         goodsOffers.getOrPut(key) { ArrayList() } += Offer(
                             market.id, sub.specId, OrderLine.goodsLineId(key), available, commodityPrice(market, sub, com.id, 1f), sub.blackMarket,
                         )
@@ -297,7 +318,8 @@ object Stock {
         val key = line.key ?: return null
         val stack = stack(sub.cargo, key)
         if (key.kind == CargoKind.COMMODITY) {
-            if (sub.plugin.isIllegalOnSubmarket(key.id, TransferAction.PLAYER_BUY)) return null
+            val sample = stack ?: sampleCargo(key).stacksCopy.firstOrNull() ?: return null
+            if (!mayBuy(sub, sample)) return null
             val current = stack?.size ?: 0f
             val available = StarsectorTradeMarkets.estimatedCommodityShelf(market, sub, key.id, current)
             if (available < 1) return null
@@ -320,10 +342,10 @@ object Stock {
         cargo.stacksCopy.firstOrNull { !it.isNull && CargoRules.keyOf(it) == key }
 
     fun mayBuy(sub: SubmarketAPI, stack: CargoStackAPI): Boolean =
-        if (stack.isCommodityStack) {
-            !sub.plugin.isIllegalOnSubmarket(stack.commodityId, TransferAction.PLAYER_BUY)
-        } else {
+        try {
             !sub.plugin.isIllegalOnSubmarket(stack, TransferAction.PLAYER_BUY)
+        } catch (e: RuntimeException) {
+            false
         }
 
     // --- prices: the formulas of the game's trade screen, tariff added -------------------------

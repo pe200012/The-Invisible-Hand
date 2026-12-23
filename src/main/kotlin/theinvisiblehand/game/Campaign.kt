@@ -166,7 +166,10 @@ object Markets {
     fun buyPrice(market: MarketAPI, commodityId: String, quantity: Float, withTariff: Boolean, blackMarket: Boolean = false): Float =
         Economy.price(market, commodityId, quantity, selling = false) * (1f + rate(market, withTariff, blackMarket))
 
-    /** Proceeds after the venue's cut. Loot dispatch always uses the open market. */
-    fun sellPrice(market: MarketAPI, commodityId: String, quantity: Float, withTariff: Boolean, blackMarket: Boolean = false): Float =
-        Economy.price(market, commodityId, quantity, selling = true) * (1f - rate(market, withTariff, blackMarket))
+    /** Proceeds after the venue's cut and game sell-price multipliers. Loot dispatch always uses the open market. */
+    fun sellPrice(market: MarketAPI, commodityId: String, quantity: Float, withTariff: Boolean, blackMarket: Boolean = false): Float {
+        val spec = market.getCommodityData(commodityId)?.commodity
+        val mult = GameMode.commoditySellPriceMult(spec) * if (spec?.isPersonnel == true) GameMode.personnelSellPriceMult() else 1f
+        return Economy.price(market, commodityId, quantity, selling = true) * mult * (1f - rate(market, withTariff, blackMarket))
+    }
 }

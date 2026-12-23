@@ -562,6 +562,8 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         transaction.bought = receipt.bought
         transaction.shipsBought.addAll(receipt.ships)
         TradeBooks.report(transaction)
+        val venueName = if (receipt.sub.blackMarket) "black" else receipt.sub.specId
+        log.info("Procurement purchase ${StarsectorTradeMarkets.diagTag(market.id)} venue=$venueName paid=${Math.round(receipt.total)} ships=${receipt.ships.size}")
     }
 
     // --- towing --------------------------------------------------------------------------------

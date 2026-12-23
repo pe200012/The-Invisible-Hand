@@ -4,6 +4,7 @@ import com.fs.starfarer.api.Global
 import com.fs.starfarer.api.campaign.CargoAPI
 import com.fs.starfarer.api.campaign.CargoStackAPI
 import com.fs.starfarer.api.campaign.SpecialItemData
+import theinvisiblehand.config.ModSettings
 import theinvisiblehand.core.dispatch.CargoKey
 import theinvisiblehand.core.dispatch.CargoKind
 import theinvisiblehand.core.dispatch.CargoRoom
@@ -12,11 +13,52 @@ import theinvisiblehand.core.dispatch.ManifestLine
 /** Cargo helpers shared by auto-trade and loot dispatch. */
 object CargoRules {
     /**
-     * Cargo a trade fleet sells or stores before trading. Supplies count: task groups use none. Fuel stays,
-     * as it takes no cargo space, and so do crew and marines.
+     * Cargo a trade fleet may sell or store before trading. Excludes fuel, personnel, special items,
+     * protected commodities (AI cores by default), non-economic items (such as Domain-grade Parts and
+     * survey data), meta items and nontradeable commodities. Supplies remain eligible because task
+     * groups consume none.
      */
-    fun isLooseCommodity(stack: CargoStackAPI): Boolean =
-        stack.isCommodityStack && !stack.isFuelStack && !stack.isPersonnelStack && stack.size > 0f
+    fun isLooseCommodity(stack: CargoStackAPI): Boolean {
+        val spec = stack.resourceIfResource
+        return isLooseCommoditySpec(
+            isCommodity = stack.isCommodityStack,
+            isFuel = stack.isFuelStack,
+            isPersonnel = stack.isPersonnelStack,
+            isSpecial = stack.isSpecialStack,
+            size = stack.size,
+            commodityId = stack.commodityId,
+            isMeta = spec?.isMeta ?: true,
+            isNonEcon = spec?.isNonEcon ?: true,
+            isNonTradeable = spec?.hasTag("nontradeable") ?: true,
+            isAiCore = spec?.hasTag("ai_core") ?: false,
+            protectedCommodities = ModSettings.current.dispatch.protectedCommodities,
+        )
+    }
+
+    internal fun isLooseCommoditySpec(
+        isCommodity: Boolean,
+        isFuel: Boolean,
+        isPersonnel: Boolean,
+        isSpecial: Boolean,
+        size: Float,
+        commodityId: String?,
+        isMeta: Boolean,
+        isNonEcon: Boolean,
+        isNonTradeable: Boolean,
+        isAiCore: Boolean,
+        protectedCommodities: Set<String>,
+    ): Boolean =
+        isCommodity &&
+            !isFuel &&
+            !isPersonnel &&
+            !isSpecial &&
+            size > 0f &&
+            commodityId != null &&
+            commodityId !in protectedCommodities &&
+            !isMeta &&
+            !isNonEcon &&
+            !isNonTradeable &&
+            !isAiCore
 
     fun isItem(stack: CargoStackAPI): Boolean = stack.isWeaponStack || stack.isFighterWingStack || stack.isSpecialStack
 

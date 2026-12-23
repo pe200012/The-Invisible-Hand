@@ -46,12 +46,21 @@ class StarsectorTradeFleet(val fleet: CampaignFleetAPI) : TradeFleet {
         return "hold ${cargo.maxCapacity.toInt()} (ships $ships), used ${cargo.spaceUsed.toInt()}: $aboard"
     }
 
-    /** Same rule as v1: within the arrival distance, or within three times it in the same location. */
+    /** Requires the same non-null containing location, a live target, no hyperspace transition and no active battle. */
     override fun isAt(marketId: String): Boolean {
         val target = StarsectorTradeMarkets.entity(marketId) ?: return false
-        val arrival = ModSettings.current.behavior.arrivalDistance
-        val distance = Misc.getDistance(fleet.location, target.location)
-        return distance < arrival || (fleet.containingLocation === target.containingLocation && distance < arrival * 3f)
+        val fleetLoc = fleet.containingLocation
+        val targetLoc = target.containingLocation
+        return isSameLocationArrival(
+            hasContainer = fleetLoc != null && targetLoc != null,
+            sameContainer = fleetLoc === targetLoc,
+            fleetActive = fleet.isAlive && !fleet.isExpired,
+            targetExpired = target.isExpired,
+            inTransition = fleet.isInHyperspaceTransition,
+            inBattle = fleet.battle != null,
+            distance = Misc.getDistance(fleet.location, target.location),
+            arrival = ModSettings.current.behavior.arrivalDistance,
+        )
     }
 
     override fun systemId(): String? = fleet.starSystem?.id
@@ -88,7 +97,25 @@ class StarsectorTradeFleet(val fleet: CampaignFleetAPI) : TradeFleet {
         NexBridge.showActivity(fleet, ActivityText.status(activity), from, target, ModSettings.current.behavior.taskTimeLimitDays)
     }
 
-    private companion object {
-        const val ORDER_DAYS = 999f
+    companion object {
+        private const val ORDER_DAYS = 999f
+
+        internal fun isSameLocationArrival(
+            hasContainer: Boolean,
+            sameContainer: Boolean,
+            fleetActive: Boolean,
+            targetExpired: Boolean,
+            inTransition: Boolean,
+            inBattle: Boolean,
+            distance: Float,
+            arrival: Float,
+        ): Boolean =
+            hasContainer &&
+                sameContainer &&
+                fleetActive &&
+                !targetExpired &&
+                !inTransition &&
+                !inBattle &&
+                distance < arrival * 3f
     }
 }

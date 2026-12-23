@@ -102,6 +102,8 @@
     "notify.profitPaid": "利润：%1$s；货款当即到账",
     "notify.lossPaid": "亏损：%1$s；货款当即到账",
     "notify.offloaded": "售出剩余货物，获得 %1$s",
+    "notify.offloadKeptTitle": "货物留在舰队货舱",
+    "notify.offloadKept": "%1$s 在 %2$s 没有授权仓库，%3$s 组无法就地出售的物品已留在舰队货舱。",
     "notify.blackMarket": "黑市：%1$s",
     "notify.lost": "货舱短少 %1$s %2$s，进价 %3$s",
     "notify.lostMixed": "货舱短少 %1$s 种货物（%2$s 单位），进价 %3$s",
