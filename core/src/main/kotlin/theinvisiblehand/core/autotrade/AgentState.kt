@@ -70,6 +70,12 @@ class PlannedLeg(
     private var quantity: Int = 0
     private var expectedBuyCost: Float = 0f
 
+    /** True once [buy] has committed; keeps the highest paid normal-mode insurance exposure across reroutes. */
+    var insurancePaid: Long = 0L
+
+    /** Highest insured cargo value baseline locked for this leg (normal mode only). */
+    var insuranceValueBase: Double = 0.0
+
     /** The sum of the lots' [PlannedLot.buyCost]. */
     val buyCost: Float get() = lots.sumOf { it.buyCost.toDouble() }.toFloat()
 
@@ -80,7 +86,10 @@ class PlannedLeg(
     fun commodities(): List<String> = lots.sortedByDescending { it.buyCost }.map { it.commodityId }
 
     fun withLots(lots: List<PlannedLot>, expectedRevenue: Float = this.expectedRevenue) =
-        PlannedLeg(sourceId, destId, lots, expectedRevenue, expectedNetProfit, estimatedDays)
+        PlannedLeg(sourceId, destId, lots, expectedRevenue, expectedNetProfit, estimatedDays).also {
+            it.insurancePaid = insurancePaid
+            it.insuranceValueBase = insuranceValueBase
+        }
 
     override fun toString(): String = "${lots.joinToString(", ")} $sourceId->$destId"
 
@@ -88,6 +97,8 @@ class PlannedLeg(
     @Suppress("SENSELESS_COMPARISON")
     private fun readResolve(): Any {
         if (lots == null) lots = arrayListOf(PlannedLot(commodityId ?: "", quantity, expectedBuyCost))
+        if (insurancePaid < 0L) insurancePaid = 0L
+        if (!insuranceValueBase.isFinite() || insuranceValueBase < 0.0) insuranceValueBase = 0.0
         return this
     }
 

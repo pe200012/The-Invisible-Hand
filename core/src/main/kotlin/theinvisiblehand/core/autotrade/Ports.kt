@@ -53,6 +53,9 @@ interface TradeFleet {
 
     /** Where the player wants the fleet to wait while it finds no trade; null leaves that to the agent. */
     fun idleMarketId(): String?
+
+    /** Effective combat escort DP for normal-mode route insurance; excludes mothballed, civilian and non-deployable ships. */
+    fun effectiveCombatDp(): Float = 0f
 }
 
 /** Outcome of attempting to execute and report a market trade batch. */
@@ -94,6 +97,18 @@ interface TradeMarkets {
     fun nearestAccessible(fleet: TradeFleet): String?
 
     fun marketName(marketId: String): String
+
+    /** True when the campaign is running Extended Mode (normal-mode route insurance is always 0). */
+    fun isExtendedMode(): Boolean = false
+
+    /** True when [marketId] is disrupted or blockaded. */
+    fun marketDisrupted(marketId: String): Boolean = snapshot().firstOrNull { it.id == marketId }?.disrupted == true
+
+    /** True when [marketId] has known hostile threat (used only for normal-mode insurance pricing). */
+    fun marketHostileThreat(marketId: String): Boolean = false
+
+    /** Charges an incremental normal-mode route-insurance surcharge during reroutes; never blocks escape on false. */
+    fun chargeInsurance(fleet: TradeFleet, amount: Long): Boolean = true
 
     /** Moves a stop's goods and reports each venue separately. False leaves all cargo where it was. */
     fun trade(fleet: TradeFleet, trades: List<CommodityTrade>): Boolean

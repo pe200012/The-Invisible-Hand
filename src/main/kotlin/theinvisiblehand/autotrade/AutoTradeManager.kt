@@ -16,6 +16,7 @@ import theinvisiblehand.core.autotrade.AutoTradeAgent
 import theinvisiblehand.core.autotrade.FundingKind
 import theinvisiblehand.core.autotrade.LotBasis
 import theinvisiblehand.core.autotrade.LotLedger
+import theinvisiblehand.core.autotrade.NetworkOperatingFee
 import theinvisiblehand.core.autotrade.TradeCoordinator
 import theinvisiblehand.core.autotrade.TradeSummary
 import theinvisiblehand.core.logistics.CarrierIdentity
@@ -66,6 +67,20 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
 
     /** Snapshot of `reserveHalfMonthUpkeep` corresponding to [budgetFloorLocked]. */
     private var budgetFloorEnabledSnapshot: Boolean = false
+
+    /**
+     * First full month (`cycle-month`) in which Extended Mode's standalone network operating fee is charged.
+     * Existing saves anchor to the next full month so the migration month stays shadow-only (`upkeep = 0`).
+     * Never pushed forward on repeated loads.
+     */
+    var operatingFeeStartPeriod: String? = null
+        private set
+
+    /** Anchors [operatingFeeStartPeriod] once; repeated calls never defer an already-set anchor. */
+    fun ensureOperatingFeeStartPeriod(newGame: Boolean) {
+        val current = runtime().ledger.currentPeriodId()
+        operatingFeeStartPeriod = resolveOperatingFeeStartPeriod(operatingFeeStartPeriod, current, newGame)
+    }
 
     @Transient
     private var runtime: Runtime? = null
@@ -389,6 +404,12 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
         ): FundingKind? {
             if (phase != AgentPhase.TO_DEST || !hasLeg || cargoCost <= 0f || lotsEmpty) return null
             return if (costOnAccount) FundingKind.LEGACY_ACCOUNT else FundingKind.LEGACY_CASH
+        }
+
+        /** Locks the first full charging month once; never defers an existing anchor on reload. */
+        internal fun resolveOperatingFeeStartPeriod(existing: String?, currentPeriodId: String, newGame: Boolean): String {
+            if (!existing.isNullOrBlank()) return existing
+            return if (newGame) currentPeriodId else NetworkOperatingFee.nextFullPeriod(currentPeriodId)
         }
 
         /** Fleet memory flag; rules.csv picks the auto-trade option's tooltip by it. The v1 key is kept. */

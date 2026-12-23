@@ -204,6 +204,9 @@ class ProcurementOrder(
     /** True once a reassigned flyable fleet was redirected to return cargo before final hand-back. */
     var returnReassigned: Boolean = false
 
+    /** Highest normal-mode route insurance already paid for this order's loaded legs. */
+    var insurancePaid: Long = 0L
+
     fun line(id: String): OrderLine? = lines.firstOrNull { it.id == id }
 
     fun hasOpenLines(): Boolean = lines.any { it.open > 0 }
@@ -244,6 +247,7 @@ class ProcurementOrder(
         if (manifest == null) manifest = ArrayList()
         if (towedShipIds == null) towedShipIds = ArrayList()
         if (purchases == null) purchases = ArrayList()
+        if (insurancePaid < 0L) insurancePaid = 0L
         return this
     }
 

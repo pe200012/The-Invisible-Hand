@@ -138,6 +138,11 @@ class FakeWorld(var settings: TIHSettings = TIHSettings.DEFAULTS) : GameClock, T
 
     override fun marketName(marketId: String): String = marketId.uppercase()
 
+    /** Legacy test world defaults to Extended Mode so existing tight-budget tests see zero route insurance. */
+    var extendedMode: Boolean = true
+
+    override fun isExtendedMode(): Boolean = extendedMode
+
     override fun trade(fleet: TradeFleet, trades: List<CommodityTrade>): Boolean {
         for (trade in trades) {
             val quote = markets.getValue(trade.marketId).quotes.getValue(trade.commodityId)

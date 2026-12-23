@@ -38,6 +38,7 @@ import theinvisiblehand.dispatch.DispatchPricing
 import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.Economy
+import theinvisiblehand.game.FleetEscort
 import theinvisiblehand.game.Fleets
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.NexBridge
@@ -338,6 +339,17 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
             return end(order, END_NOTHING)
         }
         order.stage = OrderStage.DELIVERING
+        if (order.delivery == Delivery.STORAGE) chargeOrderInsurance(order, fleet)
+    }
+
+    private fun chargeOrderInsurance(order: ProcurementOrder, fleet: CampaignFleetAPI) {
+        if (order.manifest.isEmpty()) return
+        val destMarket = Markets.byId(order.storageMarketId) ?: return
+        val load = CargoRules.load(order.manifest)
+        val space = load.cargo + load.fuel + load.personnel
+        val insuredValue = if (order.spent > 0f) order.spent.toDouble() else FleetEscort.estimateManifestValue(order.manifest)
+        val delta = FleetEscort.chargeIncremental(fleet, destMarket, insuredValue, space, order.insurancePaid, "procurement:${order.id}")
+        if (delta > 0L) order.insurancePaid += delta
     }
 
     private fun returning(order: ProcurementOrder, fleet: CampaignFleetAPI) {
@@ -372,6 +384,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
                 order.delivery = Delivery.PLAYER
             } else {
                 order.storageMarketId = other.id
+                chargeOrderInsurance(order, fleet)
                 notify(order, "proc.notify.reroutedTitle") { Text.line(this, "proc.notify.rerouted", listOf(other.name to hl())) }
             }
             return

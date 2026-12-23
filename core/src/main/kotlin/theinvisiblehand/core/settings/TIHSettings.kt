@@ -113,6 +113,13 @@ data class BudgetSettings(
     val suppressAutoTradeXP: Boolean,
 )
 
+/** Normal-mode route insurance parameters (inactive in Extended Mode). */
+data class InsuranceSettings(
+    val baseRate: Float,
+    val riskRate: Float,
+    val escortDiscount: Float,
+)
+
 /** Typed, cross-validated view of a [SettingsSnapshot]. */
 data class TIHSettings(
     val search: SearchSettings,
@@ -127,6 +134,11 @@ data class TIHSettings(
         cashReserveCredits = 0f,
         reserveHalfMonthUpkeep = true,
         suppressAutoTradeXP = true,
+    ),
+    val insurance: InsuranceSettings = InsuranceSettings(
+        baseRate = 0.005f,
+        riskRate = 0.045f,
+        escortDiscount = 0.65f,
     ),
 ) {
     companion object {
@@ -214,6 +226,11 @@ data class TIHSettings(
                     cashReserveCredits = s[D.CASH_RESERVE_CREDITS].toFloat(),
                     reserveHalfMonthUpkeep = s[D.RESERVE_HALF_MONTH_UPKEEP],
                     suppressAutoTradeXP = s[D.SUPPRESS_AUTO_TRADE_XP],
+                ),
+                insurance = InsuranceSettings(
+                    baseRate = (s[D.INSURANCE_BASE_PERCENT] / 100.0).toFloat(),
+                    riskRate = (s[D.INSURANCE_RISK_PERCENT] / 100.0).toFloat(),
+                    escortDiscount = (s[D.INSURANCE_ESCORT_DISCOUNT_PERCENT] / 100.0).toFloat(),
                 ),
             )
         }

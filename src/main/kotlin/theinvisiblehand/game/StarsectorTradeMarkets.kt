@@ -129,6 +129,22 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
 
     override fun marketName(marketId: String): String = Markets.byId(marketId)?.name ?: marketId
 
+    override fun isExtendedMode(): Boolean = GameMode.isExtended()
+
+    override fun marketDisrupted(marketId: String): Boolean = FleetEscort.isDisrupted(Markets.byId(marketId))
+
+    override fun marketHostileThreat(marketId: String): Boolean =
+        FleetEscort.hasKnownHostileThreat(Markets.byId(marketId), faction)
+
+    override fun chargeInsurance(fleet: TradeFleet, amount: Long): Boolean {
+        if (GameMode.isExtended() || amount <= 0L) return true
+        val ok = PlayerTreasury.withdraw(amount.toFloat())
+        if (!ok) {
+            log.warn("Insurance surcharge skipped (insufficient credits) for ${fleet.name}[${fleet.id}] amount=$amount")
+        }
+        return ok
+    }
+
     override fun trade(fleet: TradeFleet, trades: List<CommodityTrade>): Boolean =
         tradeResult(fleet, trades, txId = 0L) == TradeSubmitResult.COMMITTED
 

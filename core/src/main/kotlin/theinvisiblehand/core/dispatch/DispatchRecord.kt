@@ -120,6 +120,9 @@ class DispatchRecord(
     /** Non-null when an external plugin failure or unrecoverable step paused automatic advancement. */
     var pausedReason: String? = null
 
+    /** Highest normal-mode route insurance already paid for this task-group dispatch (never charged to couriers). */
+    var insurancePaid: Long = 0L
+
     fun manifestUnits(): Int = manifest.sumOf { it.quantity.toDouble() }.toInt()
 
     /** Adds one sale; the goods name becomes "mixed" once two different names were sold. */
@@ -142,6 +145,7 @@ class DispatchRecord(
         if (manifest == null) manifest = ArrayList()
         if (carrier == null) carrier = CarrierKind.COURIER // v2.0.0 only had couriers
         if (bookedManifest == null) bookedManifest = ArrayList()
+        if (insurancePaid < 0L) insurancePaid = 0L
         return this
     }
 

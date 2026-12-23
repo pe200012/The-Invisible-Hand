@@ -219,6 +219,9 @@ class TransferOrder(
     /** True once a reassigned flyable fleet was redirected to return cargo before final hand-back. */
     var returnReassigned: Boolean = false
 
+    /** Highest normal-mode route insurance already paid for this order's loaded legs. */
+    var insurancePaid: Long = 0L
+
     /** The market ID of the pickup stop currently targeted. */
     fun activeSourceId(): String = currentSourceId ?: sourceMarketId
 
@@ -556,6 +559,7 @@ class TransferOrder(
         if (towedShipIds == null) towedShipIds = ArrayList()
         if (extraSources == null) extraSources = ArrayList()
         if (currentSourceId == null) currentSourceId = sourceMarketId
+        if (insurancePaid < 0L) insurancePaid = 0L
         return this
     }
 

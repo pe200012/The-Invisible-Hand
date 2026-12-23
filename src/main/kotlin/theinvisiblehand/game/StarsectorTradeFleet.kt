@@ -67,6 +67,8 @@ class StarsectorTradeFleet(val fleet: CampaignFleetAPI) : TradeFleet {
 
     override fun idleMarketId(): String? = fleet.memoryWithoutUpdate.getString(AutoTradeManager.MEM_IDLE_MARKET)
 
+    override fun effectiveCombatDp(): Float = FleetEscort.effectiveCombatDP(fleet)
+
     override fun hyperspacePositionLy(): Pair<Float, Float> {
         val loc = fleet.locationInHyperspace
         val perLy = Misc.getUnitsPerLightYear()

@@ -36,6 +36,7 @@ import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.DepositResult
 import theinvisiblehand.game.Economy
+import theinvisiblehand.game.FleetEscort
 import theinvisiblehand.game.Fleets
 import theinvisiblehand.game.TradeOrigin
 import theinvisiblehand.game.Markets
@@ -671,6 +672,17 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
             return finish(order, fleet, if (order.trips > 0) END_DELIVERED else END_NOTHING)
         }
         order.stage = TransferStage.DELIVERING
+        chargeTransferInsurance(order, fleet)
+    }
+
+    private fun chargeTransferInsurance(order: TransferOrder, fleet: CampaignFleetAPI) {
+        if (order.manifest.isEmpty()) return
+        val destMarket = Markets.byId(order.destinationMarketId) ?: return
+        val load = CargoRules.load(order.manifest)
+        val space = load.cargo + load.fuel + load.personnel
+        val insuredValue = FleetEscort.estimateManifestValue(order.manifest)
+        val delta = FleetEscort.chargeIncremental(fleet, destMarket, insuredValue, space, order.insurancePaid, "transfer:${order.id}")
+        if (delta > 0L) order.insurancePaid += delta
     }
 
     /** The source storage handed over less of [key] than it held a moment ago: take the difference off. */
@@ -848,6 +860,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         } else {
             order.destination = TransferDestination.STORAGE
             order.destinationMarketId = other.id
+            chargeTransferInsurance(order, fleet)
             notify(order, "xfer.notify.reroutedTitle") { Text.line(this, "xfer.notify.rerouted", listOf(other.name to hl())) }
         }
     }
@@ -863,6 +876,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
                 return
             }
             order.destinationMarketId = market.id
+            chargeTransferInsurance(order, fleet)
             notify(order, "xfer.notify.reroutedTitle") { Text.line(this, "xfer.notify.reroutedSale", listOf(market.name to hl())) }
             return
         }

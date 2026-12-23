@@ -90,6 +90,11 @@ object SettingDefs {
     val DEFICIT_BONUS_MAX = DoubleSetting("economyScoring.deficitBonusMax", 0.075, 0.0, 2.0, ADVANCED)
     val DISRUPTION_BONUS = DoubleSetting("economyScoring.disruptionBonus", 0.2, 0.0, 2.0, ADVANCED)
 
+    // --- Advanced: route insurance (normal mode) -----------------------------------------------
+    val INSURANCE_BASE_PERCENT = DoubleSetting("insurance.basePercent", 0.5, 0.0, 15.0, ADVANCED)
+    val INSURANCE_RISK_PERCENT = DoubleSetting("insurance.riskPercent", 4.5, 0.0, 15.0, ADVANCED)
+    val INSURANCE_ESCORT_DISCOUNT_PERCENT = DoubleSetting("insurance.escortDiscountPercent", 65.0, 0.0, 90.0, ADVANCED)
+
     // --- Advanced: history and fleet behaviour -------------------------------------------------
     val HISTORY_MAX_SIZE = IntSetting("history.maxSize", 50, 1, 1000, ADVANCED, "tih_maxHistorySize")
     val HISTORY_DISPLAY_COUNT = IntSetting("history.displayCount", 10, 1, 100, ADVANCED, "tih_displayHistoryCount")
@@ -115,6 +120,7 @@ object SettingDefs {
         LOOKAHEAD_DEPTH, BEAM_WIDTH, CANDIDATES_PER_HOP, FUTURE_DISCOUNT_PER_HOP, UNCERTAINTY_PENALTY_PER_DAY,
         REPLAN_COOLDOWN_DAYS, PLANNING_SLOT_SPACING_DAYS,
         QUANTITY_QUADRATIC, QUANTITY_LINEAR, EXCESS_BONUS_MAX, DEFICIT_BONUS_MAX, DISRUPTION_BONUS,
+        INSURANCE_BASE_PERCENT, INSURANCE_RISK_PERCENT, INSURANCE_ESCORT_DISCOUNT_PERCENT,
         HISTORY_MAX_SIZE, HISTORY_DISPLAY_COUNT, ARRIVAL_DISTANCE, TASK_TIME_LIMIT,
     )
 }

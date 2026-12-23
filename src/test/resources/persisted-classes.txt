@@ -1,6 +1,6 @@
 # Game-layer classes the game writes into saves, as of the latest release. SaveCompatibilityTest explains
 # each rule when it fails. `+` marks fields that some saves lack. Core classes are in core/src/test/resources.
-theinvisiblehand.autotrade.AutoTradeManager: agents intels +lastSummaryAt +nextAssignmentEpoch +lotLedger +budgetFloorLocked +budgetFloorPeriodId +budgetFloorEnabledSnapshot
+theinvisiblehand.autotrade.AutoTradeManager: agents intels +lastSummaryAt +nextAssignmentEpoch +lotLedger +budgetFloorLocked +budgetFloorPeriodId +budgetFloorEnabledSnapshot +operatingFeeStartPeriod
 theinvisiblehand.dispatch.LootDispatchManager: records +lastBookedAt
 theinvisiblehand.autotrade.AutoTradeIntel: fleetId fleetName stopReasonKey
 theinvisiblehand.AutoTradeTask: tradeActionText +orderId +assignmentEpoch
@@ -14,8 +14,10 @@ theinvisiblehand.procurement.TowRecord: orderId memberId sourceMarketId carrierE
 theinvisiblehand.transfer.TransferManager: orders +standing
 theinvisiblehand.transfer.TransferTask: actionText previousTask +orderId +assignmentEpoch
 theinvisiblehand.transfer.TransferIntel: orderId fleetName endKey result
-theinvisiblehand.autotrade.TradeReportLine: fleetId sales salesCost offloaded unsold blackMarketSales +groupId +carrierEpoch +prepaidProfit +absorbedLoss +cargoLoss +feesPaid +legacyAccountNet
+theinvisiblehand.autotrade.TradeReportLine: fleetId sales salesCost offloaded unsold blackMarketSales +groupId +carrierEpoch +prepaidProfit +absorbedLoss +cargoLoss +feesPaid +directFees +legacyAccountNet
 theinvisiblehand.autotrade.TradeReportTooltip:
+theinvisiblehand.autotrade.NetworkOperatingFeeLine: periodId openingLoss profitBase taxableProfit feeApplied closingLoss shadowOnly
+theinvisiblehand.autotrade.NetworkOperatingFeeTooltip:
 theinvisiblehand.abilities.LootDispatchAbilityPlugin:
 theinvisiblehand.TIHTradeCoordinator:
 theinvisiblehand.TradeRecord: timestamp commodityId sourceMarketName destMarketName quantity profit

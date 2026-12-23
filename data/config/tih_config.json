@@ -90,6 +90,13 @@
     "disruptionBonus": 0.2
   },
 
+  # --- Route insurance (normal mode) ---
+  "insurance": {
+    "basePercent": 0.5,
+    "riskPercent": 4.5,
+    "escortDiscountPercent": 65
+  },
+
   # --- History and fleet behaviour ---
   "history": {
     "maxSize": 50,

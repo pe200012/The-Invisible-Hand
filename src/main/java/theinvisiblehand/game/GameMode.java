@@ -18,6 +18,8 @@ public final class GameMode {
 
     private static volatile boolean extendedMethodMissing;
     private static volatile boolean sellPriceMultMethodMissing;
+    private static volatile boolean corruptionThresholdWarned;
+    private static volatile boolean corruptionExponentWarned;
 
     private GameMode() {}
 
@@ -67,6 +69,53 @@ public final class GameMode {
         float base = readFirstPositiveFromArray(settings, "resupplyFleetCostBase", DEFAULT_RESUPPLY_BASE_COST);
         float ext = isExtended() ? readPositiveFloat(settings, "ext_resupplyFleetCostMult", 1f) : 1f;
         return resolveResupplyBaseCost(base, ext);
+    }
+
+    /**
+     * Reads {@code ext_corruptionThreshold} in Extended Mode only.
+     * Returns {@code 0f} (disabling the standalone operating fee) on 0.98a, normal mode or invalid values.
+     */
+    public static float corruptionThreshold() {
+        if (!isExtended()) return 0f;
+        float value = readPositiveFloatOrZero(Global.getSettings(), "ext_corruptionThreshold");
+        if (value <= 0f && !corruptionThresholdWarned) {
+            corruptionThresholdWarned = true;
+            Global.getLogger(GameMode.class).warn("ext_corruptionThreshold missing or non-positive; network operating fee disabled.");
+        }
+        return value;
+    }
+
+    /**
+     * Reads {@code ext_corruptionExponent} in Extended Mode only.
+     * Returns {@code 0f} (disabling the standalone operating fee) on 0.98a, normal mode or invalid values.
+     */
+    public static float corruptionExponent() {
+        if (!isExtended()) return 0f;
+        float value = readPositiveFloatOrZero(Global.getSettings(), "ext_corruptionExponent");
+        if (value <= 0f && !corruptionExponentWarned) {
+            corruptionExponentWarned = true;
+            Global.getLogger(GameMode.class).warn("ext_corruptionExponent missing or non-positive; network operating fee disabled.");
+        }
+        return value;
+    }
+
+    /** True only when Extended Mode is active and both corruption curve parameters are positive finite numbers. */
+    public static boolean isOperatingFeeActive() {
+        return isExtended() && corruptionThreshold() > 0f && corruptionExponent() > 0f;
+    }
+
+    static float resolveCorruptionParam(boolean extended, float rawValue) {
+        if (!extended) return 0f;
+        return Float.isFinite(rawValue) && rawValue > 0f ? rawValue : 0f;
+    }
+
+    static float readPositiveFloatOrZero(SettingsAPI settings, String key) {
+        if (settings == null) return 0f;
+        try {
+            return resolveCorruptionParam(true, settings.getFloat(key));
+        } catch (RuntimeException e) {
+            return 0f;
+        }
     }
 
     static float resolveCommoditySellPriceMult(boolean extended, float rawMult) {

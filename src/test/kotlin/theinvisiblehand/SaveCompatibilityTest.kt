@@ -41,6 +41,8 @@ import theinvisiblehand.core.dispatch.DispatchStage
 import theinvisiblehand.abilities.LootDispatchAbilityPlugin
 import theinvisiblehand.autotrade.AutoTradeIntel
 import theinvisiblehand.autotrade.AutoTradeManager
+import theinvisiblehand.autotrade.NetworkOperatingFeeLine
+import theinvisiblehand.autotrade.NetworkOperatingFeeTooltip
 import theinvisiblehand.autotrade.TradeReportLine
 import theinvisiblehand.autotrade.TradeReportTooltip
 import theinvisiblehand.dispatch.LootDispatchIntel
@@ -534,7 +536,21 @@ class SaveCompatibilityTest {
         assertEquals(0f, oldReportLine.absorbedLoss)
         assertEquals(0f, oldReportLine.cargoLoss)
         assertEquals(0f, oldReportLine.feesPaid)
+        assertEquals(0f, oldReportLine.directFees)
         assertEquals(0f, oldReportLine.legacyAccountNet)
+
+        val feeLine = NetworkOperatingFeeLine("206-4", openingLoss = 50_000L, profitBase = 500_000L, taxableProfit = 450_000L, feeApplied = 150_000L, closingLoss = 0L, shadowOnly = false)
+        val feeCopy = xs.fromXML(xs.toXML(feeLine)) as NetworkOperatingFeeLine
+        assertEquals("206-4", feeCopy.periodId)
+        assertEquals(50_000L, feeCopy.openingLoss)
+        assertEquals(150_000L, feeCopy.feeApplied)
+        assertFalse(feeCopy.shadowOnly)
+
+        val oldLeg = xs.fromXML(
+            "<theinvisiblehand.core.autotrade.PlannedLeg><sourceId>a</sourceId><destId>b</destId><expectedRevenue>100</expectedRevenue><expectedNetProfit>20</expectedNetProfit><estimatedDays>2</estimatedDays><commodityId>food</commodityId><quantity>10</quantity><expectedBuyCost>80</expectedBuyCost></theinvisiblehand.core.autotrade.PlannedLeg>",
+        ) as theinvisiblehand.core.autotrade.PlannedLeg
+        assertEquals(0L, oldLeg.insurancePaid)
+        assertEquals(0.0, oldLeg.insuranceValueBase, 0.0)
 
         val ledger = LotLedger()
         ledger.add(listOf(LotBasis("ord_1", ledger.nextLegSerial(), "tx_1", "food", 100, 1_500L, fundingKind = FundingKind.PREPAID_MONTHLY, carrierEpoch = "g|f|1", fleetId = "f", groupId = "g")))
@@ -559,6 +575,7 @@ class SaveCompatibilityTest {
                 TIHTradeCoordinator::class.java, TradeRecord::class.java,
                 // The month's income report, which the game saves, holds these.
                 TradeReportLine::class.java, TradeReportTooltip::class.java,
+                NetworkOperatingFeeLine::class.java, NetworkOperatingFeeTooltip::class.java,
             ) + legacy,
             owns = { !it.name.startsWith("theinvisiblehand.core.") },
             snapshot = java.io.File(root, "src/test/resources/persisted-classes.txt"),

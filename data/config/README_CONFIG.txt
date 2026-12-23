@@ -178,6 +178,15 @@ economyScoring.deficitBonusMax  (default: 0.075)
 economyScoring.disruptionBonus  (default: 0.2)
   Disruption Bonus: Score bonus for selling to blockaded or trade-disrupted markets.
 
+insurance.basePercent  (default: 0.5)
+  Route Insurance Base Rate (percent): Base route insurance rate charged on loaded STG legs in normal mode. Always 0 in Extended Mode and never added to hired couriers.
+
+insurance.riskPercent  (default: 4.5)
+  Route Insurance Risk Rate (percent): Maximum risk-scaled route insurance surcharge in normal mode before escort discounts.
+
+insurance.escortDiscountPercent  (default: 65)
+  Escort Insurance Discount (percent): Maximum share of the risk portion waived when active combat escorts meet the cargo demand.
+
 history.maxSize  (default: 50)
   Trade History Size: Number of trades remembered per fleet. Trades of the last 90 days are kept regardless, for the average profit per day.
 

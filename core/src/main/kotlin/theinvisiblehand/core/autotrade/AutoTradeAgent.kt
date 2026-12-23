@@ -9,6 +9,7 @@ import theinvisiblehand.core.trade.Commitment
 import theinvisiblehand.core.trade.FlowUsage
 import theinvisiblehand.core.trade.PriceModel
 import theinvisiblehand.core.trade.Relocation
+import theinvisiblehand.core.trade.RouteInsurance
 import theinvisiblehand.core.trade.RouteSearch
 import theinvisiblehand.core.trade.SearchDiagnostics
 import theinvisiblehand.core.trade.SearchOrigin
@@ -516,13 +517,21 @@ class AutoTradeAgent(
         }
         val totalBuy = surviving.sumOf { it.second.toDouble() }.toFloat()
         val totalSell = surviving.sumOf { it.third.toDouble() }.toFloat()
-        val liveNet = totalSell - totalBuy - remainingFuel
+        val insurancePremium = quoteLegInsurance(
+            fleet = fleet,
+            ctx = ctx,
+            destId = l.destId,
+            insuredValue = totalBuy.toDouble(),
+            lots = surviving.map { it.first },
+            ly = travel.ly(l.sourceId, l.destId),
+        )
+        val liveNet = totalSell - totalBuy - remainingFuel - insurancePremium.toFloat()
         val backhaulTarget = backhaulTargetId
         val liveOk = if (backhaulTarget != null) {
             val directLy = if (m.isAccessible(backhaulTarget)) travel.lyFromFleet(backhaulTarget) else Float.POSITIVE_INFINITY
             if (directLy.isFinite() && directLy < RouteSearch.UNREACHABLE_LY) {
                 val directFuel = fleet.logistics().fuelPerLy * directLy * m.unitCosts().fuel
-                totalSell - totalBuy - (remainingFuel - directFuel) > 0f
+                totalSell - totalBuy - insurancePremium.toFloat() - (remainingFuel - directFuel) > 0f
             } else {
                 liveNet > 0f
             }
@@ -533,7 +542,7 @@ class AutoTradeAgent(
         if (surviving.isEmpty() || !liveOk) {
             return replan(fleet, ctx, "buy price rose above plan")
         }
-        if (totalBuy > ctx.coordinator.budgetFor(fleetId)) {
+        if (totalBuy + insurancePremium.toFloat() > ctx.coordinator.budgetFor(fleetId)) {
             return replan(fleet, ctx, "purchase exceeds trade budget")
         }
         val purchases = surviving.map { it.first to it.second }
@@ -541,11 +550,17 @@ class AutoTradeAgent(
         if (!arrived) return fleet.travelTo(l.sourceId, Activity.Buying(l.commodities(), l.sourceId))
         // Less room than planned, e.g. after losing a ship: the game dumps whatever does not fit.
         if (!fits(fleet, ctx, purchases.map { it.first })) return replan(fleet, ctx, "less room in the hold than planned")
-        buy(fleet, ctx, l, purchases)
+        buy(fleet, ctx, l, purchases, insurancePremium)
     }
 
     /** Buys each lot of [purchases] at its price using prepaid integer credits and opens [LotBasis] entries. */
-    private fun buy(fleet: TradeFleet, ctx: AgentContext, l: PlannedLeg, purchases: List<Pair<PlannedLot, Float>>) {
+    private fun buy(
+        fleet: TradeFleet,
+        ctx: AgentContext,
+        l: PlannedLeg,
+        purchases: List<Pair<PlannedLot, Float>>,
+        insurancePremium: Long,
+    ) {
         if (purchases.any { !it.second.isFinite() || it.second < 0f }) {
             return replan(fleet, ctx, "invalid purchase price")
         }
@@ -559,9 +574,11 @@ class AutoTradeAgent(
             return replan(fleet, ctx, "invalid purchase price")
         }
         val totalCostLong = Math.round(rawTotal)
+        val premium = if (ctx.markets.isExtendedMode()) 0L else insurancePremium.coerceAtLeast(0L)
         val allocatedLongs = LotBasis.allocateCosts(purchases.map { it.second.toDouble() }, totalCostLong)
         val lotBook = ctx.ledger.lotLedger()
         val useLots = lotBook != null
+        val prepayTotal = if (useLots) (totalCostLong + premium).toFloat() else 0f
         val trades = purchases.mapIndexed { idx, (lot, _) ->
             CommodityTrade(l.sourceId, lot.commodityId, lot.quantity.toFloat(), allocatedLongs[idx].toFloat(), sale = false, blackMarket = lot.blackMarketBuy)
         }
@@ -570,7 +587,7 @@ class AutoTradeAgent(
         var committedGoods: List<Goods> = emptyList()
         var firstOfRun = false
         val result = try {
-            ctx.markets.tradeResult(fleet, trades, txId, prepayAmount = if (useLots) totalCostLong.toFloat() else 0f) {
+            ctx.markets.tradeResult(fleet, trades, txId, prepayAmount = prepayTotal) {
                 val bought = purchases.mapIndexed { idx, (lot, _) ->
                     remember(ctx, RecentTrade(l.sourceId, lot.commodityId, lot.quantity, sale = false, timestamp = now))
                     lot.copy(buyCost = allocatedLongs[idx].toFloat())
@@ -579,7 +596,10 @@ class AutoTradeAgent(
                     val prices = ctx.markets.prices()
                     bought.sumOf { prices.sellTotal(l.destId, it.commodityId, it.quantity).toDouble() }.toFloat()
                 }.getOrDefault(l.expectedRevenue)
-                val current = l.withLots(bought, expectedRevenue = expectedRevenue)
+                val current = l.withLots(bought, expectedRevenue = expectedRevenue).also {
+                    it.insurancePaid = premium
+                    it.insuranceValueBase = totalCostLong.toDouble()
+                }
                 if (lotBook != null) {
                     val serial = lotBook.nextLegSerial()
                     val stableOrderId = orderId ?: "trade_$fleetId"
@@ -606,6 +626,7 @@ class AutoTradeAgent(
                 } else {
                     costOnAccount = true
                 }
+                if (premium > 0L) ctx.ledger.recordFeePaid(fleetId, premium)
                 leg = current
                 cargoCost = totalCostLong.toFloat()
                 lastIdleNotice = NEVER
@@ -919,6 +940,39 @@ class AutoTradeAgent(
         return cargo <= room.cargoSpaceLeft + ROOM_EPSILON && fuel <= room.fuelSpaceLeft + ROOM_EPSILON
     }
 
+    /** Total cargo/tank units occupied by [lots] for route-insurance escort demand `D = 8 + S / 150`. */
+    private fun cargoSpaceOf(ctx: AgentContext, lots: List<PlannedLot>): Float {
+        val info = ctx.markets.commodities().associateBy { it.id }
+        var space = 0f
+        for (lot in lots) {
+            if (lot.quantity <= 0) continue
+            val commodity = info[lot.commodityId]
+            space += if (commodity?.storedAsFuel == true) lot.quantity.toFloat() else lot.quantity * (commodity?.cargoSpacePerUnit ?: 1f)
+        }
+        return space
+    }
+
+    private fun quoteLegInsurance(
+        fleet: TradeFleet,
+        ctx: AgentContext,
+        destId: String,
+        insuredValue: Double,
+        lots: List<PlannedLot>,
+        ly: Float,
+    ): Long {
+        if (ctx.markets.isExtendedMode() || insuredValue <= 0.0) return 0L
+        return RouteInsurance.quote(
+            extendedMode = false,
+            settings = ctx.settings.insurance,
+            insuredValue = insuredValue,
+            effectiveDp = fleet.effectiveCombatDp(),
+            cargoSpace = cargoSpaceOf(ctx, lots),
+            ly = ly,
+            disrupted = ctx.markets.marketDisrupted(destId),
+            knownHostileThreat = ctx.markets.marketHostileThreat(destId),
+        )
+    }
+
     /** Units of each of [l]'s commodities in the hold, up to its lot; commodities with none aboard are left out. */
     private fun heldGoods(fleet: TradeFleet, l: PlannedLeg): Map<String, Int> =
         l.lots.associate { it.commodityId to min(fleet.quantityOf(it.commodityId), it.quantity.toFloat()).toInt() }
@@ -1077,7 +1131,29 @@ class AutoTradeAgent(
             it.copy(blackMarketSale = ctx.allowBlackMarkets && liveQuote(best.marketId, it.commodityId)?.blackMarket == true)
         }
         val expectedNet = if (opportunistic) best.netProfit - cost else best.netProfit
-        leg = PlannedLeg(l.sourceId, best.marketId, lots, best.revenue, expectedNet, best.days)
+        val insuredValueBase = maxOf(l.insuranceValueBase, cost.toDouble())
+        val rerouteLy = ctx.markets.travelFor(fleet).lyFromFleet(best.marketId)
+        val rerouteQuote = quoteLegInsurance(
+            fleet = fleet,
+            ctx = ctx,
+            destId = best.marketId,
+            insuredValue = insuredValueBase,
+            lots = lots.mapNotNull { lot -> held[lot.commodityId]?.let { q -> lot.copy(quantity = q) } },
+            ly = rerouteLy,
+        )
+        val surcharge = RouteInsurance.incrementalPremium(rerouteQuote, l.insurancePaid)
+        var paidExposure = l.insurancePaid
+        if (surcharge > 0L && !ctx.markets.isExtendedMode()) {
+            // Never block a defensive reroute or escape if the player cannot afford the surcharge.
+            if (ctx.markets.chargeInsurance(fleet, surcharge)) {
+                paidExposure += surcharge
+                ctx.ledger.recordFeePaid(fleetId, surcharge)
+            }
+        }
+        leg = PlannedLeg(l.sourceId, best.marketId, lots, best.revenue, expectedNet, best.days).also {
+            it.insurancePaid = paidExposure
+            it.insuranceValueBase = insuredValueBase
+        }
         legStartedAt = lastReroute
         queued.clear()
         ctx.events.emit(fleet, AgentEvent.Rerouted(l.destId, best.marketId, reason))

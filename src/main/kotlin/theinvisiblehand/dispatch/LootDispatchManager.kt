@@ -27,6 +27,7 @@ import theinvisiblehand.core.time.daysSinceOrInfinity
 import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.Economy
+import theinvisiblehand.game.FleetEscort
 import theinvisiblehand.game.Fleets
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.NexBridge
@@ -473,6 +474,8 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
             CargoSites.remove(site)
             record.siteId = null
             record.stage = DispatchStage.TRAVELING
+            // Normal-mode route insurance applies to loaded task-group dispatches only (never couriers).
+            chargeTaskGroupInsurance(record, fleet)
             return true
         } catch (e: RuntimeException) {
             log.error("Site handoff failed for ${record.id}; rolling back aboard cargo and keeping site.", e)
@@ -579,6 +582,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         when (val next = Reroute.choose(mode, buyer?.id, storage?.id)) {
             is Reroute.Sell -> {
                 record.targetMarketId = next.marketId
+                chargeTaskGroupInsurance(record, fleet)
                 notify("dispatch.notify.reroutedTitle") {
                     Text.line(this, "dispatch.notify.reroutedSell", listOf(nameOf(next.marketId) to hl()))
                 }
@@ -587,6 +591,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
                 record.mode = DispatchMode.STORE
                 record.targetMarketId = next.marketId
                 record.stage = DispatchStage.TRAVELING
+                chargeTaskGroupInsurance(record, fleet)
                 notify("dispatch.notify.reroutedTitle") {
                     Text.line(this, "dispatch.notify.reroutedStore", listOf(nameOf(next.marketId) to hl()))
                 }
@@ -761,6 +766,16 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
     }
 
     private fun arrived(fleet: CampaignFleetAPI, target: SectorEntityToken): Boolean = Fleets.arrived(fleet, target, ARRIVAL_DISTANCE)
+
+    private fun chargeTaskGroupInsurance(record: DispatchRecord, fleet: CampaignFleetAPI) {
+        if (record.carrier != CarrierKind.TASK_GROUP || record.manifest.isEmpty()) return
+        val destMarket = Markets.byId(record.targetMarketId) ?: return
+        val load = CargoRules.load(record.manifest)
+        val space = load.cargo + load.fuel + load.personnel
+        val insuredValue = FleetEscort.estimateManifestValue(record.manifest)
+        val delta = FleetEscort.chargeIncremental(fleet, destMarket, insuredValue, space, record.insurancePaid, "dispatch:${record.id}")
+        if (delta > 0L) record.insurancePaid += delta
+    }
 
     // --- helpers -------------------------------------------------------------------------------
 

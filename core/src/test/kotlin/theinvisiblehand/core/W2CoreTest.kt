@@ -394,6 +394,7 @@ class W2CoreTest {
         override fun liveQuote(marketId: String, commodityId: String, allowBlackMarkets: Boolean): CommodityQuote? = base.liveQuote(marketId, commodityId, allowBlackMarkets)
         override fun nearestAccessible(fleet: TradeFleet): String? = base.nearestAccessible(fleet)
         override fun marketName(marketId: String): String = base.marketName(marketId)
+        override fun isExtendedMode(): Boolean = true
         override fun trade(fleet: TradeFleet, trades: List<CommodityTrade>): Boolean = base.trade(fleet, trades)
         override fun offload(fleet: TradeFleet, marketId: String, allowBlackMarkets: Boolean): List<CommodityTrade> = base.offload(fleet, marketId, allowBlackMarkets)
         override fun deposit(amount: Float) = base.deposit(amount)

@@ -6,6 +6,7 @@ import theinvisiblehand.abilities.LootDispatchAbilityPlugin
 import theinvisiblehand.autotrade.AutoTradeIntel
 import theinvisiblehand.autotrade.AutoTradeManager
 import theinvisiblehand.autotrade.TradeNotifications
+import theinvisiblehand.autotrade.TradeReport
 import theinvisiblehand.config.ModSettings
 import theinvisiblehand.dispatch.LootDispatchCampaignPlugin
 import theinvisiblehand.dispatch.LootDispatchIntel
@@ -45,6 +46,8 @@ class InvisibleHandModPlugin : BaseModPlugin() {
         IntelEnding.resume(TransferIntel::class.java)
         SaveMigrationV1.run()
         AutoTradeManager.get().migrateLegacyLotsIfNeeded()
+        AutoTradeManager.get().ensureOperatingFeeStartPeriod(newGame)
+        TradeReport.recomputeOperatingFee()
         grantLootDispatchAbility()
     }
 
