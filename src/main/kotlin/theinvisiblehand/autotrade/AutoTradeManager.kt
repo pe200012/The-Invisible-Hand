@@ -16,6 +16,7 @@ import theinvisiblehand.core.autotrade.TradeSummary
 import theinvisiblehand.core.time.NEVER
 import theinvisiblehand.dispatch.LootDispatchManager
 import theinvisiblehand.game.CampaignClock
+import theinvisiblehand.game.Economy
 import theinvisiblehand.game.Fleets
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.NexBridge
@@ -143,6 +144,7 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
     }
 
     override fun advance(amount: Float) {
+        if (Economy.busy()) return
         val rt = runtime()
         rt.interval.advance(Misc.getDays(amount))
         if (!rt.interval.intervalElapsed()) return

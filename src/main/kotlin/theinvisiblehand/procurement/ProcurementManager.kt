@@ -36,6 +36,7 @@ import theinvisiblehand.core.trade.TravelScale
 import theinvisiblehand.dispatch.DispatchPricing
 import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.CargoRules
+import theinvisiblehand.game.Economy
 import theinvisiblehand.game.Fleets
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.NexBridge
@@ -213,6 +214,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
     // --- the order's run -----------------------------------------------------------------------
 
     override fun advance(amount: Float) {
+        if (Economy.busy()) return
         val tick = interval ?: IntervalUtil(TICK_MIN_DAYS, TICK_MAX_DAYS).also { interval = it }
         tick.advance(Misc.getDays(amount))
         if (!tick.intervalElapsed()) return
