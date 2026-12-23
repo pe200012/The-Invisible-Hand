@@ -28,6 +28,9 @@ class CargoSelection(quantities: Map<CargoKey, Float>) {
 
 /** Cargo, fuel and personnel space: what a carrier has free, or what a load takes up. */
 data class CargoRoom(val cargo: Float, val fuel: Float, val personnel: Float) {
+    /** Total volume across all three holds, used to size a cache. */
+    val totalSpace: Float get() = cargo + fuel + personnel
+
     /** True when [load] fits in this much room. */
     fun holds(load: CargoRoom): Boolean =
         load.cargo <= cargo + EPSILON && load.fuel <= fuel + EPSILON && load.personnel <= personnel + EPSILON

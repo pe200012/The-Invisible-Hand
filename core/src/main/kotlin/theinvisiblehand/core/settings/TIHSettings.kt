@@ -75,12 +75,12 @@ data class DispatchSettings(
     val requireCacheSite: Boolean,
     /** No fleet but the player's own may see the player build a cache. */
     val requireUnseen: Boolean,
-    /** Heavy machinery and supplies every cache uses up; see [theinvisiblehand.core.dispatch.CacheCost]. */
+    /** Fixed heavy machinery and base supplies every cache uses up; see [theinvisiblehand.core.dispatch.CacheCost]. */
     val cacheMachinery: Int,
     val cacheSupplies: Int,
-    /** Heavy machinery and metals added for every hundred units of cargo begun. */
-    val cacheMachineryPer100: Int,
-    val cacheMetalsPer100: Int,
+    /** Metals and extra supplies at 1,000 cargo space, scaled by the square root of cargo space. */
+    val cacheMetalsPer1000: Int,
+    val cacheSuppliesPer1000: Int,
     /** Days until salvagers empty a cache or a drop no carrier collected; 0 keeps it for good. */
     val cacheLifetimeDays: Float,
     /** Share of the sale proceeds a hired courier keeps, 0 to 1. */
@@ -175,8 +175,8 @@ data class TIHSettings(
                     requireUnseen = s[D.DISPATCH_REQUIRE_UNSEEN],
                     cacheMachinery = s[D.DISPATCH_CACHE_MACHINERY],
                     cacheSupplies = s[D.DISPATCH_CACHE_SUPPLIES],
-                    cacheMachineryPer100 = s[D.DISPATCH_CACHE_MACHINERY_PER_100],
-                    cacheMetalsPer100 = s[D.DISPATCH_CACHE_METALS_PER_100],
+                    cacheMetalsPer1000 = s[D.DISPATCH_CACHE_METALS_PER_1000],
+                    cacheSuppliesPer1000 = s[D.DISPATCH_CACHE_SUPPLIES_PER_1000],
                     cacheLifetimeDays = s[D.DISPATCH_CACHE_LIFETIME_DAYS].toFloat(),
                     courierFeeRate = (s[D.DISPATCH_COURIER_FEE_PERCENT] / 100.0).toFloat(),
                     courierStoreFeePerUnitLy = s[D.DISPATCH_COURIER_STORE_FEE].toFloat(),

@@ -13,6 +13,8 @@ import theinvisiblehand.config.ModSettings
 import theinvisiblehand.core.dispatch.CacheCost
 import theinvisiblehand.core.dispatch.CargoKey
 import theinvisiblehand.core.dispatch.CargoKind
+import theinvisiblehand.core.dispatch.ManifestLine
+import theinvisiblehand.game.CargoRules
 import theinvisiblehand.text.Text
 
 /**
@@ -77,6 +79,10 @@ object CacheRules {
     val MATERIALS = arrayOf(Commodities.HEAVY_MACHINERY, Commodities.METALS, Commodities.SUPPLIES)
 
     fun quantities(cost: CacheCost): IntArray = intArrayOf(cost.machinery, cost.metals, cost.supplies)
+
+    fun cost(items: Map<CargoKey, Float>): CacheCost = CacheCost.of(CargoRules.load(items).totalSpace, settings)
+
+    fun cost(manifest: Collection<ManifestLine>): CacheCost = CacheCost.of(CargoRules.load(manifest).totalSpace, settings)
 
     /** A material's name as it reads inside a sentence. */
     private fun materialName(id: String): String = Global.getSector().economy.getCommoditySpec(id)?.lowerCaseName ?: id

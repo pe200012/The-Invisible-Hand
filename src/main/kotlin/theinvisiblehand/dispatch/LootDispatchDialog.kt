@@ -267,12 +267,20 @@ class LootDispatchDialog(
                 ) {
                     panel.addPara(Text.get(if (mode == DispatchMode.STORE) "dispatch.picker.helpStore" else "dispatch.picker.help"), 0f)
                     Text.para(panel, 10f, "dispatch.picker.selected", combined.stacksCopy.sumOf { it.size.toDouble() }.toInt())
+                    val load = CargoRoom(combined.spaceUsed, combined.fuel, combined.totalPersonnel.toFloat())
                     if (room != null) {
-                        val load = CargoRoom(combined.spaceUsed, combined.fuel, combined.totalPersonnel.toFloat())
                         Text.para(
                             panel, 10f, "dispatch.picker.room", DispatchText.room(room),
                             highlight = if (room.holds(load)) Misc.getHighlightColor() else Misc.getNegativeHighlightColor(),
                         )
+                    }
+                    if (orphan == null) {
+                        val cost = CacheCost.of(load.totalSpace, dispatchSettings)
+                        val materials = CacheRules.describe(cost)
+                        if (materials.isNotEmpty()) Text.para(panel, 10f, "dispatch.receipt.materials", materials)
+                        CacheRules.unaffordable(cost, player.cargo, CargoRules.quantities(combined))?.let {
+                            panel.addPara(it, Misc.getNegativeHighlightColor(), 3f)
+                        }
                     }
                 }
             },
@@ -392,7 +400,7 @@ class LootDispatchDialog(
         doesNotFit()?.let { out += it }
         if (orphan == null) {
             val items = selection?.let { items(it, state.mode) }.orEmpty()
-            CacheRules.unaffordable(CacheCost.of(items.values.sum(), dispatchSettings), player.cargo, items)?.let { out += it }
+            CacheRules.unaffordable(CacheRules.cost(items), player.cargo, items)?.let { out += it }
         }
         if (selection != null && market != null) {
             val cost = tripCost(c, market.primaryEntity, state.mode)
@@ -444,8 +452,8 @@ class LootDispatchDialog(
             }
         }
         if (r == null && selection != null) {
-            val cost = CacheCost.of(items(selection, state.mode).values.sum(), dispatchSettings)
-            Text.para(info, PARAGRAPH, "dispatch.receipt.materials", CacheRules.describe(cost))
+            val cost = CacheRules.cost(items(selection, state.mode))
+            if (!cost.isEmpty) Text.para(info, PARAGRAPH, "dispatch.receipt.materials", CacheRules.describe(cost))
         }
 
         (warnings + problems).forEachIndexed { i, line ->
@@ -483,14 +491,14 @@ class LootDispatchDialog(
             val site = CacheRules.site(player)
             val blocked = (site as? CacheRules.Site.Unavailable)?.reason
                 ?: CacheRules.watched(player)
-                ?: CacheRules.unaffordable(CacheCost.of(items.values.sum(), dispatchSettings), player.cargo, items)
+                ?: CacheRules.unaffordable(CacheRules.cost(items), player.cargo, items)
             if (blocked != null) {
                 dialog.textPanel.addPara(blocked, Misc.getNegativeHighlightColor())
                 return showOptions()
             }
             val anchor = (site as CacheRules.Site.At).anchor
             val record = manager.book(items, anchor, c, market.id, check.mode, cost)
-            if (record != null) CacheRules.consume(CacheCost.of(record.manifestUnits().toFloat(), dispatchSettings), player.cargo)
+            if (record != null) CacheRules.consume(CacheRules.cost(record.manifest), player.cargo)
             record != null
         } else {
             manager.reassign(orphanId, c, market.id, check.mode, cost)
@@ -525,12 +533,14 @@ class LootDispatchDialog(
     /** What building the cache for [items] uses up, and what is missing once [items] have left the holds. */
     private fun showCacheCost(items: Map<CargoKey, Float>) {
         if (orphan != null) return
-        val cost = CacheCost.of(items.values.sum(), dispatchSettings)
+        val cost = CacheRules.cost(items)
+        val needed = CacheRules.MATERIALS.zip(CacheRules.quantities(cost).toList()).filter { it.second > 0 }
+        if (needed.isEmpty()) return
         val faction = Global.getSector().playerFaction
         // Without the "available" column, which would count the cargo about to be dispatched.
         Misc.showCost(
             dialog.textPanel, Text.get("dispatch.dialog.cacheCost"), false, faction.baseUIColor, faction.darkUIColor,
-            CacheRules.MATERIALS, CacheRules.quantities(cost),
+            needed.map { it.first }.toTypedArray(), needed.map { it.second }.toIntArray(),
         )
         CacheRules.unaffordable(cost, player.cargo, items)?.let { dialog.textPanel.addPara(it, Misc.getNegativeHighlightColor()) }
     }

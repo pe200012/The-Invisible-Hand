@@ -4,6 +4,7 @@ import theinvisiblehand.core.settings.DispatchSettings
 import theinvisiblehand.core.time.NEVER
 import java.io.Serializable
 import kotlin.math.ceil
+import kotlin.math.sqrt
 
 /** What the carrier does at its destination. */
 enum class DispatchMode {
@@ -194,14 +195,21 @@ sealed interface Reroute {
 
 /** What building a cache uses up. */
 data class CacheCost(val machinery: Int, val metals: Int, val supplies: Int) {
+    val isEmpty: Boolean get() = machinery <= 0 && metals <= 0 && supplies <= 0
+
     companion object {
-        /** The base cost, plus the per-hundred cost for every hundred units of cargo begun. */
-        fun of(units: Float, settings: DispatchSettings): CacheCost {
-            val hundreds = ceil(units / 100f).toInt().coerceAtLeast(0)
+        private const val REFERENCE_SPACE = 1000.0
+
+        /**
+         * Fixed machinery and base supplies, plus metals and extra supplies scaling with the square root
+         * of cargo [space] (referenced at 1,000 units of space).
+         */
+        fun of(space: Float, settings: DispatchSettings): CacheCost {
+            val scale = if (space > 0f) sqrt(space.toDouble() / REFERENCE_SPACE) else 0.0
             return CacheCost(
-                machinery = settings.cacheMachinery + hundreds * settings.cacheMachineryPer100,
-                metals = hundreds * settings.cacheMetalsPer100,
-                supplies = settings.cacheSupplies,
+                machinery = settings.cacheMachinery,
+                metals = ceil(settings.cacheMetalsPer1000 * scale).toInt(),
+                supplies = settings.cacheSupplies + ceil(settings.cacheSuppliesPer1000 * scale).toInt(),
             )
         }
     }

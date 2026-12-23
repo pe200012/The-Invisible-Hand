@@ -70,17 +70,17 @@ dispatch.requireCacheSite  (default: true)
 dispatch.requireUnseen  (default: true)
   Build Caches Unseen: No fleet other than your own may have your fleet on its sensors while you build a cache.
 
-dispatch.cacheMachinery  (default: 20)
+dispatch.cacheMachinery  (default: 15)
   Cache Heavy Machinery: Heavy machinery every cache uses up.
 
-dispatch.cacheSupplies  (default: 20)
-  Cache Supplies: Supplies every cache uses up.
+dispatch.cacheSupplies  (default: 15)
+  Cache Base Supplies: Base supplies every cache uses up.
 
-dispatch.cacheMachineryPer100  (default: 10)
-  Heavy Machinery per 100 Units: Heavy machinery added for every hundred units of cargo begun.
+dispatch.cacheMetalsPer1000  (default: 30)
+  Metals at 1,000 Space: Metals used at 1,000 units of cargo space; scales with the square root of cargo space.
 
-dispatch.cacheMetalsPer100  (default: 20)
-  Metals per 100 Units: Metals added for every hundred units of cargo begun.
+dispatch.cacheSuppliesPer1000  (default: 25)
+  Extra Supplies at 1,000 Space: Extra supplies used at 1,000 units of cargo space; scales with the square root of cargo space.
 
 dispatch.cacheLifetimeDays  (default: 120)
   Cache Lifetime (days): Days until salvagers empty a cache, or cargo a carrier left behind, that no carrier collected. 0 keeps it for good.

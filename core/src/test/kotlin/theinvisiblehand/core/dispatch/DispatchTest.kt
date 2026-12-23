@@ -125,11 +125,17 @@ class DispatchTest {
     }
 
     @Test
-    fun `a cache costs its base plus the per-hundred cost for every hundred units begun`() {
-        val settings = TIHSettings.DEFAULTS.dispatch.copy(cacheMachinery = 20, cacheSupplies = 15, cacheMachineryPer100 = 10, cacheMetalsPer100 = 20)
+    fun `a cache uses fixed machinery plus metals and supplies scaling with the square root of cargo space`() {
+        val settings = TIHSettings.DEFAULTS.dispatch
 
-        assertEquals(CacheCost(machinery = 20, metals = 0, supplies = 15), CacheCost.of(0f, settings))
-        assertEquals(CacheCost(machinery = 30, metals = 20, supplies = 15), CacheCost.of(100f, settings))
-        assertEquals(CacheCost(machinery = 40, metals = 40, supplies = 15), CacheCost.of(101f, settings))
+        assertEquals(CacheCost(machinery = 15, metals = 0, supplies = 15), CacheCost.of(0f, settings))
+        assertEquals(CacheCost(machinery = 15, metals = 22, supplies = 33), CacheCost.of(500f, settings))
+        assertEquals(CacheCost(machinery = 15, metals = 30, supplies = 40), CacheCost.of(1_000f, settings))
+        assertEquals(CacheCost(machinery = 15, metals = 60, supplies = 65), CacheCost.of(4_000f, settings))
+        assertEquals(CacheCost(machinery = 15, metals = 93, supplies = 92), CacheCost.of(9_472f, settings))
+        assertEquals(450f, CargoRoom(300f, 100f, 50f).totalSpace)
+
+        val free = settings.copy(cacheMachinery = 0, cacheSupplies = 0, cacheMetalsPer1000 = 0, cacheSuppliesPer1000 = 0)
+        assertTrue(CacheCost.of(5_000f, free).isEmpty)
     }
 }

@@ -135,7 +135,7 @@ class LootDispatchAbilityPlugin : BaseDurationAbility() {
         Text.para(tooltip, 10f, "dispatch.ability.charge", Text.days(spec.activationDays))
         Text.para(
             tooltip, 3f, "dispatch.ability.cost",
-            settings.cacheMachinery, settings.cacheSupplies, settings.cacheMachineryPer100, settings.cacheMetalsPer100,
+            settings.cacheMachinery, settings.cacheSupplies, settings.cacheMetalsPer1000, settings.cacheSuppliesPer1000,
         )
         if (settings.requireCacheSite) tooltip.addPara(Text.get("dispatch.ability.siteRule"), 3f)
         if (settings.requireUnseen) tooltip.addPara(Text.get("dispatch.ability.unseenRule"), 3f)
