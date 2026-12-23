@@ -50,21 +50,48 @@ object PlayerTreasury {
 
     fun credits(): Float = wallet().get()
 
-    /** Returns false, and changes nothing, when the player cannot pay [amount]. */
+    /**
+     * Returns false, and leaves the balance unchanged, when [amount] is non-finite, negative, exceeds
+     * available credits, or fails to produce an actual wallet deduction (e.g. Float precision loss).
+     */
     fun withdraw(amount: Float): Boolean {
         val wallet = wallet()
-        if (amount > wallet.get()) return false
-        wallet.subtract(amount)
+        return withdrawFrom(amount, read = { wallet.get() }, subtract = { wallet.subtract(it) }, add = { wallet.add(it) })
+    }
+
+    internal fun withdrawFrom(
+        amount: Float,
+        read: () -> Float,
+        subtract: (Float) -> Unit,
+        add: (Float) -> Unit,
+    ): Boolean {
+        if (!amount.isFinite() || amount < 0f) return false
+        if (amount == 0f) return true
+        val before = read()
+        if (!before.isFinite() || amount > before) return false
+        subtract(amount)
+        val after = read()
+        if (!after.isFinite()) {
+            return false
+        }
+        val paid = before - after
+        val tol = maxOf(0.5f, amount * 1e-4f)
+        if (paid <= 0f || kotlin.math.abs(paid - amount) > tol) {
+            if (paid > 0f) add(paid)
+            return false
+        }
         return true
     }
 
     fun deposit(amount: Float) {
+        if (!amount.isFinite() || amount <= 0f) return
         wallet().add(amount)
     }
 
     /** Takes [amount] even when the player has less; the rest becomes debt, as with the monthly upkeep. */
     fun charge(amount: Float) {
-        if (amount > 0f) wallet().subtract(amount)
+        if (!amount.isFinite() || amount <= 0f) return
+        wallet().subtract(amount)
     }
 }
 

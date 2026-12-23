@@ -16,6 +16,8 @@ import theinvisiblehand.core.dispatch.CargoKey
 import theinvisiblehand.core.dispatch.CargoRoom
 import theinvisiblehand.core.dispatch.DispatchMode
 import theinvisiblehand.core.dispatch.DispatchRules
+import theinvisiblehand.core.logistics.CarrierIdentity
+import theinvisiblehand.core.logistics.TowDisposition
 import theinvisiblehand.core.transfer.MilkRun
 import theinvisiblehand.core.transfer.PickupAction
 import theinvisiblehand.core.transfer.StandingKind
@@ -32,6 +34,7 @@ import theinvisiblehand.core.transfer.TransferStage
 import theinvisiblehand.dispatch.DispatchPricing
 import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.CargoRules
+import theinvisiblehand.game.DepositResult
 import theinvisiblehand.game.Economy
 import theinvisiblehand.game.Fleets
 import theinvisiblehand.game.Markets
@@ -126,7 +129,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
             order.stage == TransferStage.WAITING_FOR_GROUP -> end(order, END_CANCELLED)
             order.stage == TransferStage.WITH_PLAYER -> Unit
             !order.hasGoodsAboard() -> {
-                Fleets.byId(order.fleetId)?.let { release(it) }
+                Fleets.byId(order.fleetId)?.let { release(order, it) }
                 end(order, END_CANCELLED)
             }
             else -> order.stage = TransferStage.RETURNING
@@ -235,7 +238,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
                 if (order.hasGoodsAboard()) {
                     order.stage = TransferStage.DELIVERING
                 } else {
-                    Fleets.byId(order.fleetId)?.let { release(it) }
+                    Fleets.byId(order.fleetId)?.let { release(order, it) }
                     end(order, END_CANCELLED)
                 }
             }
@@ -336,7 +339,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
                     val eb = if (b == fleetOrigin) fleet else Markets.byId(b)?.primaryEntity
                     if (ea != null && eb != null) Misc.getDistanceLY(ea, eb) else UNREACHABLE_LY
                 }
-                val topUpNeed = if (s.kind == StandingKind.TOP_UP) s.topUpNeed(destinationHeld(s, destination)) else emptyMap()
+                val topUpNeed = if (s.kind == StandingKind.TOP_UP) s.topUpNeed(effectiveDestinationHeld(s, destination)) else emptyMap()
                 val ordered = if (s.kind == StandingKind.TOP_UP) {
                     MilkRun.planTopUpStops(fleetOrigin, runs.keys.map { it.id }, destination.id, topUpNeed, { stockById[it].orEmpty() }, distance)
                 } else {
@@ -417,9 +420,16 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         else -> Misc.getStorageCargo(destination)?.let { CargoRules.quantities(it) }.orEmpty()
     }
 
+    private fun effectiveDestinationHeld(s: StandingTransfer, destination: MarketAPI?): Map<CargoKey, Float> {
+        val held = destinationHeld(s, destination)
+        if (destination == null || s.kind != StandingKind.TOP_UP) return held
+        val inbound = TransferOrder.inTransitQuantities(orders.values, destination.id, s.intoStockpile)
+        return TransferOrder.withInTransit(held, inbound)
+    }
+
     private fun planRun(s: StandingTransfer, market: MarketAPI, destination: MarketAPI?): Run {
         val storage = Misc.getStorageCargo(market) ?: return Run(emptyMap(), emptyList())
-        val held = destinationHeld(s, destination)
+        val held = effectiveDestinationHeld(s, destination)
         val rules = DispatchRules(ModSettings.current.dispatch.protectedCommodities)
         val goods = s.plan(CargoRules.quantities(storage), held) { rules.allows(it, DispatchMode.SELL) }
         val ships = if (s.kind == StandingKind.GATHER && s.ships) {
@@ -489,6 +499,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
     override fun runWhilePaused(): Boolean = false
 
     private fun step(order: TransferOrder) {
+        if (order.pausedReason != null) return
         val fleet = Fleets.byId(order.fleetId) ?: return groupGone(order)
         if (order.stage == TransferStage.WAITING_FOR_GROUP) {
             when {
@@ -502,7 +513,11 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
             }
             return
         }
-        if (!NexBridge.holdsTransferTask(fleet)) return reassigned(order, fleet)
+        if (!CarrierIdentity.matchesFleet(order.carrierEpoch, fleet.id) ||
+            !NexBridge.holdsTransferTask(fleet, order.id, order.assignmentEpoch.takeIf { it > 0 })
+        ) {
+            return reassigned(order, fleet)
+        }
         Fleets.applySafetyFlags(fleet)
         // Delivered once the group reaches the player: following them costs nothing more.
         if (order.stage == TransferStage.WITH_PLAYER) order.trackingHyper = false else Hauls.trackTow(order, fleet)
@@ -520,7 +535,12 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         order.stage == TransferStage.WITH_PLAYER || order.stage == TransferStage.DELIVERING && order.destination == TransferDestination.PLAYER
 
     private fun start(order: TransferOrder, fleet: CampaignFleetAPI) {
-        if (!NexBridge.assignTransferTask(fleet, taskTimeLimit(), Text.get("xfer.activity.starting"))) return groupGone(order)
+        val epoch = AutoTradeManager.get().nextEpoch()
+        if (!NexBridge.assignTransferTask(fleet, taskTimeLimit(), Text.get("xfer.activity.starting"), order.id, epoch)) {
+            return groupGone(order)
+        }
+        order.assignmentEpoch = epoch
+        order.carrierEpoch = NexBridge.carrierEpoch(fleet, epoch)
         Fleets.applySafetyFlags(fleet)
         fleet.clearAssignments()
         order.stage = TransferStage.PICKING_UP
@@ -545,10 +565,16 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
 
     // --- picking up ----------------------------------------------------------------------------
 
-    private fun destinationHeld(order: TransferOrder): Map<CargoKey, Float> = when (order.destination) {
-        TransferDestination.STOCKPILE -> Stockpiles.market(order.destinationMarketId)?.let { Stockpiles.held(it) }.orEmpty()
-        TransferDestination.STORAGE -> storage(order.destinationMarketId)?.let { Misc.getStorageCargo(it) }?.let { CargoRules.quantities(it) }.orEmpty()
-        else -> emptyMap()
+    private fun destinationHeld(order: TransferOrder): Map<CargoKey, Float> {
+        val base = when (order.destination) {
+            TransferDestination.STOCKPILE -> Stockpiles.market(order.destinationMarketId)?.let { Stockpiles.held(it) }.orEmpty()
+            TransferDestination.STORAGE -> storage(order.destinationMarketId)?.let { Misc.getStorageCargo(it) }?.let { CargoRules.quantities(it) }.orEmpty()
+            else -> return emptyMap()
+        }
+        val destId = order.destinationMarketId ?: return base
+        val intoStockpile = order.destination == TransferDestination.STOCKPILE
+        val inbound = TransferOrder.inTransitQuantities(orders.values, destId, intoStockpile, excludeOrderId = order.id)
+        return TransferOrder.withInTransit(base, inbound)
     }
 
     private fun pickingUp(order: TransferOrder, fleet: CampaignFleetAPI) {
@@ -601,8 +627,11 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
                 if (!order.hasNextSource()) order.shipGone(ship.memberId)
                 continue
             }
+            if (!TowedShips.get().add(order.id, member, market.id, order.carrierEpoch)) {
+                order.shipGone(ship.memberId)
+                continue
+            }
             storage.mothballedShips.removeFleetMember(member)
-            TowedShips.get().add(order.id, member)
             order.shipTowed(member.id, market.id)
             towed += ship.name
         }
@@ -663,9 +692,12 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         order.clearCargoBySource()
         val ships = Hauls.ships(order)
         if (ships.isNotEmpty() && storage.mothballedShips == null) storage.initMothballedShips(Global.getSector().playerFaction.id)
+        val existingIds = storage.mothballedShips?.membersListCopy?.map { it.id }?.toMutableSet() ?: HashSet()
         for (member in ships) {
-            TowedShips.get().remove(order.id, member)
+            if (!Hauls.canAddShipToStorage(existingIds, member.id)) continue
+            if (!TowedShips.get().remove(order.id, member, TowDisposition.RETURNED)) continue
             storage.mothballedShips.addFleetMember(member)
+            existingIds += member.id
             order.shipReturned(member.id)
         }
         if (units > 0 || ships.isNotEmpty()) order.recordReturnedTo(market.name)
@@ -713,9 +745,12 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         val shipIds = order.shipsToReturnAt(market.id, includeOrphaned, isAccessible)
         val ships = Hauls.ships(order).filter { it.id in shipIds }
         if (ships.isNotEmpty() && storage.mothballedShips == null) storage.initMothballedShips(Global.getSector().playerFaction.id)
+        val existingIds = storage.mothballedShips?.membersListCopy?.map { it.id }?.toMutableSet() ?: HashSet()
         for (member in ships) {
-            TowedShips.get().remove(order.id, member)
+            if (!Hauls.canAddShipToStorage(existingIds, member.id)) continue
+            if (!TowedShips.get().remove(order.id, member, TowDisposition.RETURNED)) continue
             storage.mothballedShips.addFleetMember(member)
+            existingIds += member.id
             order.shipReturned(member.id)
         }
         val movedUnits = units.toInt()
@@ -747,8 +782,15 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         if (Stockpiles.awaitingUpdate(market)) return
         val fee = Hauls.chargeTow(order)
         Hauls.reconcile(order, fleet)
-        val units = Stockpiles.deliver(order.manifest, fleet, market)
+        val outcome = Stockpiles.deliver(order.manifest, fleet, market)
+        val units = outcome.units
         order.syncCargoBySourceWithManifest()
+        if (outcome.status != DepositResult.DELIVERED) {
+            order.pausedReason = "ltv_deposit_unknown:${market.id}"
+            log.error("Transfer ${order.id}: stockpile deposit status=${outcome.status} at ${market.id}; pausing to avoid duplicate deposit.")
+            notify(order, "xfer.notify.pausedTitle") { Text.line(this, "xfer.notify.paused", emptyList()) }
+            return
+        }
         if (units == 0 && order.hasGoodsAboard()) {
             order.closeAll(TransferShortfall.UNSOLD)
             order.returnAboard(TransferShortfall.UNSOLD)
@@ -832,6 +874,11 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         order.revenue += sale.revenue
         order.unitsSold += sale.units
         order.trips++
+        if (sale.reportUnknown) {
+            order.pausedReason = "external_unknown:sell:${market.id}"
+            notify(order, "xfer.notify.pausedTitle") { Text.line(this, "xfer.notify.paused", emptyList()) }
+            return
+        }
         if (order.manifest.isNotEmpty()) order.markUnsold()
         val more = !order.stopAfterDelivery && order.hasMoreToMove() && hasAvailableSource(order)
         notify(order, if (more) "xfer.notify.soldTripTitle" else "xfer.notify.soldTitle") {
@@ -936,12 +983,34 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
 
     // --- endings -------------------------------------------------------------------------------
 
-    /** The player gave the group other orders: what it carries goes into the storage nearest to it. */
+    /**
+     * The player gave the group other orders: when alive, controllable and carrying cargo, fly back to
+     * source/authorized storage ([TransferStage.RETURNING]) instead of teleporting cargo.
+     */
     private fun reassigned(order: TransferOrder, fleet: CampaignFleetAPI) {
-        Fleets.clearSafetyFlags(fleet)
         order.closeAll(TransferShortfall.CANCELLED)
-        val put = Hauls.putAway(order, fleet, readyShips = false) { order.shipDelivered(it.id) }
-        order.clearCargoBySource()
+        if (!order.returnReassigned && order.hasGoodsAboard() && Hauls.canFly(fleet)) {
+            val pending = order.pendingReturnSources()
+            val target = pending.mapNotNull { storage(it) }.minByOrNull { Misc.getDistanceLY(fleet, it.primaryEntity) }
+                ?: storage(order.sourceMarketId)
+                ?: DispatchPricing.nearestStorage(fleet)
+            val epoch = AutoTradeManager.get().nextEpoch()
+            if (target != null && NexBridge.assignTransferTask(fleet, taskTimeLimit(), Text.format("xfer.activity.returning", target.name), order.id, epoch)) {
+                order.returnReassigned = true
+                order.assignmentEpoch = epoch
+                order.carrierEpoch = NexBridge.carrierEpoch(fleet, epoch)
+                order.stage = TransferStage.RETURNING
+                Fleets.applySafetyFlags(fleet)
+                fleet.clearAssignments()
+                notify(order, "xfer.notify.stoppedTitle") {
+                    Text.line(this, "xfer.notify.returningReassigned", listOf(fleet.name to hl()))
+                }
+                return
+            }
+        }
+        Fleets.clearSafetyFlags(fleet)
+        val put = if (Hauls.canFly(fleet)) null else Hauls.putAway(order, fleet, readyShips = false) { order.shipDelivered(it.id) }
+        if (!Hauls.canFly(fleet)) order.clearCargoBySource()
         notify(order, "xfer.notify.stoppedTitle") {
             Text.line(this, "xfer.notify.reassigned", listOf(fleet.name to hl()))
             put?.let { putAway(it) }
@@ -961,13 +1030,16 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
     }
 
     private fun MessageIntel.putAway(put: Hauls.PutAway) {
-        Text.line(this, "xfer.notify.putAwayAt", listOf((put.storage ?: Text.get("proc.intel.toYou")) to hl()))
+        if (put.storage != null || put.units > 0 || put.ships > 0) {
+            Text.line(this, "xfer.notify.putAwayAt", listOf((put.storage ?: Text.get("proc.intel.toYou")) to hl()))
+        }
+        if (put.retainedShips > 0) Text.line(this, "proc.notify.retainedShips", listOf(put.retainedShips to hl()))
         if (put.fee > 0f) Text.line(this, "proc.notify.putAwayFee", listOf(Text.credits(put.fee) to hl()))
     }
 
     /**
      * After an error: a group carrying something brings it back to the source; otherwise the transfer ends,
-     * with anything aboard put away as for a reassigned group.
+     * with anything aboard put away only when unflyable.
      */
     private fun recover(order: TransferOrder) {
         val fleet = Fleets.byId(order.fleetId)
@@ -976,27 +1048,24 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
             if (order.stage == TransferStage.DELIVERING || (order.stage == TransferStage.PICKING_UP && order.destination != TransferDestination.SELL)) {
                 order.returnAboard(TransferShortfall.CANCELLED)
             }
-            if (fleet != null && order.hasGoodsAboard() && order.stage != TransferStage.RETURNING) {
+            if (Hauls.canFly(fleet) && order.hasGoodsAboard() && order.stage != TransferStage.RETURNING) {
                 order.stage = TransferStage.RETURNING
                 return
             }
             Hauls.putAway(order, fleet, readyShips = false) { order.shipDelivered(it.id) }
             // A group still selling its trade cargo never left auto-trade.
-            if (order.stage != TransferStage.WAITING_FOR_GROUP) fleet?.let { release(it) }
+            if (order.stage != TransferStage.WAITING_FOR_GROUP) fleet?.let { release(order, it) }
             end(order, END_FAILED)
         } catch (e: RuntimeException) {
-            log.error("Transfer ${order.id} could not be recovered", e)
-            orders.remove(order.id)
+            log.error("Transfer ${order.id} could not be recovered; pausing order.", e)
+            order.pausedReason = "recovery_failed"
             runCatching { Hauls.markForPlayer(fleet, false) }
-            runCatching { Hauls.putAway(order, fleet, readyShips = false) }
-            if (order.stage != TransferStage.WAITING_FOR_GROUP) runCatching { fleet?.let { release(it) } }
-            runCatching { TransferIntel.end(order, END_FAILED) }
-            runCatching { standing(order.standingId)?.let { runEnded(it, order, END_FAILED) } }
+            runCatching { notify(order, "xfer.notify.pausedTitle") { Text.line(this, "xfer.notify.paused", emptyList()) } }
         }
     }
 
     private fun finish(order: TransferOrder, fleet: CampaignFleetAPI, key: String) {
-        release(fleet)
+        release(order, fleet)
         end(order, key)
     }
 
@@ -1008,8 +1077,8 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
     }
 
     /** The group's work is done: it resumes auto-trading, or its previous order, or waits at a market. */
-    private fun release(fleet: CampaignFleetAPI) {
-        if (!NexBridge.holdsTransferTask(fleet)) return Fleets.clearSafetyFlags(fleet)
+    private fun release(order: TransferOrder, fleet: CampaignFleetAPI) {
+        if (!NexBridge.holdsTransferTask(fleet, order.id, order.assignmentEpoch.takeIf { it > 0 })) return Fleets.clearSafetyFlags(fleet)
         fleet.clearAssignments()
         if (AutoTradeManager.get().resume(fleet)) return
         Fleets.clearSafetyFlags(fleet)

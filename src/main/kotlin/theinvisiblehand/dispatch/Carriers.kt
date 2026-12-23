@@ -92,9 +92,10 @@ sealed class Carrier {
         override val name: String get() = fleet.name
         override val feeRate: Float = 0f
         val trading: Boolean get() = AutoTradeManager.get().isTrading(fleet.id)
+        val carryingTradeCargo: Boolean get() = Logistics.sellingTradeCargo(fleet)
 
         override fun isAvailable(): Boolean =
-            fleet.isAlive && Logistics.isFree(fleet)
+            fleet.isAlive && Logistics.canAcceptDispatch(fleet)
 
         override fun daysTo(pickup: SectorEntityToken): Float = TravelTime.days(fleet, fleet, pickup)
 
@@ -102,13 +103,18 @@ sealed class Carrier {
     }
 
     companion object {
-        /** Carriers that could collect at [pickup]: a courier from the nearest market, then the player's free task groups. */
-        fun available(pickup: SectorEntityToken): List<Carrier> {
+        /**
+         * Carriers that could collect at [pickup]: a courier from the nearest market (reusing [cachedCourier]
+         * within one dialog session so players cannot re-roll freighter hulls), then player task groups.
+         * Trading groups carrying auto-trade cargo are listed as unavailable with a clear explanation rather
+         * than hijacked.
+         */
+        fun available(pickup: SectorEntityToken, cachedCourier: Courier? = null): List<Carrier> {
             val out = ArrayList<Carrier>()
-            courier(pickup)?.let { out += it }
+            (cachedCourier ?: courier(pickup))?.let { out += it }
             val useTrading = ModSettings.current.dispatch.useTradingTaskGroups
             for (fleet in NexBridge.playerTaskGroups()) {
-                if (Logistics.busy(fleet.id)) continue
+                if (Logistics.busy(fleet.id) || !NexBridge.mayInterrupt(fleet)) continue
                 if (!useTrading && AutoTradeManager.get().isTrading(fleet.id)) continue
                 out += TaskGroup(fleet)
             }

@@ -13,6 +13,7 @@ import exerelin.campaign.intel.specialforces.SpecialForcesRouteAI.TaskType
 import exerelin.utilities.NexConfig
 import exerelin.utilities.NexUtilsFleet
 import theinvisiblehand.AutoTradeTask
+import theinvisiblehand.core.logistics.CarrierIdentity
 import theinvisiblehand.dispatch.LootHaulTask
 import theinvisiblehand.procurement.ProcurementTask
 import theinvisiblehand.transfer.TransferTask
@@ -61,41 +62,110 @@ object NexBridge {
         }.getOrNull()
     }
 
-    /** True while the group's current Nexerelin task is ours, i.e. the player has not given it another order. */
-    fun holdsAutoTradeTask(fleet: CampaignFleetAPI): Boolean = currentTask(fleet) is AutoTradeTask
+    /** Builds a generation token (`groupId|fleetId|epoch`) tying an order to this specific fleet entity. */
+    fun carrierEpoch(fleet: CampaignFleetAPI, epoch: Int): String =
+        CarrierIdentity.format((intel(fleet) as? PlayerSpecialForcesIntel)?.id ?: fleet.id, fleet.id, epoch)
 
-    /** True while the group carries a loot dispatch and the player has not given it another order. */
-    fun holdsHaulTask(fleet: CampaignFleetAPI): Boolean = currentTask(fleet) is LootHaulTask
+    /** True while the group's current Nexerelin task is ours and matches the optional [orderId]/[assignmentEpoch] token. */
+    fun holdsAutoTradeTask(fleet: CampaignFleetAPI, orderId: String? = null, assignmentEpoch: Int? = null): Boolean {
+        val task = currentTask(fleet) as? AutoTradeTask ?: return false
+        return CarrierIdentity.matchesToken(task.orderId, task.assignmentEpoch, orderId, assignmentEpoch)
+    }
 
-    /** True while the group works on a procurement order and the player has not given it another order. */
-    fun holdsProcurementTask(fleet: CampaignFleetAPI): Boolean = currentTask(fleet) is ProcurementTask
+    /** True while the group carries a loot dispatch and matches the optional [orderId]/[assignmentEpoch] token. */
+    fun holdsHaulTask(fleet: CampaignFleetAPI, orderId: String? = null, assignmentEpoch: Int? = null): Boolean {
+        val task = currentTask(fleet) as? LootHaulTask ?: return false
+        return CarrierIdentity.matchesToken(task.orderId, task.assignmentEpoch, orderId, assignmentEpoch)
+    }
 
-    /** True while the group works on a storage transfer and the player has not given it another order. */
-    fun holdsTransferTask(fleet: CampaignFleetAPI): Boolean = currentTask(fleet) is TransferTask
+    /** True while the group works on a procurement order and matches the optional [orderId]/[assignmentEpoch] token. */
+    fun holdsProcurementTask(fleet: CampaignFleetAPI, orderId: String? = null, assignmentEpoch: Int? = null): Boolean {
+        val task = currentTask(fleet) as? ProcurementTask ?: return false
+        return CarrierIdentity.matchesToken(task.orderId, task.assignmentEpoch, orderId, assignmentEpoch)
+    }
+
+    /** True while the group works on a storage transfer and matches the optional [orderId]/[assignmentEpoch] token. */
+    fun holdsTransferTask(fleet: CampaignFleetAPI, orderId: String? = null, assignmentEpoch: Int? = null): Boolean {
+        val task = currentTask(fleet) as? TransferTask ?: return false
+        return CarrierIdentity.matchesToken(task.orderId, task.assignmentEpoch, orderId, assignmentEpoch)
+    }
 
     /**
      * Gives the group a task that Nexerelin never expires or replaces on its own (v1 behaviour: a
      * WAIT_ORBIT task with a very long time). Returns false when the fleet is not a task group.
      */
-    fun assignAutoTradeTask(fleet: CampaignFleetAPI, timeLimitDays: Float, statusText: String): Boolean {
+    fun assignAutoTradeTask(
+        fleet: CampaignFleetAPI,
+        timeLimitDays: Float,
+        statusText: String,
+        orderId: String? = null,
+        assignmentEpoch: Int = 0,
+    ): Boolean {
         val task = AutoTradeTask(100f).apply {
             tradeActionText = statusText
+            this.orderId = orderId
+            this.assignmentEpoch = assignmentEpoch
             params[TASK_MARKER] = true
         }
         return assign(fleet, task, timeLimitDays)
     }
 
     /** Like [assignAutoTradeTask], for carrying a loot dispatch; the group's current order is kept for [endHaul]. */
-    fun assignHaulTask(fleet: CampaignFleetAPI, timeLimitDays: Float, statusText: String): Boolean =
-        assign(fleet, LootHaulTask(100f).apply { actionText = statusText; previousTask = previousOrder(fleet) }, timeLimitDays)
+    fun assignHaulTask(
+        fleet: CampaignFleetAPI,
+        timeLimitDays: Float,
+        statusText: String,
+        orderId: String? = null,
+        assignmentEpoch: Int = 0,
+    ): Boolean =
+        assign(
+            fleet,
+            LootHaulTask(100f).apply {
+                actionText = statusText
+                previousTask = previousOrder(fleet)
+                this.orderId = orderId
+                this.assignmentEpoch = assignmentEpoch
+            },
+            timeLimitDays,
+        )
 
     /** Like [assignHaulTask], for a procurement order. */
-    fun assignProcurementTask(fleet: CampaignFleetAPI, timeLimitDays: Float, statusText: String): Boolean =
-        assign(fleet, ProcurementTask(100f).apply { actionText = statusText; previousTask = previousOrder(fleet) }, timeLimitDays)
+    fun assignProcurementTask(
+        fleet: CampaignFleetAPI,
+        timeLimitDays: Float,
+        statusText: String,
+        orderId: String? = null,
+        assignmentEpoch: Int = 0,
+    ): Boolean =
+        assign(
+            fleet,
+            ProcurementTask(100f).apply {
+                actionText = statusText
+                previousTask = previousOrder(fleet)
+                this.orderId = orderId
+                this.assignmentEpoch = assignmentEpoch
+            },
+            timeLimitDays,
+        )
 
     /** Like [assignHaulTask], for a storage transfer. */
-    fun assignTransferTask(fleet: CampaignFleetAPI, timeLimitDays: Float, statusText: String): Boolean =
-        assign(fleet, TransferTask(100f).apply { actionText = statusText; previousTask = previousOrder(fleet) }, timeLimitDays)
+    fun assignTransferTask(
+        fleet: CampaignFleetAPI,
+        timeLimitDays: Float,
+        statusText: String,
+        orderId: String? = null,
+        assignmentEpoch: Int = 0,
+    ): Boolean =
+        assign(
+            fleet,
+            TransferTask(100f).apply {
+                actionText = statusText
+                previousTask = previousOrder(fleet)
+                this.orderId = orderId
+                this.assignmentEpoch = assignmentEpoch
+            },
+            timeLimitDays,
+        )
 
     private fun isOurs(task: SpecialForcesTask?): Boolean =
         task is AutoTradeTask || task is LootHaulTask || task is ProcurementTask || task is TransferTask

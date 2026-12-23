@@ -6,6 +6,7 @@ import com.fs.starfarer.api.campaign.econ.MarketAPI
 import com.fs.starfarer.api.campaign.econ.PriceVariability
 import theinvisiblehand.core.dispatch.CargoKey
 import theinvisiblehand.core.dispatch.CargoKind
+import theinvisiblehand.game.DepositResult
 import theinvisiblehand.game.MarketEconomy
 import theinvisiblehand.game.MarketStock
 import theinvisiblehand.game.VanillaEconomy
@@ -62,7 +63,9 @@ private class LtvEconomy : MarketEconomy {
 
     override fun canDeposit(market: MarketAPI, id: String) = cell(market, id) != null
 
-    override fun reportDeposit(transaction: PlayerMarketTransaction) {
+    override fun reportDeposit(transaction: PlayerMarketTransaction): DepositResult {
+        if (engine() == null) return DepositResult.UNAVAILABLE
         transaction.submarket.plugin.reportPlayerMarketTransaction(transaction)
+        return DepositResult.DELIVERED
     }
 }

@@ -21,6 +21,7 @@ import theinvisiblehand.autotrade.AutoTradeManager
 import theinvisiblehand.config.ModSettings
 import theinvisiblehand.core.dispatch.CargoKey
 import theinvisiblehand.core.dispatch.CargoRoom
+import theinvisiblehand.core.logistics.CarrierIdentity
 import theinvisiblehand.core.procurement.Delivery
 import theinvisiblehand.core.procurement.OrderLine
 import theinvisiblehand.core.procurement.OrderStage
@@ -151,10 +152,20 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         when {
             order.stage == OrderStage.WAITING_FOR_GROUP -> end(order, END_CANCELLED)
             !order.hasGoodsAboard() -> {
-                fleet?.let { release(it) }
+                fleet?.let { release(order, it) }
                 end(order, END_CANCELLED)
             }
-            order.stage == OrderStage.BUYING -> order.stage = OrderStage.DELIVERING
+            order.stage == OrderStage.BUYING || order.stage == OrderStage.WITH_PLAYER -> {
+                val returnStorage = Markets.byId(order.storageMarketId)?.takeIf { Misc.playerHasStorageAccess(it) }
+                    ?: fleet?.let { DispatchPricing.nearestStorage(it) }
+                if (returnStorage != null && Hauls.canFly(fleet)) {
+                    order.delivery = Delivery.STORAGE
+                    order.storageMarketId = returnStorage.id
+                    order.stage = OrderStage.RETURNING
+                } else {
+                    order.stage = OrderStage.DELIVERING
+                }
+            }
         }
     }
 
@@ -207,7 +218,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
     /** Lets a group with nothing left aboard go. */
     fun dismiss(orderId: String) {
         val order = orders[orderId]?.takeIf { !it.hasGoodsAboard() } ?: return
-        Fleets.byId(order.fleetId)?.let { release(it) }
+        Fleets.byId(order.fleetId)?.let { release(order, it) }
         end(order, END_DELIVERED)
     }
 
@@ -233,6 +244,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
     override fun runWhilePaused(): Boolean = false
 
     private fun step(order: ProcurementOrder) {
+        if (order.pausedReason != null) return
         val fleet = Fleets.byId(order.fleetId) ?: return groupGone(order)
         if (order.stage == OrderStage.WAITING_FOR_GROUP) {
             when {
@@ -246,7 +258,11 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
             }
             return
         }
-        if (!NexBridge.holdsProcurementTask(fleet)) return reassigned(order, fleet)
+        if (!CarrierIdentity.matchesFleet(order.carrierEpoch, fleet.id) ||
+            !NexBridge.holdsProcurementTask(fleet, order.id, order.assignmentEpoch.takeIf { it > 0 })
+        ) {
+            return reassigned(order, fleet)
+        }
         Fleets.applySafetyFlags(fleet)
         trackTow(order, fleet)
         when (order.stage) {
@@ -254,6 +270,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
             OrderStage.BUYING -> buying(order, fleet)
             OrderStage.DELIVERING -> delivering(order, fleet)
             OrderStage.WITH_PLAYER -> withPlayer(order, fleet)
+            OrderStage.RETURNING -> returning(order, fleet)
         }
         if (orders.containsKey(order.id)) Hauls.markForPlayer(fleet, comesToPlayer(order))
     }
@@ -262,7 +279,12 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         order.stage == OrderStage.WITH_PLAYER || order.stage == OrderStage.DELIVERING && order.delivery == Delivery.PLAYER
 
     private fun start(order: ProcurementOrder, fleet: CampaignFleetAPI, route: PlannedRoute?) {
-        if (!NexBridge.assignProcurementTask(fleet, taskTimeLimit(), Text.get("proc.activity.starting"))) return groupGone(order)
+        val epoch = AutoTradeManager.get().nextEpoch()
+        if (!NexBridge.assignProcurementTask(fleet, taskTimeLimit(), Text.get("proc.activity.starting"), order.id, epoch)) {
+            return groupGone(order)
+        }
+        order.assignmentEpoch = epoch
+        order.carrierEpoch = NexBridge.carrierEpoch(fleet, epoch)
         Fleets.applySafetyFlags(fleet)
         fleet.clearAssignments()
         order.stage = OrderStage.BUYING
@@ -310,11 +332,34 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
     private fun toDelivery(order: ProcurementOrder, fleet: CampaignFleetAPI) {
         order.stops.clear()
         if (!order.hasGoodsAboard()) {
-            release(fleet)
+            release(order, fleet)
             notify(order, "proc.notify.nothingTitle") { Text.line(this, "proc.notify.nothing", listOf(fleet.name to hl())) }
             return end(order, END_NOTHING)
         }
         order.stage = OrderStage.DELIVERING
+    }
+
+    private fun returning(order: ProcurementOrder, fleet: CampaignFleetAPI) {
+        val market = Markets.byId(order.storageMarketId)?.takeIf { it.primaryEntity != null && Misc.playerHasStorageAccess(it) }
+            ?: DispatchPricing.nearestStorage(fleet)
+        if (market == null) {
+            order.delivery = Delivery.PLAYER
+            order.stage = OrderStage.DELIVERING
+            return
+        }
+        val entity = market.primaryEntity
+        go(fleet, entity, Text.format("proc.activity.returning", market.name))
+        if (!Fleets.arrived(fleet, entity, ARRIVAL_DISTANCE)) return
+        val fee = Hauls.chargeTow(order)
+        val unloaded = Hauls.unload(order, fleet, market, readyShips = true)
+        notify(order, "proc.notify.storedTitle") {
+            Text.line(this, "proc.notify.stored", listOf(market.name to (market.textColorForFactionOrPlanet ?: hl())))
+            if (unloaded.units > 0) Text.line(this, "proc.notify.storedGoods", listOf(Counts.units(unloaded.units) to hl()))
+            if (unloaded.ships.isNotEmpty()) Text.line(this, "proc.notify.storedShips", listOf(Counts.ships(unloaded.ships.size) to hl()))
+            if (fee > 0f) Text.line(this, "proc.notify.towFee", listOf(Text.credits(fee) to hl()))
+        }
+        release(order, fleet)
+        end(order, if (order.returnReassigned) END_REASSIGNED else END_CANCELLED)
     }
 
     private fun delivering(order: ProcurementOrder, fleet: CampaignFleetAPI) {
@@ -343,7 +388,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
             if (ships.isNotEmpty()) Text.line(this, "proc.notify.storedShips", listOf(Counts.ships(ships.size) to hl()))
             if (fee > 0f) Text.line(this, "proc.notify.towFee", listOf(Text.credits(fee) to hl()))
         }
-        release(fleet)
+        release(order, fleet)
         end(order, END_DELIVERED)
     }
 
@@ -380,7 +425,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
 
     private fun finishIfEmpty(order: ProcurementOrder, fleet: CampaignFleetAPI) {
         if (order.hasGoodsAboard()) return
-        release(fleet)
+        release(order, fleet)
         end(order, END_DELIVERED)
     }
 
@@ -411,7 +456,14 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
             }
             if (why != null) failed[line.name] = why
         }
-        for (receipt in receipts.values) report(market, receipt)
+        var reportFailed = false
+        for (receipt in receipts.values) {
+            if (report(market, receipt) == TradeBooks.ReportResult.PLUGIN_FAILED) reportFailed = true
+        }
+        if (reportFailed) {
+            order.pausedReason = "external_unknown:buy:${market.id}"
+            notify(order, "proc.notify.pausedTitle") { Text.line(this, "proc.notify.paused", emptyList()) }
+        }
         val bought = order.purchases.subList(before, order.purchases.size).toList()
         if (bought.isEmpty() && failed.isEmpty()) return
         notify(order, "proc.notify.boughtTitle") {
@@ -483,14 +535,23 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
             }
             val type = CargoRules.itemType(key.kind)
             val data = CargoRules.itemData(key)
-            sub.cargo.removeItems(type, data, quantity.toFloat())
+            val removed = CargoRules.removeActual(sub.cargo, key, quantity.toFloat())
             sub.cargo.removeEmptyStacks()
-            fleet.cargo.addItems(type, data, quantity.toFloat())
+            val actualQuantity = removed.toInt()
+            if (actualQuantity <= 0) {
+                PlayerTreasury.deposit(cost)
+                why = Shortfall.SOLD_OUT
+                continue
+            }
+            val actualCost = if (actualQuantity == quantity) cost else price(actualQuantity)
+            if (cost > actualCost) PlayerTreasury.deposit(cost - actualCost)
+            fleet.cargo.addItems(type, data, actualQuantity.toFloat())
             val receipt = receipts.getOrPut(sub.specId) { Receipt(sub) }
-            receipt.bought.addItems(type, data, quantity.toFloat())
-            receipt.total += cost
-            order.recordPurchase(line, quantity, cost, market.name, CampaignClock.now(), sub.blackMarket)
-            left -= quantity
+            receipt.bought.addItems(type, data, actualQuantity.toFloat())
+            receipt.total += actualCost
+            order.recordPurchase(line, actualQuantity, actualCost, market.name, CampaignClock.now(), sub.blackMarket)
+            left -= actualQuantity
+            if (actualQuantity < quantity) why = Shortfall.SOLD_OUT
         }
         if (left <= 0) return null
         // Too little room or money now will not be better at the next market; a sold-out or dearer market may be.
@@ -544,9 +605,13 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
             order.drop(line, line.open, Shortfall.UNAFFORDABLE)
             return Shortfall.UNAFFORDABLE
         }
+        if (!TowedShips.get().add(order.id, member, market.id, order.carrierEpoch)) {
+            PlayerTreasury.deposit(price)
+            order.drop(line, line.open, Shortfall.SOLD_OUT)
+            return Shortfall.SOLD_OUT
+        }
         if (member.id != line.itemId) line.replaceShip(member.id, market.id, member.fuelUse, Stock.shipName(member))
         sub.cargo.mothballedShips.removeFleetMember(member)
-        TowedShips.get().add(order.id, member)
         receipts.getOrPut(sub.specId) { Receipt(sub) }.let {
             it.ships += ShipSaleInfo(member, price)
             it.total += price
@@ -556,14 +621,15 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
     }
 
     /** Tells the market and the sector's listeners, as the game's trade screen does after the player buys. */
-    private fun report(market: MarketAPI, receipt: Receipt) {
+    private fun report(market: MarketAPI, receipt: Receipt): TradeBooks.ReportResult {
         val transaction = PlayerMarketTransaction(market, receipt.sub, CoreUITradeMode.OPEN)
         transaction.creditValue = -receipt.total
         transaction.bought = receipt.bought
         transaction.shipsBought.addAll(receipt.ships)
-        TradeBooks.report(transaction)
+        val result = TradeBooks.report(transaction)
         val venueName = if (receipt.sub.blackMarket) "black" else receipt.sub.specId
-        log.info("Procurement purchase ${StarsectorTradeMarkets.diagTag(market.id)} venue=$venueName paid=${Math.round(receipt.total)} ships=${receipt.ships.size}")
+        log.info("Procurement purchase ${StarsectorTradeMarkets.diagTag(market.id)} venue=$venueName paid=${Math.round(receipt.total)} ships=${receipt.ships.size} report=$result")
+        return result
     }
 
     // --- towing --------------------------------------------------------------------------------
@@ -576,10 +642,33 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
 
     // --- endings -------------------------------------------------------------------------------
 
-    /** The player gave the group other orders: what it carries goes into the storage nearest to it. */
+    /**
+     * The player gave the group other orders: when the fleet is alive and controllable and carries cargo,
+     * fly back to an authorized storage physically ([OrderStage.RETURNING]) instead of teleporting cargo.
+     */
     private fun reassigned(order: ProcurementOrder, fleet: CampaignFleetAPI) {
+        order.closeAll(Shortfall.CANCELLED)
+        if (!order.returnReassigned && order.hasGoodsAboard() && Hauls.canFly(fleet)) {
+            val target = Markets.byId(order.storageMarketId)?.takeIf { it.primaryEntity != null && Misc.playerHasStorageAccess(it) }
+                ?: DispatchPricing.nearestStorage(fleet)
+            val epoch = AutoTradeManager.get().nextEpoch()
+            if (target != null && NexBridge.assignProcurementTask(fleet, taskTimeLimit(), Text.format("proc.activity.returning", target.name), order.id, epoch)) {
+                order.returnReassigned = true
+                order.assignmentEpoch = epoch
+                order.carrierEpoch = NexBridge.carrierEpoch(fleet, epoch)
+                order.delivery = Delivery.STORAGE
+                order.storageMarketId = target.id
+                order.stage = OrderStage.RETURNING
+                Fleets.applySafetyFlags(fleet)
+                fleet.clearAssignments()
+                notify(order, "proc.notify.reassignedTitle") {
+                    Text.line(this, "proc.notify.returningReassigned", listOf(fleet.name to hl()))
+                }
+                return
+            }
+        }
         Fleets.clearSafetyFlags(fleet)
-        val put = Hauls.putAway(order, fleet, readyShips = true)
+        val put = if (Hauls.canFly(fleet)) null else Hauls.putAway(order, fleet, readyShips = true)
         notify(order, "proc.notify.reassignedTitle") {
             Text.line(this, "proc.notify.reassigned", listOf(fleet.name to hl()))
             put?.let { putAway(it) }
@@ -597,13 +686,16 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
     }
 
     private fun MessageIntel.putAway(put: Hauls.PutAway) {
-        Text.line(this, "proc.notify.shipsStoredAt", listOf((put.storage ?: Text.get("proc.intel.toYou")) to hl()))
+        if (put.storage != null || put.units > 0 || put.ships > 0) {
+            Text.line(this, "proc.notify.shipsStoredAt", listOf((put.storage ?: Text.get("proc.intel.toYou")) to hl()))
+        }
+        if (put.retainedShips > 0) Text.line(this, "proc.notify.retainedShips", listOf(put.retainedShips to hl()))
         if (put.fee > 0f) Text.line(this, "proc.notify.putAwayFee", listOf(Text.credits(put.fee) to hl()))
     }
 
     /**
      * After an error: a group still buying stops and delivers what it has. A delivery that failed ends the
-     * order, with the towed ships in storage and the goods left aboard the group.
+     * order, with the towed ships in storage (or retained in custody) and the goods left aboard or put away.
      */
     private fun recover(order: ProcurementOrder) {
         val fleet = Fleets.byId(order.fleetId)
@@ -613,17 +705,25 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
                 order.stage = OrderStage.DELIVERING
                 return
             }
+            if (Hauls.canFly(fleet) && order.hasGoodsAboard() && order.stage != OrderStage.RETURNING) {
+                val target = Markets.byId(order.storageMarketId)?.takeIf { it.primaryEntity != null && Misc.playerHasStorageAccess(it) }
+                    ?: DispatchPricing.nearestStorage(fleet!!)
+                if (target != null) {
+                    order.delivery = Delivery.STORAGE
+                    order.storageMarketId = target.id
+                    order.stage = OrderStage.RETURNING
+                    return
+                }
+            }
             Hauls.putAway(order, fleet, readyShips = true)
             // A group still selling its trade cargo never left auto-trade.
-            if (order.stage != OrderStage.WAITING_FOR_GROUP) fleet?.let { release(it) }
+            if (order.stage != OrderStage.WAITING_FOR_GROUP) fleet?.let { release(order, it) }
             end(order, END_FAILED)
         } catch (e: RuntimeException) {
-            log.error("Procurement order ${order.id} could not be recovered", e)
-            orders.remove(order.id)
+            log.error("Procurement order ${order.id} could not be recovered; pausing order.", e)
+            order.pausedReason = "recovery_failed"
             runCatching { Hauls.markForPlayer(fleet, false) }
-            runCatching { Hauls.putAway(order, fleet, readyShips = true) }
-            if (order.stage != OrderStage.WAITING_FOR_GROUP) runCatching { fleet?.let { release(it) } }
-            runCatching { ProcurementIntel.end(order, END_FAILED) }
+            runCatching { notify(order, "proc.notify.pausedTitle") { Text.line(this, "proc.notify.paused", emptyList()) } }
         }
     }
 
@@ -634,8 +734,8 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
     }
 
     /** The group's work is done: it resumes auto-trading, or its previous order, or waits at a market. */
-    private fun release(fleet: CampaignFleetAPI) {
-        if (!NexBridge.holdsProcurementTask(fleet)) return Fleets.clearSafetyFlags(fleet)
+    private fun release(order: ProcurementOrder, fleet: CampaignFleetAPI) {
+        if (!NexBridge.holdsProcurementTask(fleet, order.id, order.assignmentEpoch.takeIf { it > 0 })) return Fleets.clearSafetyFlags(fleet)
         fleet.clearAssignments()
         if (AutoTradeManager.get().resume(fleet)) return
         Fleets.clearSafetyFlags(fleet)

@@ -19,14 +19,61 @@ import theinvisiblehand.transfer.TransferManager
  * hands it back to auto-trade afterwards.
  */
 object Logistics {
+    /** Unified carrier ownership state for a special task group. */
+    enum class FleetClaim {
+        FREE,
+        AUTO_TRADE_IDLE,
+        AUTO_TRADE_CARGO,
+        LOOT_DISPATCH,
+        PROCUREMENT,
+        TRANSFER,
+        UNINTERRUPTIBLE,
+    }
+
+    /** True while [fleetId] carries or is reserved for a loot dispatch (including TO_SITE). */
+    fun isDispatched(fleetId: String): Boolean = LootDispatchManager.get().isCarrying(fleetId)
+
     /** True while [fleetId] carries a loot dispatch or has a procurement or transfer order. */
     fun busy(fleetId: String): Boolean =
-        LootDispatchManager.get().isCarrying(fleetId) ||
+        isDispatched(fleetId) ||
             ProcurementManager.get().orderOf(fleetId) != null ||
             TransferManager.get().orderOf(fleetId) != null
 
-    /** Task groups that may take a new order. */
-    fun isFree(fleet: CampaignFleetAPI): Boolean = !busy(fleet.id) && NexBridge.intel(fleet) != null
+    /** True when [fleetId] is blocked from starting auto-trade by an active or pending logistics assignment. */
+    fun blocksAutoTrade(fleetId: String): Boolean =
+        isDispatched(fleetId) || holds(fleetId) || waitsFor(fleetId)
+
+    /** Task groups that may take a new procurement or transfer order now. */
+    fun isFree(fleet: CampaignFleetAPI): Boolean = !busy(fleet.id) && NexBridge.intel(fleet) != null && NexBridge.mayInterrupt(fleet)
+
+    /**
+     * Task groups that may take a loot dispatch immediately. Groups carrying auto-trade cargo are
+     * rejected so dispatches never hijack bought cargo or clear active delivery orders.
+     */
+    fun canAcceptDispatch(fleet: CampaignFleetAPI): Boolean =
+        canAcceptDispatch(
+            busy = busy(fleet.id),
+            isTaskGroup = NexBridge.intel(fleet) != null,
+            mayInterrupt = NexBridge.mayInterrupt(fleet),
+            carryingTradeCargo = sellingTradeCargo(fleet),
+        )
+
+    internal fun canAcceptDispatch(
+        busy: Boolean,
+        isTaskGroup: Boolean,
+        mayInterrupt: Boolean,
+        carryingTradeCargo: Boolean,
+    ): Boolean = !busy && isTaskGroup && mayInterrupt && !carryingTradeCargo
+
+    fun claimOf(fleet: CampaignFleetAPI): FleetClaim = when {
+        isDispatched(fleet.id) -> FleetClaim.LOOT_DISPATCH
+        ProcurementManager.get().holds(fleet.id) -> FleetClaim.PROCUREMENT
+        TransferManager.get().holds(fleet.id) -> FleetClaim.TRANSFER
+        sellingTradeCargo(fleet) -> FleetClaim.AUTO_TRADE_CARGO
+        !NexBridge.mayInterrupt(fleet) -> FleetClaim.UNINTERRUPTIBLE
+        AutoTradeManager.get().isTrading(fleet.id) -> FleetClaim.AUTO_TRADE_IDLE
+        else -> FleetClaim.FREE
+    }
 
     /** True while an order holds [fleetId] instead of auto-trade; an order still waiting for the trade cargo to sell does not. */
     fun holds(fleetId: String): Boolean = ProcurementManager.get().holds(fleetId) || TransferManager.get().holds(fleetId)
@@ -38,11 +85,14 @@ object Logistics {
     fun takeOverWaiting(fleet: CampaignFleetAPI): Boolean =
         ProcurementManager.get().takeOverWaiting(fleet) || TransferManager.get().takeOverWaiting(fleet)
 
-    /** An auto-trading group with cargo of a trade aboard, or leftover cargo to sell first. */
+    /** An auto-trading group with cargo of a trade aboard (including bought-in-flight cargo), or leftover cargo to sell first. */
     fun sellingTradeCargo(fleet: CampaignFleetAPI): Boolean {
         val agent = AutoTradeManager.get().agent(fleet.id) ?: return false
-        return agent.phase == AgentPhase.TO_DEST || agent.phase == AgentPhase.OFFLOADING
+        return hasTradeCargo(agent.phase, agent.cargoCost)
     }
+
+    internal fun hasTradeCargo(phase: AgentPhase, cargoCost: Float): Boolean =
+        phase == AgentPhase.TO_DEST || phase == AgentPhase.OFFLOADING || (phase == AgentPhase.TO_SOURCE && cargoCost > 0f)
 
     /**
      * The group's free room. A group still selling trade cargo counts the room that cargo frees: the goods

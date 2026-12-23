@@ -12,6 +12,7 @@ import theinvisiblehand.core.dispatch.CargoKey
 import theinvisiblehand.core.dispatch.CargoKind
 import theinvisiblehand.core.dispatch.ManifestLine
 import theinvisiblehand.game.CargoRules
+import theinvisiblehand.game.DepositResult
 import theinvisiblehand.game.Economy
 import theinvisiblehand.game.Markets
 
@@ -50,13 +51,16 @@ object Stockpiles {
         return market.getSubmarket(id)?.cargo?.let { CargoRules.quantities(it) }.orEmpty()
     }
 
+    internal data class DeliveryOutcome(val units: Int, val status: DepositResult)
+
     /** Vanilla lets colonies draw the player's deposits for free. LTV books them through the transfer plugin. */
-    fun deliver(manifest: MutableList<ManifestLine>, fleet: CampaignFleetAPI, market: MarketAPI): Int {
+    internal fun deliver(manifest: MutableList<ManifestLine>, fleet: CampaignFleetAPI, market: MarketAPI): DeliveryOutcome {
         val ltv = usesLtv(market)
-        val submarket = market.getSubmarket(if (ltv) LTV_STOCKPILES else Submarkets.LOCAL_RESOURCES) ?: return 0
+        val submarket = market.getSubmarket(if (ltv) LTV_STOCKPILES else Submarkets.LOCAL_RESOURCES)
+            ?: return DeliveryOutcome(0, DepositResult.UNAVAILABLE)
         // The transfer plugin assumes every sold stack already has a cell. Check before unloading.
+        if (ltv && !Economy.usesLtv) return DeliveryOutcome(0, DepositResult.UNAVAILABLE)
         val lines = manifest.filter { accepts(it.key) && (!ltv || Economy.canDeposit(market, it.id)) }
-        if (ltv && !Economy.usesLtv) return 0
         val transaction = if (ltv) PlayerMarketTransaction(market, submarket, CoreUITradeMode.OPEN) else null
         val left = (submarket.plugin as? LocalResourcesSubmarketPlugin)?.left
         var units = 0f
@@ -65,12 +69,16 @@ object Stockpiles {
             if (moved <= 0f) continue
             if (transaction != null) transaction.sold.addCommodity(line.id, moved)
             else left?.addCommodity(line.id, moved)
-            line.quantity -= moved
+            line.quantity = (line.quantity - moved).coerceAtLeast(0f)
             units += moved
         }
-        if (transaction != null && units > 0f) Economy.reportDeposit(transaction)
         manifest.removeAll { it.quantity <= 0f }
         fleet.cargo.removeEmptyStacks()
-        return units.toInt()
+        val status = if (transaction != null && units > 0f) {
+            Economy.reportDeposit(transaction)
+        } else {
+            DepositResult.DELIVERED
+        }
+        return DeliveryOutcome(units.toInt(), status)
     }
 }

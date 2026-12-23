@@ -54,6 +54,13 @@ interface TradeFleet {
     fun idleMarketId(): String?
 }
 
+/** Outcome of attempting to execute and report a market trade batch. */
+enum class TradeSubmitResult {
+    COMMITTED,
+    REJECTED,
+    EXTERNAL_UNKNOWN,
+}
+
 /** Live market access for one fleet's faction. */
 interface TradeMarkets {
     /** Markets the fleet may trade at, from a cache refreshed every few days. */
@@ -83,6 +90,22 @@ interface TradeMarkets {
 
     /** Moves a stop's goods and reports each venue separately. False leaves all cargo where it was. */
     fun trade(fleet: TradeFleet, trades: List<CommodityTrade>): Boolean
+
+    /**
+     * Submits [trades] with monotonic [txId] for re-entrancy/idempotency protection.
+     * [onCommitted] updates internal agent state and books after physical cargo movement succeeds,
+     * strictly before external submarket plugins, sector listeners and UI notifications run.
+     */
+    fun tradeResult(
+        fleet: TradeFleet,
+        trades: List<CommodityTrade>,
+        txId: Long = 0L,
+        onCommitted: () -> Unit = {},
+    ): TradeSubmitResult {
+        if (!trade(fleet, trades)) return TradeSubmitResult.REJECTED
+        onCommitted()
+        return TradeSubmitResult.COMMITTED
+    }
 
     /** Clears the holds and returns completed sales. Stored cargo earns nothing. */
     fun offload(fleet: TradeFleet, marketId: String, allowBlackMarkets: Boolean): List<CommodityTrade>
@@ -154,6 +177,7 @@ sealed interface AgentEvent {
     data class Relocating(val marketId: String) : AgentEvent
     data class Rerouted(val fromMarketId: String, val toMarketId: String, val reason: String) : AgentEvent
     data class Replanned(val reason: String) : AgentEvent
+    data class Paused(val reason: String) : AgentEvent
 }
 
 fun interface AgentEventSink {

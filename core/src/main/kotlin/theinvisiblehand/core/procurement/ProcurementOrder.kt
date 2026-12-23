@@ -20,6 +20,9 @@ enum class OrderStage {
 
     /** Next to the player and following them until they take everything or let the group go. */
     WITH_PLAYER,
+
+    /** Returning cargo/ships to an authorized storage after cancellation or reassignment while flyable. */
+    RETURNING,
 }
 
 enum class Delivery {
@@ -188,6 +191,18 @@ class ProcurementOrder(
 
     /** The group hailed the player with the handover on arriving; it does not again. */
     var hailed: Boolean = false
+
+    /** Monotonic assignment epoch paired with [id] on Nexerelin's ProcurementTask. */
+    var assignmentEpoch: Int = 0
+
+    /** Entity generation token (`groupId|fleetId|epoch`) distinguishing rebuilt task groups. */
+    var carrierEpoch: String? = null
+
+    /** Non-null when an external plugin failure paused automatic advancement. */
+    var pausedReason: String? = null
+
+    /** True once a reassigned flyable fleet was redirected to return cargo before final hand-back. */
+    var returnReassigned: Boolean = false
 
     fun line(id: String): OrderLine? = lines.firstOrNull { it.id == id }
 

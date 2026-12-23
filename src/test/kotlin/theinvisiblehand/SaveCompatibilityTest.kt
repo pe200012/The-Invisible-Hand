@@ -485,6 +485,31 @@ class SaveCompatibilityTest {
         assertEquals(0f, record.feeRate) // v2.0.0 couriers took no cut
         assertEquals(null, record.siteId)
         assertEquals(120, record.manifestUnits())
+        assertEquals(null, record.originMarketId)
+        assertEquals(0f, record.siteLy)
+        assertEquals(0, record.assignmentEpoch)
+        assertEquals(null, record.carrierEpoch)
+        assertEquals(null, record.pausedReason)
+    }
+
+    @Test
+    fun `legacy tasks and TowedShips load without new token or ownership record fields`() {
+        val xs = gameLikeXStream()
+        val autoTask = xs.fromXML("<theinvisiblehand.AutoTradeTask><tradeActionText>Trading</tradeActionText></theinvisiblehand.AutoTradeTask>") as AutoTradeTask
+        val haulTask = xs.fromXML("<theinvisiblehand.dispatch.LootHaulTask><actionText>Hauling</actionText></theinvisiblehand.dispatch.LootHaulTask>") as LootHaulTask
+        val procTask = xs.fromXML("<theinvisiblehand.procurement.ProcurementTask><actionText>Buying</actionText></theinvisiblehand.procurement.ProcurementTask>") as ProcurementTask
+        val xferTask = xs.fromXML("<theinvisiblehand.transfer.TransferTask><actionText>Moving</actionText></theinvisiblehand.transfer.TransferTask>") as TransferTask
+        val towed = xs.fromXML("<theinvisiblehand.procurement.TowedShips><holds/></theinvisiblehand.procurement.TowedShips>") as TowedShips
+
+        assertEquals(null, autoTask.orderId)
+        assertEquals(0, autoTask.assignmentEpoch)
+        assertEquals(null, haulTask.orderId)
+        assertEquals(0, haulTask.assignmentEpoch)
+        assertEquals(null, procTask.orderId)
+        assertEquals(0, procTask.assignmentEpoch)
+        assertEquals(null, xferTask.orderId)
+        assertEquals(0, xferTask.assignmentEpoch)
+        assertTrue(towed.heldOrderIds().isEmpty())
     }
 
     @Test

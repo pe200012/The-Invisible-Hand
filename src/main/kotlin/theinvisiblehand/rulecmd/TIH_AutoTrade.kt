@@ -106,6 +106,7 @@ class TIH_AutoTrade : BaseCommandPlugin() {
             StartResult.ALREADY_TRADING -> text.addPara(Text.get("command.alreadyTrading"))
             StartResult.NOT_A_TASK_GROUP -> text.addPara(Text.get("command.notTaskGroup"), Misc.getNegativeHighlightColor())
             StartResult.BUYING -> text.addPara(Text.get("command.option.startBuying"), Misc.getNegativeHighlightColor())
+            StartResult.DISPATCHING -> text.addPara(Text.get("command.option.startDispatching"), Misc.getNegativeHighlightColor())
         }
     }
 
@@ -192,7 +193,13 @@ class TIH_AutoTrade : BaseCommandPlugin() {
                 options.addOption(Text.get("command.option.stop"), OPTION_STOP, Text.get("command.option.stopTip"))
                 options.addOption(Text.get("command.option.startAt"), OPTION_START_AT, Text.get("command.option.startAtTrading"))
                 options.setEnabled(OPTION_START_AT, false)
-            } else if (Logistics.holds(fleet.id)) {
+            } else if (Logistics.isDispatched(fleet.id)) {
+                val tip = Text.get("command.option.startDispatching")
+                options.addOption(Text.get("command.option.start"), OPTION_START, tip)
+                options.addOption(Text.get("command.option.startAt"), OPTION_START_AT, tip)
+                options.setEnabled(OPTION_START, false)
+                options.setEnabled(OPTION_START_AT, false)
+            } else if (Logistics.holds(fleet.id) || Logistics.waitsFor(fleet.id)) {
                 val tip = Text.get("command.option.startBuying")
                 options.addOption(Text.get("command.option.start"), OPTION_START, tip)
                 options.addOption(Text.get("command.option.startAt"), OPTION_START_AT, tip)

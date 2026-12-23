@@ -7,6 +7,7 @@ import com.fs.starfarer.api.fleet.FleetMemberAPI
 import com.fs.starfarer.api.util.Misc
 import theinvisiblehand.core.dispatch.CargoKey
 import theinvisiblehand.core.logistics.Haul
+import theinvisiblehand.core.logistics.TowDisposition
 import theinvisiblehand.dispatch.DispatchPricing
 import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.Fleets
@@ -84,26 +85,52 @@ object Hauls {
 
     class Unloaded(val units: Int, val ships: List<FleetMemberAPI>)
 
+    /** True when [fleet] is alive, out of battle and still has ships, so it should fly back instead of teleporting cargo. */
+    fun canFly(fleet: CampaignFleetAPI?): Boolean =
+        fleet != null && fleet.isAlive && !fleet.isExpired && fleet.battle == null && fleet.fleetData.membersListCopy.isNotEmpty()
+
+    /** Checks capacity and duplicate-id guards before moving a towed ship into a player fleet. */
+    internal fun canAddShipToFleet(currentCount: Int, maxShips: Int, existingIds: Set<String>, memberId: String): Boolean =
+        currentCount < maxShips && memberId !in existingIds
+
+    /** Checks duplicate-id guard before moving a towed ship into storage. */
+    internal fun canAddShipToStorage(existingIds: Set<String>, memberId: String): Boolean = memberId !in existingIds
+
     /** Puts everything [fleet] carries for [haul] into the storage of [market]; [onShip] runs for each ship stored. */
-    fun unload(haul: Haul, fleet: CampaignFleetAPI, market: MarketAPI, readyShips: Boolean, onShip: (FleetMemberAPI) -> Unit = {}): Unloaded {
+    fun unload(
+        haul: Haul,
+        fleet: CampaignFleetAPI,
+        market: MarketAPI,
+        readyShips: Boolean,
+        disposition: TowDisposition = TowDisposition.STORED,
+        onShip: (FleetMemberAPI) -> Unit = {},
+    ): Unloaded {
         val storage = Misc.getStorageCargo(market)
         val before = haul.manifestUnits()
         CargoRules.moveManifest(haul.manifest, fleet.cargo, storage)
         val units = before - haul.manifestUnits()
-        haul.manifest.clear()
+        haul.manifest.removeAll { it.quantity <= 0.01f }
         val ships = ships(haul)
+        val storedList = ArrayList<FleetMemberAPI>()
         if (ships.isNotEmpty() && storage.mothballedShips == null) storage.initMothballedShips(Global.getSector().playerFaction.id)
+        val existingIds = storage.mothballedShips?.membersListCopy?.map { it.id }?.toMutableSet() ?: HashSet()
         for (member in ships) {
-            TowedShips.get().remove(haul.id, member)
+            if (!canAddShipToStorage(existingIds, member.id)) {
+                log.warn("Skipped duplicate ship ${member.id} when unloading ${haul.id} to ${market.id}")
+                continue
+            }
+            if (!TowedShips.get().remove(haul.id, member, disposition)) continue
             if (readyShips) member.repairTracker.isMothballed = false
             storage.mothballedShips.addFleetMember(member)
+            existingIds += member.id
             haul.towedShipIds.remove(member.id)
+            storedList += member
             onShip(member)
         }
         haul.storedUnits += units
-        haul.storedShips += ships.size
-        if (units > 0 || ships.isNotEmpty()) haul.storedAtName = market.name
-        return Unloaded(units, ships)
+        haul.storedShips += storedList.size
+        if (units > 0 || storedList.isNotEmpty()) haul.storedAtName = market.name
+        return Unloaded(units, storedList)
     }
 
     /** Moves up to the given quantities of the goods aboard into the player's holds. Returns the units moved. */
@@ -122,16 +149,19 @@ object Hauls {
         return moved.toInt()
     }
 
-    /** Moves towed ships into the player's fleet while it has room; [onShip] runs for each. Returns how many joined. */
+    /** Moves towed ships into the player's fleet while it has room and no duplicate id; [onShip] runs for each. */
     fun handOverShips(haul: Haul, members: List<FleetMemberAPI>, readyShips: Boolean, onShip: (FleetMemberAPI) -> Unit = {}): Int {
         val player = Global.getSector().playerFleet
         val towed = TowedShips.get()
+        val maxShips = Global.getSettings().maxShipsInFleet
+        val existingIds = player.fleetData.membersListCopy.map { it.id }.toMutableSet()
         var joined = 0
         for (member in members) {
-            if (player.fleetData.membersListCopy.size >= Global.getSettings().maxShipsInFleet) break
-            if (!towed.remove(haul.id, member)) continue
+            if (!canAddShipToFleet(existingIds.size, maxShips, existingIds, member.id)) continue
+            if (!towed.remove(haul.id, member, TowDisposition.HANDED_OVER)) continue
             if (readyShips) member.repairTracker.isMothballed = false
             player.fleetData.addFleetMember(member)
+            existingIds += member.id
             haul.towedShipIds.remove(member.id)
             onShip(member)
             joined++
@@ -141,16 +171,13 @@ object Hauls {
         return joined
     }
 
-    /** Where the cargo of an order that ended early went ([storage] null: the player's fleet), and what getting it there cost. */
-    class PutAway(val storage: String?, val fee: Float, val units: Int, val ships: Int)
+    /** Where the cargo of an order that ended early went ([storage] null: the player's fleet or retained custody). */
+    class PutAway(val storage: String?, val fee: Float, val units: Int, val ships: Int, val retainedShips: Int = 0)
 
     /**
-     * For an order that ends early: what [fleet] carries goes into the storage nearest to it, charged the
-     * towing fuel so far, the towing fuel for the way there and, when goods go too, what the group would
-     * burn flying there. With the group gone ([fleet] null), its goods are lost with it and the towed
-     * ships go to the storage nearest the player. Without any storage, goods and ships go to the player's
-     * fleet, charged the same way: left aboard, an auto-trading group would sell the goods as its own.
-     * Returns null when nothing was aboard.
+     * Emergency recovery path only (unflyable/gone fleet or unrecoverable error).
+     * Never forces ships beyond `maxShipsInFleet` into the player's fleet: excess ships stay in
+     * [TowedShips] custody until the player frees room or gains storage access.
      */
     fun putAway(haul: Haul, fleet: CampaignFleetAPI?, readyShips: Boolean, onShip: (FleetMemberAPI) -> Unit = {}): PutAway? {
         if (fleet != null) reconcile(haul, fleet)
@@ -169,7 +196,7 @@ object Hauls {
         if (freight > 0f) PlayerTreasury.charge(freight)
         if (market != null) {
             val stored = if (fleet != null) {
-                unload(haul, fleet, market, readyShips, onShip)
+                unload(haul, fleet, market, readyShips, TowDisposition.STORED, onShip)
             } else {
                 storeShips(haul, market, readyShips, onShip)
             }
@@ -180,42 +207,57 @@ object Hauls {
             val before = haul.manifestUnits()
             CargoRules.moveManifest(haul.manifest, fleet.cargo, player.cargo)
             units = before - haul.manifestUnits()
-            haul.manifest.clear()
+            haul.manifest.removeAll { it.quantity <= 0.01f }
             haul.handedUnits += units
         }
-        // Past the fleet's size limit too: with no storage anywhere, the ships have nowhere else to go.
-        val joined = ships.count { member ->
-            TowedShips.get().remove(haul.id, member).also { removed ->
-                if (!removed) return@also
-                if (readyShips) member.repairTracker.isMothballed = false
-                player.fleetData.addFleetMember(member)
-                haul.towedShipIds.remove(member.id)
-                onShip(member)
+        // Strictly respect maxShipsInFleet; retain overflow ships in TowedShips custody instead of force-adding.
+        val maxShips = Global.getSettings().maxShipsInFleet
+        val existingIds = player.fleetData.membersListCopy.map { it.id }.toMutableSet()
+        var joined = 0
+        var retained = 0
+        for (member in ships) {
+            if (!canAddShipToFleet(existingIds.size, maxShips, existingIds, member.id)) {
+                retained++
+                continue
             }
+            if (!TowedShips.get().remove(haul.id, member, TowDisposition.HANDED_OVER)) continue
+            if (readyShips) member.repairTracker.isMothballed = false
+            player.fleetData.addFleetMember(member)
+            existingIds += member.id
+            haul.towedShipIds.remove(member.id)
+            onShip(member)
+            joined++
         }
         player.fleetData.syncIfNeeded()
         haul.handedShips += joined
-        return PutAway(null, fee, units, joined)
+        if (retained > 0) log.warn("Retained $retained towed ship(s) in custody for ${haul.id}: player fleet at maxShipsInFleet=$maxShips.")
+        return PutAway(null, fee, units, joined, retained)
     }
 
     private const val HANDOVER_DISTANCE = 600f
     private const val MARK_REASON = "tih_handover"
     private const val MARK_DAYS = 1f
+    private val log = Global.getLogger(Hauls::class.java)
 
     /** The towed ships of a group that is gone, into the storage of [market]; its goods went with it. */
     private fun storeShips(haul: Haul, market: MarketAPI, readyShips: Boolean, onShip: (FleetMemberAPI) -> Unit): Unloaded {
         val storage = Misc.getStorageCargo(market)
         val ships = ships(haul)
+        val storedList = ArrayList<FleetMemberAPI>()
         if (ships.isNotEmpty() && storage.mothballedShips == null) storage.initMothballedShips(Global.getSector().playerFaction.id)
+        val existingIds = storage.mothballedShips?.membersListCopy?.map { it.id }?.toMutableSet() ?: HashSet()
         for (member in ships) {
-            TowedShips.get().remove(haul.id, member)
+            if (!canAddShipToStorage(existingIds, member.id)) continue
+            if (!TowedShips.get().remove(haul.id, member, TowDisposition.STORED)) continue
             if (readyShips) member.repairTracker.isMothballed = false
             storage.mothballedShips.addFleetMember(member)
+            existingIds += member.id
             haul.towedShipIds.remove(member.id)
+            storedList += member
             onShip(member)
         }
-        haul.storedShips += ships.size
-        if (ships.isNotEmpty()) haul.storedAtName = market.name
-        return Unloaded(0, ships)
+        haul.storedShips += storedList.size
+        if (storedList.isNotEmpty()) haul.storedAtName = market.name
+        return Unloaded(0, storedList)
     }
 }

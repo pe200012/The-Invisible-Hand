@@ -105,6 +105,21 @@ class DispatchRecord(
     /** Units the player took back from a cache, a drop or the carrier. */
     var returnedUnits: Int = 0
 
+    /** Monotonic assignment epoch paired with [id] on Nexerelin's LootHaulTask. */
+    var assignmentEpoch: Int = 0
+
+    /** Entity generation token (`groupId|fleetId|epoch`) for task-group carriers. */
+    var carrierEpoch: String? = null
+
+    /** Courier origin market id recorded at launch; used to prevent SELL->STORE freight evasion. */
+    var originMarketId: String? = null
+
+    /** Initial pickup-to-destination distance (ly) covered by the dispatch or last charged STORE freight. */
+    var siteLy: Float = 0f
+
+    /** Non-null when an external plugin failure or unrecoverable step paused automatic advancement. */
+    var pausedReason: String? = null
+
     fun manifestUnits(): Int = manifest.sumOf { it.quantity.toDouble() }.toInt()
 
     /** Adds one sale; the goods name becomes "mixed" once two different names were sold. */
@@ -154,6 +169,30 @@ object DispatchEstimates {
 
     /** A courier's freight charge for taking [units] of cargo [ly] light-years to a storage. */
     fun storeFee(units: Float, ly: Float, ratePerUnitLy: Float): Float = units * ly * ratePerUnitLy
+
+    /**
+     * Additional courier charge when redirecting from [currentMode] to [newMode].
+     * Switching SELL -> STORE charges full freight for [coveredStoreLy] (at least the original site distance),
+     * preventing near-port mode switches from dodging storage freight.
+     */
+    fun redirectCost(
+        currentMode: DispatchMode,
+        newMode: DispatchMode,
+        units: Float,
+        currentBurn: Float,
+        newBurn: Float,
+        paidStoreLy: Float,
+        newStoreLy: Float,
+        ratePerUnitLy: Float,
+    ): Float {
+        val burnDiff = maxOf(0f, newBurn - currentBurn)
+        val freightDiff = when {
+            newMode != DispatchMode.STORE -> 0f
+            currentMode == DispatchMode.SELL -> storeFee(units, maxOf(0f, newStoreLy), ratePerUnitLy)
+            else -> maxOf(0f, storeFee(units, maxOf(0f, newStoreLy), ratePerUnitLy) - storeFee(units, maxOf(0f, paidStoreLy), ratePerUnitLy))
+        }
+        return burnDiff + freightDiff
+    }
 
     /**
      * Ranks markets by what the player keeps: revenue minus the carrier's [feeRate] cut and the trip cost.

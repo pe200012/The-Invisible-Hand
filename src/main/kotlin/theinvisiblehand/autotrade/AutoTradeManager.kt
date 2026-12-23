@@ -4,15 +4,18 @@ import com.fs.starfarer.api.EveryFrameScript
 import com.fs.starfarer.api.Global
 import com.fs.starfarer.api.campaign.CampaignFleetAPI
 import com.fs.starfarer.api.campaign.econ.MarketAPI
+import com.fs.starfarer.api.impl.campaign.intel.MessageIntel
 import com.fs.starfarer.api.util.IntervalUtil
 import com.fs.starfarer.api.util.Misc
 import theinvisiblehand.config.ModSettings
 import theinvisiblehand.core.autotrade.Activity
 import theinvisiblehand.core.autotrade.AgentContext
+import theinvisiblehand.core.autotrade.AgentEvent
 import theinvisiblehand.core.autotrade.AgentPhase
 import theinvisiblehand.core.autotrade.AutoTradeAgent
 import theinvisiblehand.core.autotrade.TradeCoordinator
 import theinvisiblehand.core.autotrade.TradeSummary
+import theinvisiblehand.core.logistics.CarrierIdentity
 import theinvisiblehand.core.time.NEVER
 import theinvisiblehand.dispatch.LootDispatchManager
 import theinvisiblehand.game.CampaignClock
@@ -23,6 +26,7 @@ import theinvisiblehand.game.NexBridge
 import theinvisiblehand.game.StarsectorTradeFleet
 import theinvisiblehand.game.StarsectorTradeMarkets
 import theinvisiblehand.logistics.Logistics
+import theinvisiblehand.text.Text
 import java.io.Serializable
 
 /**
@@ -31,7 +35,7 @@ import java.io.Serializable
  */
 class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
 
-    enum class StartResult { STARTED, ALREADY_TRADING, NOT_A_TASK_GROUP, BUYING }
+    enum class StartResult { STARTED, ALREADY_TRADING, NOT_A_TASK_GROUP, BUYING, DISPATCHING }
 
     enum class StopReason(val textKey: String, val playerOrdered: Boolean) {
         PLAYER("intel.stopped.player", true),
@@ -45,8 +49,16 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
     /** Start of the period the next summary report covers. */
     private var lastSummaryAt: Long = NEVER
 
+    /** Global monotonic takeover/assignment sequence shared across all four managers. */
+    private var nextAssignmentEpoch: Int = 0
+
     @Transient
     private var runtime: Runtime? = null
+
+    fun nextEpoch(): Int {
+        nextAssignmentEpoch += 1
+        return nextAssignmentEpoch
+    }
 
     /** Objects rebuilt after loading; nothing in here is saved. */
     private inner class Runtime {
@@ -70,14 +82,21 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
 
     fun start(fleet: CampaignFleetAPI, stagingMarketId: String?): StartResult {
         if (isTrading(fleet.id)) return StartResult.ALREADY_TRADING
+        // Do not hijack a group reserved by a loot dispatch (including TO_SITE) or another logistics order.
+        if (Logistics.isDispatched(fleet.id)) return StartResult.DISPATCHING
         // Its new agent would sell the purchases aboard as leftover cargo.
-        if (Logistics.holds(fleet.id)) return StartResult.BUYING
+        if (Logistics.holds(fleet.id) || Logistics.waitsFor(fleet.id)) return StartResult.BUYING
         val phase = if (stagingMarketId != null) AgentPhase.STAGING else AgentPhase.OFFLOADING
         val agent = AutoTradeAgent(fleet.id, phase, CampaignClock.now(), stagingMarketId)
+        val orderId = "tih_trade_${Misc.genUID()}"
+        val epoch = nextEpoch()
         val status = ActivityText.status(Activity.WaitingToPlan)
-        if (!NexBridge.assignAutoTradeTask(fleet, ModSettings.current.behavior.taskTimeLimitDays, status)) {
+        if (!NexBridge.assignAutoTradeTask(fleet, ModSettings.current.behavior.taskTimeLimitDays, status, orderId, epoch)) {
             return StartResult.NOT_A_TASK_GROUP
         }
+        agent.orderId = orderId
+        agent.assignmentEpoch = epoch
+        agent.carrierEpoch = NexBridge.carrierEpoch(fleet, epoch)
         adopt(fleet, agent, intel = null)
         return StartResult.STARTED
     }
@@ -95,12 +114,17 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
 
     /**
      * Hands a task group that was away on other business back to its auto-trade agent, which carries on
-     * where it left off. Returns false when the group no longer auto-trades.
+     * where it left off. Returns false when the group no longer auto-trades or is still held elsewhere.
      */
     fun resume(fleet: CampaignFleetAPI): Boolean {
-        if (!isTrading(fleet.id)) return false
+        val agent = agents[fleet.id] ?: return false
+        if (Logistics.isDispatched(fleet.id) || Logistics.holds(fleet.id)) return false
+        val orderId = agent.orderId ?: "tih_trade_${Misc.genUID()}".also { agent.orderId = it }
+        val epoch = nextEpoch()
         val status = ActivityText.status(Activity.WaitingToPlan)
-        if (!NexBridge.assignAutoTradeTask(fleet, ModSettings.current.behavior.taskTimeLimitDays, status)) return false
+        if (!NexBridge.assignAutoTradeTask(fleet, ModSettings.current.behavior.taskTimeLimitDays, status, orderId, epoch)) return false
+        agent.assignmentEpoch = epoch
+        agent.carrierEpoch = NexBridge.carrierEpoch(fleet, epoch)
         Fleets.applySafetyFlags(fleet)
         return true
     }
@@ -131,7 +155,7 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
             // order releases it afterwards.
             val busy = LootDispatchManager.get().isCarrying(fleet.id) || Logistics.holds(fleet.id)
             if (!busy) Fleets.clearSafetyFlags(fleet)
-            if (reason.playerOrdered && NexBridge.holdsAutoTradeTask(fleet)) {
+            if (reason.playerOrdered && NexBridge.holdsAutoTradeTask(fleet, agent.orderId, agent.assignmentEpoch.takeIf { it > 0 })) {
                 fleet.clearAssignments()
                 // A procurement or transfer waiting for the group's holds sets off now instead.
                 if (!Logistics.takeOverWaiting(fleet)) {
@@ -158,10 +182,13 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
             }
             // Away carrying a loot dispatch or on a procurement or transfer order, which hands the group back through resume().
             if (LootDispatchManager.get().isCarrying(fleet.id) || Logistics.holds(fleet.id)) continue
-            if (!NexBridge.holdsAutoTradeTask(fleet)) {
+            if (!CarrierIdentity.matchesFleet(agent.carrierEpoch, fleet.id) ||
+                !NexBridge.holdsAutoTradeTask(fleet, agent.orderId, agent.assignmentEpoch.takeIf { it > 0 })
+            ) {
                 stop(agent.fleetId, StopReason.TASK_REPLACED)
                 continue
             }
+            if (agent.isPaused) continue
             Fleets.applySafetyFlags(fleet)
             val context = AgentContext(
                 clock = CampaignClock,
@@ -169,7 +196,9 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
                 markets = StarsectorTradeMarkets.forFaction(fleet.faction),
                 ledger = rt.ledger,
                 coordinator = rt.coordinator,
-                events = rt.notifications,
+                events = { f, event ->
+                    if (event is AgentEvent.Paused) notifyPaused(f.name) else rt.notifications.emit(f, event)
+                },
                 diagnosticsLog = { f, d -> log.info("${f.name}: no route; $d") },
                 windDown = Logistics.waitsFor(fleet.id),
                 allowBlackMarkets = allowsBlackMarkets(fleet),
@@ -185,6 +214,14 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
             }
         }
         reportIfDue(settings.notifications.summaryDays)
+    }
+
+    private fun notifyPaused(fleetName: String) {
+        val message = MessageIntel(Text.get("notify.autoTradePausedTitle"), Misc.getNegativeHighlightColor())
+        Text.line(message, "notify.autoTradePaused", listOf(fleetName to Misc.getHighlightColor()))
+        message.icon = TradeNotifications.ICON
+        message.sound = "ui_intel_log_update"
+        Text.notify(message, null)
     }
 
     private fun reportIfDue(periodDays: Float) {

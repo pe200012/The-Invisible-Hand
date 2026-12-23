@@ -14,5 +14,8 @@ class TransferTask(priority: Float) : SpecialForcesTask(TaskType.WAIT_ORBIT, pri
     /** The order the group had before this task; it gets it back afterwards. */
     var previousTask: SpecialForcesTask? = null
 
+    var orderId: String? = null
+    var assignmentEpoch: Int = 0
+
     override fun getText(): String = actionText
 }

@@ -60,6 +60,8 @@ class LootDispatchDialog(
     private val state = DispatchMenuState()
     private var carriers: List<Carrier> = emptyList()
     private var carrier: Carrier? = null
+    /** Courier generated once for this dialog session so switching options never re-rolls freighter composition. */
+    private var cachedCourier: Carrier.Courier? = null
     private val rules get() = DispatchRules(ModSettings.current.dispatch.protectedCommodities)
     private val manager get() = LootDispatchManager.get()
     private val player get() = Global.getSector().playerFleet
@@ -77,7 +79,8 @@ class LootDispatchDialog(
             Markets.byId(record.targetMarketId)?.let { state.selectTarget(it.id, it.name, record.mode) }
         }
         carriers = Carrier.available(pickup)
-        carrier = carriers.firstOrNull()
+        cachedCourier = carriers.filterIsInstance<Carrier.Courier>().firstOrNull()
+        carrier = carriers.firstOrNull { it.isAvailable() } ?: carriers.firstOrNull()
         if (!introduced) {
             val site = record?.let { CargoSites.byId(it.siteId) }
             dialog.textPanel.addPara(site?.let { Text.format("dispatch.dialog.greetingSite", CargoSites.where(it)) } ?: Text.get("dispatch.dialog.greeting"))
@@ -85,6 +88,11 @@ class LootDispatchDialog(
         }
         if (carrier == null) warn("dispatch.dialog.noCarrier", refresh = false) else describeCarrier()
         showOptions()
+    }
+
+    private fun refreshCarriers() {
+        carriers = Carrier.available(pickup, cachedCourier)
+        if (cachedCourier == null) cachedCourier = carriers.filterIsInstance<Carrier.Courier>().firstOrNull()
     }
 
     override fun optionSelected(optionText: String?, optionData: Any?) {
@@ -168,9 +176,14 @@ class LootDispatchDialog(
     // --- carrier -------------------------------------------------------------------------------
 
     private fun showCarrierOptions() {
+        refreshCarriers()
         val options = dialog.optionPanel
         options.clearOptions()
-        carriers.forEachIndexed { i, c -> options.addOption(carrierLabel(c), PickCarrier(i), carrierTerms(c)) }
+        carriers.forEachIndexed { i, c ->
+            val opt = PickCarrier(i)
+            options.addOption(carrierLabel(c), opt, carrierTerms(c))
+            if (c is Carrier.TaskGroup && c.carryingTradeCargo) options.setEnabled(opt, false)
+        }
         options.addOption(Text.get("dispatch.option.back"), Option.BACK)
         options.setShortcut(Option.BACK, Keyboard.KEY_ESCAPE, false, false, false, true)
     }
@@ -179,7 +192,11 @@ class LootDispatchDialog(
         val days = Text.days(c.daysTo(pickup))
         return when (c) {
             is Carrier.Courier -> Text.format("dispatch.carrier.courierOption", c.origin.name, days)
-            is Carrier.TaskGroup -> Text.format(if (c.trading) "dispatch.carrier.tradingGroupOption" else "dispatch.carrier.groupOption", c.name, days)
+            is Carrier.TaskGroup -> when {
+                c.carryingTradeCargo -> Text.format("dispatch.carrier.carryingTradeOption", c.name, days)
+                c.trading -> Text.format("dispatch.carrier.tradingGroupOption", c.name, days)
+                else -> Text.format("dispatch.carrier.groupOption", c.name, days)
+            }
         }
     }
 
@@ -193,9 +210,13 @@ class LootDispatchDialog(
         val terms = when (c) {
             is Carrier.Courier -> Text.format("dispatch.carrier.courierTerms", percent(c.feeRate))
             is Carrier.TaskGroup -> {
-                val base = Text.get(if (c.trading) "dispatch.carrier.tradingGroupTerms" else "dispatch.carrier.groupTerms")
-                val rate = activeTradeRate(c)
-                if (rate != null) base + "\n" + Text.format("dispatch.carrier.tradingRate", Text.credits(rate)) else base
+                if (c.carryingTradeCargo) {
+                    Text.get("dispatch.carrier.carryingTradeTerms")
+                } else {
+                    val base = Text.get(if (c.trading) "dispatch.carrier.tradingGroupTerms" else "dispatch.carrier.groupTerms")
+                    val rate = activeTradeRate(c)
+                    if (rate != null) base + "\n" + Text.format("dispatch.carrier.tradingRate", Text.credits(rate)) else base
+                }
             }
         }
         return "$room\n\n$terms"
@@ -389,6 +410,7 @@ class LootDispatchDialog(
     private fun problems(): List<String> {
         val c = carrier ?: return listOf(Text.get("dispatch.dialog.noCarrier"))
         val out = ArrayList<String>()
+        if (c is Carrier.TaskGroup && c.carryingTradeCargo) out += Text.get("dispatch.dialog.carrierCarryingTrade")
         if (orphan == null) {
             (CacheRules.site(player) as? CacheRules.Site.Unavailable)?.let { out += it.reason }
             CacheRules.watched(player)?.let { out += it }
@@ -478,6 +500,7 @@ class LootDispatchDialog(
 
     private fun send(c: Carrier, check: DispatchCheck.Ready) {
         val market: MarketAPI = Markets.byId(check.targetMarketId) ?: return warn("dispatch.dialog.selectTargetFirst")
+        if (c is Carrier.TaskGroup && c.carryingTradeCargo) return warn("dispatch.dialog.carrierCarryingTrade")
         if (!c.isAvailable()) return warn("dispatch.dialog.carrierGone")
         val items = items(check.selection, check.mode)
         if (items.isEmpty()) return warn("dispatch.dialog.transferFailed")
@@ -497,14 +520,11 @@ class LootDispatchDialog(
                 return showOptions()
             }
             val anchor = (site as CacheRules.Site.At).anchor
-            val record = manager.book(items, anchor, c, market.id, check.mode, cost)
-            if (record != null) CacheRules.consume(CacheRules.cost(record.manifest), player.cargo)
-            record != null
+            manager.book(items, anchor, c, market.id, check.mode, cost) != null
         } else {
             manager.reassign(orphanId, c, market.id, check.mode, cost)
         }
         if (!booked) return warn("dispatch.dialog.transferFailed")
-        PlayerTreasury.withdraw(cost)
         val launched = if (check.mode == DispatchMode.STORE) "dispatch.dialog.launchedStore" else "dispatch.dialog.launched"
         Text.para(dialog.textPanel, launched, c.name, market.name)
         leave()

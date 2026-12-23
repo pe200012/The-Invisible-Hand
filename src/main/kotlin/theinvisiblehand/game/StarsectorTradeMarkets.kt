@@ -25,6 +25,7 @@ import theinvisiblehand.config.ModSettings
 import theinvisiblehand.core.autotrade.CommodityTrade
 import theinvisiblehand.core.autotrade.TradeFleet
 import theinvisiblehand.core.autotrade.TradeMarkets
+import theinvisiblehand.core.autotrade.TradeSubmitResult
 import theinvisiblehand.core.time.NEVER
 import theinvisiblehand.core.time.daysSinceOrInfinity
 import theinvisiblehand.core.trade.CommodityInfo
@@ -34,6 +35,7 @@ import theinvisiblehand.core.trade.PriceModel
 import theinvisiblehand.core.trade.TravelModel
 import theinvisiblehand.core.trade.TravelScale
 import theinvisiblehand.core.trade.UnitCosts
+import theinvisiblehand.logistics.Logistics
 import theinvisiblehand.text.Text
 
 /**
@@ -126,60 +128,170 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
 
     override fun marketName(marketId: String): String = Markets.byId(marketId)?.name ?: marketId
 
-    override fun trade(fleet: TradeFleet, trades: List<CommodityTrade>): Boolean {
-        if (trades.isEmpty()) return true
+    override fun trade(fleet: TradeFleet, trades: List<CommodityTrade>): Boolean =
+        tradeResult(fleet, trades, txId = 0L) == TradeSubmitResult.COMMITTED
+
+    override fun tradeResult(
+        fleet: TradeFleet,
+        trades: List<CommodityTrade>,
+        txId: Long,
+        onCommitted: () -> Unit,
+    ): TradeSubmitResult {
+        if (trades.isEmpty()) {
+            onCommitted()
+            return TradeSubmitResult.COMMITTED
+        }
+        val key = if (txId > 0L) "${fleet.id}:$txId" else "${fleet.id}:local:${++localTxSeq}"
+        if (key in inFlightTxKeys || key in committedTxKeys) {
+            log.warn("Trade rejected (duplicate or re-entrant tx=$key) for ${fleet.name} [${fleet.id}]")
+            return TradeSubmitResult.REJECTED
+        }
         val marketId = trades.first().marketId
         if (trades.any { it.marketId != marketId }) {
             log.warn("Trade rejected (mixed markets) for ${fleet.name} [${fleet.id}] ${diagTag(marketId)}")
-            return false
+            return TradeSubmitResult.REJECTED
         }
-        val market = Markets.byId(marketId) ?: return false
+        if (trades.any { !it.quantity.isFinite() || it.quantity <= 0f || !it.credits.isFinite() || it.credits < 0f }) {
+            log.warn("Trade rejected (invalid amount or price) for ${fleet.name} [${fleet.id}] ${diagTag(marketId)}")
+            return TradeSubmitResult.REJECTED
+        }
+        val market = Markets.byId(marketId) ?: return TradeSubmitResult.REJECTED
         if (!Markets.isTradeable(market, faction) || market.primaryEntity?.isExpired != false) {
             log.warn("Trade rejected (market unreachable) for ${fleet.name} [${fleet.id}] ${diagTag(marketId)}")
-            return false
+            return TradeSubmitResult.REJECTED
         }
         if (!fleet.isAt(marketId)) {
             log.warn("Trade rejected (fleet not at market) for ${fleet.name} [${fleet.id}] ${diagTag(marketId)}")
-            return false
+            return TradeSubmitResult.REJECTED
         }
-        val receipts = trades.groupBy { it.blackMarket }.map { (black, lines) ->
-            val sub = venue(market, black) ?: return false
-            val transaction = PlayerMarketTransaction(market, sub, CoreUITradeMode.OPEN)
-            for (line in lines) {
-                val cargo = if (line.sale) transaction.sold else transaction.bought
-                cargo.addCommodity(line.commodityId, line.quantity)
-                transaction.creditValue += if (line.sale) line.credits else -line.credits
+        val campaignFleet = (fleet as? StarsectorTradeFleet)?.fleet
+        if (campaignFleet != null) {
+            if (campaignFleet.battle != null) {
+                log.warn("Trade rejected (fleet in battle) for ${fleet.name} [${fleet.id}] ${diagTag(marketId)}")
+                return TradeSubmitResult.REJECTED
             }
-            transaction
-        }
-        // Check both venues before moving anything. A listener may change stock when it sees a receipt.
-        for (receipt in receipts) {
-            for (stack in receipt.bought.stacksCopy) {
-                if (receipt.submarket.cargo.getCommodityQuantity(stack.commodityId) < stack.size) return false
-            }
-            for (stack in receipt.sold.stacksCopy) {
-                if (fleet.quantityOf(stack.commodityId) < stack.size) return false
+            if (Logistics.isDispatched(fleet.id) || Logistics.holds(fleet.id)) {
+                log.warn("Trade rejected (carrier ownership held elsewhere) for ${fleet.name} [${fleet.id}] ${diagTag(marketId)}")
+                return TradeSubmitResult.REJECTED
             }
         }
-        for (receipt in receipts) {
-            val shelf = receipt.submarket.cargo
-            for (stack in receipt.bought.stacksCopy) {
-                shelf.removeCommodity(stack.commodityId, stack.size)
-                fleet.addCargo(stack.commodityId, stack.size)
+        inFlightTxKeys.add(key)
+        try {
+            val receipts = trades.groupBy { it.blackMarket }.map { (black, lines) ->
+                val sub = venue(market, black) ?: return TradeSubmitResult.REJECTED
+                val transaction = PlayerMarketTransaction(market, sub, CoreUITradeMode.OPEN)
+                for (line in lines) {
+                    val cargo = if (line.sale) transaction.sold else transaction.bought
+                    cargo.addCommodity(line.commodityId, line.quantity)
+                    transaction.creditValue += if (line.sale) line.credits else -line.credits
+                }
+                transaction
             }
-            for (stack in receipt.sold.stacksCopy) {
-                fleet.removeCargo(stack.commodityId, stack.size)
-                shelf.addCommodity(stack.commodityId, stack.size)
+            // Aggregate validation across every venue: stock, legality and net hold/tank space.
+            val boughtTotals = HashMap<String, Float>()
+            val soldTotals = HashMap<String, Float>()
+            for (receipt in receipts) {
+                for (stack in receipt.bought.stacksCopy) {
+                    if (receipt.submarket.cargo.getCommodityQuantity(stack.commodityId) < stack.size) return TradeSubmitResult.REJECTED
+                    val legal = try {
+                        !receipt.submarket.plugin.isIllegalOnSubmarket(stack, TransferAction.PLAYER_BUY)
+                    } catch (e: RuntimeException) {
+                        false
+                    }
+                    if (!legal) return TradeSubmitResult.REJECTED
+                    boughtTotals.merge(stack.commodityId, stack.size) { a, b -> a + b }
+                }
+                for (stack in receipt.sold.stacksCopy) {
+                    val legal = try {
+                        !receipt.submarket.plugin.isIllegalOnSubmarket(stack, TransferAction.PLAYER_SELL)
+                    } catch (e: RuntimeException) {
+                        false
+                    }
+                    if (!legal) return TradeSubmitResult.REJECTED
+                    soldTotals.merge(stack.commodityId, stack.size) { a, b -> a + b }
+                }
             }
-            shelf.removeEmptyStacks()
+            for ((id, qty) in soldTotals) {
+                if (fleet.quantityOf(id) < qty) return TradeSubmitResult.REJECTED
+            }
+            if (campaignFleet != null) {
+                val fleetCargo = Fleets.cargo(campaignFleet)
+                val economy = Global.getSector().economy
+                var deltaCargo = 0f
+                var deltaFuel = 0f
+                for ((id, qty) in boughtTotals) {
+                    val spec = economy.getCommoditySpec(id) ?: return TradeSubmitResult.REJECTED
+                    if (spec.isFuel) deltaFuel += qty else deltaCargo += qty * spec.cargoSpace
+                }
+                for ((id, qty) in soldTotals) {
+                    val spec = economy.getCommoditySpec(id) ?: continue
+                    if (spec.isFuel) deltaFuel -= qty else deltaCargo -= qty * spec.cargoSpace
+                }
+                if (deltaCargo > fleetCargo.spaceLeft + 0.05f || deltaFuel > (fleetCargo.maxFuel - fleetCargo.fuel) + 0.05f) {
+                    log.warn("Trade rejected (insufficient hold/tank space) for ${fleet.name} [${fleet.id}] ${diagTag(marketId)}")
+                    return TradeSubmitResult.REJECTED
+                }
+            }
+            // Physical movement with rollback on any shortfall.
+            val movedToFleet = ArrayList<Triple<CargoAPI, String, Float>>()
+            val movedToShelf = ArrayList<Triple<CargoAPI, String, Float>>()
+            fun rollbackPhysical() {
+                for ((shelf, id, amount) in movedToFleet.asReversed()) {
+                    fleet.removeCargo(id, amount)
+                    shelf.addCommodity(id, amount)
+                }
+                for ((shelf, id, amount) in movedToShelf.asReversed()) {
+                    shelf.removeCommodity(id, amount)
+                    fleet.addCargo(id, amount)
+                }
+            }
+            for (receipt in receipts) {
+                val shelf = receipt.submarket.cargo
+                for (stack in receipt.bought.stacksCopy) {
+                    val before = shelf.getCommodityQuantity(stack.commodityId)
+                    shelf.removeCommodity(stack.commodityId, stack.size)
+                    val removed = (before - shelf.getCommodityQuantity(stack.commodityId)).coerceAtLeast(0f)
+                    if (removed + 1e-3f < stack.size) {
+                        if (removed > 0f) shelf.addCommodity(stack.commodityId, removed)
+                        rollbackPhysical()
+                        return TradeSubmitResult.REJECTED
+                    }
+                    fleet.addCargo(stack.commodityId, removed)
+                    movedToFleet += Triple(shelf, stack.commodityId, removed)
+                }
+                for (stack in receipt.sold.stacksCopy) {
+                    val before = fleet.quantityOf(stack.commodityId)
+                    fleet.removeCargo(stack.commodityId, stack.size)
+                    val removed = (before - fleet.quantityOf(stack.commodityId)).coerceAtLeast(0f)
+                    if (removed + 1e-3f < stack.size) {
+                        if (removed > 0f) fleet.addCargo(stack.commodityId, removed)
+                        rollbackPhysical()
+                        return TradeSubmitResult.REJECTED
+                    }
+                    shelf.addCommodity(stack.commodityId, removed)
+                    movedToShelf += Triple(shelf, stack.commodityId, removed)
+                }
+                shelf.removeEmptyStacks()
+            }
+            // Commit internal agent state and books strictly before plugins, sector listeners or UI.
+            onCommitted()
+            committedTxKeys.add(key)
+            var unknown = false
+            receipts.forEach { receipt ->
+                val result = TradeBooks.report(receipt)
+                val venueName = if (receipt.submarket.plugin is BlackMarketPlugin) "black" else "open"
+                val net = Math.round(receipt.creditValue)
+                if (result == TradeBooks.ReportResult.PLUGIN_FAILED) {
+                    unknown = true
+                    log.error("Trade external report unknown ${diagTag(marketId)} tx=$key fleet=${fleet.name}[${fleet.id}] venue=$venueName net=$net")
+                } else {
+                    log.info("Trade committed ${diagTag(marketId)} tx=$key fleet=${fleet.name}[${fleet.id}] venue=$venueName net=$net")
+                }
+            }
+            return if (unknown) TradeSubmitResult.EXTERNAL_UNKNOWN else TradeSubmitResult.COMMITTED
+        } finally {
+            inFlightTxKeys.remove(key)
         }
-        receipts.forEach { receipt ->
-            TradeBooks.report(receipt)
-            val venueName = if (receipt.submarket.plugin is BlackMarketPlugin) "black" else "open"
-            val net = Math.round(receipt.creditValue)
-            log.info("Trade committed ${diagTag(marketId)} fleet=${fleet.name}[${fleet.id}] venue=$venueName net=$net")
-        }
-        return true
     }
 
     override fun offload(fleet: TradeFleet, marketId: String, allowBlackMarkets: Boolean): List<CommodityTrade> {
@@ -327,9 +439,15 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
     companion object {
         private const val TRADE_DISRUPTION_CONDITION = "event_trade_disruption"
         internal const val UNREACHABLE = 1e6f
+        private const val MAX_TX_HISTORY = 512
         private val log = Global.getLogger(StarsectorTradeMarkets::class.java)
         private val byFaction = HashMap<String, StarsectorTradeMarkets>()
         private val lastOffloadKeptKey = HashMap<String, String>()
+        private val inFlightTxKeys = HashSet<String>()
+        private val committedTxKeys = object : LinkedHashMap<String, Boolean>(MAX_TX_HISTORY, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean = size > MAX_TX_HISTORY
+        }.let { java.util.Collections.newSetFromMap(it) }
+        private var localTxSeq: Long = 0L
 
         /** Diagnostic context shared by trade, offload, dispatch and procurement logs. */
         internal fun diagTag(marketId: String): String {
@@ -396,6 +514,8 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
         fun resetCaches() {
             byFaction.clear()
             lastOffloadKeptKey.clear()
+            inFlightTxKeys.clear()
+            committedTxKeys.clear()
             TravelCache.clear()
         }
 

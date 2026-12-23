@@ -207,6 +207,18 @@ class TransferOrder(
     /** Names of storage markets where returned cargo/ships were actually put back. */
     var returnedToNames: MutableList<String>? = null
 
+    /** Monotonic assignment epoch paired with [id] on Nexerelin's TransferTask. */
+    var assignmentEpoch: Int = 0
+
+    /** Entity generation token (`groupId|fleetId|epoch`) distinguishing rebuilt task groups. */
+    var carrierEpoch: String? = null
+
+    /** Non-null when an external plugin or LTV stockpile write failure paused automatic advancement. */
+    var pausedReason: String? = null
+
+    /** True once a reassigned flyable fleet was redirected to return cargo before final hand-back. */
+    var returnReassigned: Boolean = false
+
     /** The market ID of the pickup stop currently targeted. */
     fun activeSourceId(): String = currentSourceId ?: sourceMarketId
 
@@ -560,6 +572,45 @@ class TransferOrder(
             if (unit.fuel > 0f) fits = minOf(fits, room.fuel / unit.fuel)
             if (unit.personnel > 0f) fits = minOf(fits, room.personnel / unit.personnel)
             return (fits + 1e-4f).coerceAtLeast(0f)
+        }
+
+        /**
+         * Sums quantities already promised to ([destinationMarketId], [intoStockpile]) by other active
+         * transfer orders: both cargo already aboard ([TransferOrder.manifest]) and unpicked [TransferLine.remaining].
+         */
+        fun inTransitQuantities(
+            orders: Collection<TransferOrder>,
+            destinationMarketId: String,
+            intoStockpile: Boolean,
+            excludeOrderId: String? = null,
+        ): Map<CargoKey, Float> {
+            val wantedDest = if (intoStockpile) TransferDestination.STOCKPILE else TransferDestination.STORAGE
+            val out = LinkedHashMap<CargoKey, Float>()
+            for (order in orders) {
+                if (order.id == excludeOrderId) continue
+                if (order.destination != wantedDest || order.destinationMarketId != destinationMarketId) continue
+                if (order.stage == TransferStage.RETURNING || order.pausedReason != null) continue
+                for (aboard in order.manifest) {
+                    if (aboard.quantity > EPSILON) out.merge(aboard.key, aboard.quantity) { a, b -> a + b }
+                }
+                if (!order.stopAfterDelivery && order.stage != TransferStage.WITH_PLAYER) {
+                    for (line in order.lines) {
+                        val rem = line.remaining
+                        if (rem > EPSILON) out.merge(line.key, rem) { a, b -> a + b }
+                    }
+                }
+            }
+            return out
+        }
+
+        /** Adds [inTransit] onto [held] so TOP_UP planning never double-orders cargo already inbound. */
+        fun withInTransit(held: Map<CargoKey, Float>, inTransit: Map<CargoKey, Float>): Map<CargoKey, Float> {
+            if (inTransit.isEmpty()) return held
+            val merged = LinkedHashMap<CargoKey, Float>(held)
+            for ((key, qty) in inTransit) {
+                if (qty > EPSILON) merged.merge(key, qty) { a, b -> a + b }
+            }
+            return merged
         }
     }
 }

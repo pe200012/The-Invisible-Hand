@@ -64,12 +64,16 @@ object CargoRules {
 
     fun hasLooseCargo(cargo: CargoAPI): Boolean = cargo.stacksCopy.any { isLooseCommodity(it) || isItem(it) }
 
-    /** Moves weapons, fighter LPCs and special items from [from] to [to]. */
+    /** Moves weapons, fighter LPCs and special items from [from] to [to], crediting only what was actually removed. */
     fun moveItems(from: CargoAPI, to: CargoAPI) {
         for (stack in from.stacksCopy) {
             if (!isItem(stack)) continue
-            to.addItems(stack.type, stack.data, stack.size)
-            from.removeItems(stack.type, stack.data, stack.size)
+            val before = from.getQuantity(stack.type, stack.data)
+            val requested = minOf(stack.size, before)
+            if (requested <= 0f) continue
+            from.removeItems(stack.type, stack.data, requested)
+            val removed = (before - from.getQuantity(stack.type, stack.data)).coerceAtLeast(0f)
+            if (removed > 0f) to.addItems(stack.type, stack.data, removed)
         }
     }
 
@@ -92,32 +96,41 @@ object CargoRules {
 
     fun quantity(cargo: CargoAPI, key: CargoKey): Float = cargo.getQuantity(itemType(key.kind), itemData(key))
 
-    /** Moves up to [quantity] of [key]; returns how much moved. */
-    fun move(from: CargoAPI, to: CargoAPI, key: CargoKey, quantity: Float): Float {
-        val amount = minOf(quantity, quantity(from, key))
-        if (amount <= 0f) return 0f
+    /** Removes up to [quantity] of [key] and returns how much was actually removed. */
+    fun removeActual(cargo: CargoAPI, key: CargoKey, quantity: Float): Float {
+        if (!quantity.isFinite() || quantity <= 0f) return 0f
         val type = itemType(key.kind)
         val data = itemData(key)
-        from.removeItems(type, data, amount)
-        to.addItems(type, data, amount)
-        return amount
+        val before = cargo.getQuantity(type, data)
+        val requested = minOf(quantity, before)
+        if (requested <= 0f) return 0f
+        cargo.removeItems(type, data, requested)
+        val after = cargo.getQuantity(type, data)
+        return (before - after).coerceAtLeast(0f)
+    }
+
+    /** Moves up to [quantity] of [key], verifying actual removal from [from]; returns how much moved. */
+    fun move(from: CargoAPI, to: CargoAPI, key: CargoKey, quantity: Float): Float {
+        val removed = removeActual(from, key, quantity)
+        if (removed <= 0f) return 0f
+        to.addItems(itemType(key.kind), itemData(key), removed)
+        return removed
     }
 
     fun moveManifest(manifest: Collection<ManifestLine>, from: CargoAPI, to: CargoAPI) {
         for (line in manifest) {
-            line.quantity -= move(from, to, line.key, line.quantity)
+            line.quantity = (line.quantity - move(from, to, line.key, line.quantity)).coerceAtLeast(0f)
         }
         from.removeEmptyStacks()
     }
 
-    /** Removes up to the given quantities from [cargo] and returns what was removed, as manifest lines. */
+    /** Removes up to the given quantities from [cargo] and returns what was actually removed, as manifest lines. */
     fun take(cargo: CargoAPI, items: Map<CargoKey, Float>): MutableList<ManifestLine> {
         val lines = ArrayList<ManifestLine>()
         for ((key, wanted) in items) {
-            val amount = minOf(wanted, quantity(cargo, key))
-            if (amount <= 0f) continue
-            cargo.removeItems(itemType(key.kind), itemData(key), amount)
-            lines += ManifestLine(key.kind, key.id, key.data, amount)
+            val removed = removeActual(cargo, key, wanted)
+            if (removed <= 0f) continue
+            lines += ManifestLine(key.kind, key.id, key.data, removed)
         }
         cargo.removeEmptyStacks()
         return lines
@@ -126,16 +139,14 @@ object CargoRules {
     /** Adds every manifest line to [cargo]. */
     fun put(manifest: Collection<ManifestLine>, cargo: CargoAPI) {
         for (line in manifest) {
-            if (line.quantity > 0f) cargo.addItems(itemType(line.kind), itemData(line.key), line.quantity)
+            if (line.quantity.isFinite() && line.quantity > 0f) cargo.addItems(itemType(line.kind), itemData(line.key), line.quantity)
         }
     }
 
-    /** Removes the manifest from [cargo]; a line whose goods are partly gone keeps only what was there. */
+    /** Removes the manifest from [cargo]; each line keeps only the amount actually removed. */
     fun takeManifest(manifest: MutableList<ManifestLine>, cargo: CargoAPI) {
         for (line in manifest) {
-            val amount = minOf(line.quantity, quantity(cargo, line.key))
-            if (amount > 0f) cargo.removeItems(itemType(line.kind), itemData(line.key), amount)
-            line.quantity = amount
+            line.quantity = removeActual(cargo, line.key, line.quantity)
         }
         manifest.removeAll { it.quantity <= 0f }
         cargo.removeEmptyStacks()

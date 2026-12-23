@@ -1054,6 +1054,25 @@
     "xfer.storages.transfer": "调拨",
     "xfer.storages.useSelected": "使用所选",
     "xfer.storages.whereDelivery": "%1$s，约 %2$s后送达",
-    "xfer.storages.whereFromYou": "%1$s，距你 %2$s"
+    "xfer.storages.whereFromYou": "%1$s，距你 %2$s",
+    "command.option.startDispatching": "该特遣队正在执行战利品派遣任务，完成后再开启自动贸易。",
+    "dispatch.carrier.carryingTradeOption": "%1$s（正在运送贸易货，%2$s）",
+    "dispatch.carrier.carryingTradeTerms": "该特遣队正在运送自营贸易货，请先卖完或停运后再派遣。",
+    "dispatch.dialog.carrierCarryingTrade": "所选特遣队正在运送自营贸易货，无法立即接单。",
+    "dispatch.notify.noRoomOrphanedTitle": "战利品派遣 - 货舱不足",
+    "dispatch.notify.noRoomOrphaned": "%1$s 当前无法装下位于 %2$s 的整批物资，货物已保留在原货栈，请重派更大运力的承运队或前往自取。",
+    "dispatch.notify.pausedTitle": "战利品派遣已暂停",
+    "dispatch.notify.paused": "派遣 %1$s 在写入市场账目或交接时发生异常，已暂停自动推进以避免重复入账。",
+    "proc.notify.pausedTitle": "采购任务已暂停",
+    "proc.notify.paused": "该采购订单在写入市场账目时发生异常，已暂停自动推进以避免重复购买或回执。",
+    "proc.notify.returningReassigned": "%1$s 仍载有本单货物，将先返仓卸货，完成后再交还控制。",
+    "proc.notify.retainedShips": "玩家舰队已满编，%1$s 艘拖带舰船已暂时保留在托管列表中等待领取。",
+    "proc.activity.returning": "返回 %1$s 卸货",
+    "proc.status.returning": "正在返回 %1$s 卸货",
+    "xfer.notify.pausedTitle": "调拨任务已暂停",
+    "xfer.notify.paused": "该调拨订单在写入市场或储备账目时发生异常，已暂停自动推进以避免重复入库或回执。",
+    "xfer.notify.returningReassigned": "%1$s 仍载有本单货物，将先返仓卸货，完成后再交还控制。",
+    "notify.autoTradePausedTitle": "自动贸易已暂停",
+    "notify.autoTradePaused": "%1$s 在交易写入外部账目时发生异常，已暂停以避免重复买卖，请检查日志。"
   }
 }

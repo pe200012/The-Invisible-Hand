@@ -104,10 +104,26 @@ object CacheRules {
         return if (short.isEmpty()) null else Text.format("dispatch.site.unaffordable", short.joinToString(Text.get("dispatch.site.listSeparator")))
     }
 
-    fun consume(cost: CacheCost, cargo: CargoAPI) {
-        MATERIALS.zip(quantities(cost).toList()).forEach { (id, quantity) -> if (quantity > 0) cargo.removeCommodity(id, quantity.toFloat()) }
+    /** Removes [cost] from [cargo], returning the manifest lines actually removed so callers can roll back on failure. */
+    fun consume(cost: CacheCost, cargo: CargoAPI): List<ManifestLine> {
+        val removed = ArrayList<ManifestLine>()
+        MATERIALS.zip(quantities(cost).toList()).forEach { (id, quantity) ->
+            if (quantity <= 0) return@forEach
+            val key = CargoKey(CargoKind.COMMODITY, id)
+            val actual = CargoRules.removeActual(cargo, key, quantity.toFloat())
+            if (actual > 0f) removed += ManifestLine(CargoKind.COMMODITY, id, null, actual)
+        }
         cargo.removeEmptyStacks()
+        return removed
     }
+
+    /** True when [removed] covers every positive amount required by [cost]. */
+    fun covers(cost: CacheCost, removed: Collection<ManifestLine>): Boolean =
+        MATERIALS.zip(quantities(cost).toList()).all { (id, needed) ->
+            if (needed <= 0) return@all true
+            val actual = removed.filter { it.kind == CargoKind.COMMODITY && it.id == id }.sumOf { it.quantity.toDouble() }.toFloat()
+            actual + 1e-3f >= needed.toFloat()
+        }
 
     /** Everything that keeps [fleet] from building a cache now, for even the smallest load; empty when nothing does. */
     fun problems(fleet: CampaignFleetAPI): List<String> = listOfNotNull(

@@ -10,6 +10,8 @@ import exerelin.campaign.intel.specialforces.SpecialForcesRouteAI.TaskType
 class AutoTradeTask(priority: Float) : SpecialForcesTask(TaskType.WAIT_ORBIT, priority) {
 
     var tradeActionText: String = ""
+    var orderId: String? = null
+    var assignmentEpoch: Int = 0
 
     override fun getText(): String = tradeActionText
 }

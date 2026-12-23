@@ -1054,6 +1054,25 @@
     "xfer.storages.transfer": "Transfer",
     "xfer.storages.useSelected": "Use selected",
     "xfer.storages.whereDelivery": "%1$s, delivered in about %2$s",
-    "xfer.storages.whereFromYou": "%1$s, %2$s from you"
+    "xfer.storages.whereFromYou": "%1$s, %2$s from you",
+    "command.option.startDispatching": "This task group is on a loot dispatch. Start auto-trading once the dispatch is done.",
+    "dispatch.carrier.carryingTradeOption": "%1$s (carrying trade cargo, %2$s)",
+    "dispatch.carrier.carryingTradeTerms": "Carrying auto-trade cargo. Finish selling or stop auto-trading before dispatching this group.",
+    "dispatch.dialog.carrierCarryingTrade": "The selected task group is carrying auto-trade cargo and cannot accept a dispatch now.",
+    "dispatch.notify.noRoomOrphanedTitle": "Loot Dispatch - insufficient hold",
+    "dispatch.notify.noRoomOrphaned": "%1$s cannot fit the full manifest at %2$s. The cargo stays in its site; assign a larger carrier or retrieve it yourself.",
+    "dispatch.notify.pausedTitle": "Loot Dispatch paused",
+    "dispatch.notify.paused": "Dispatch %1$s encountered an external market error or incomplete handoff and was paused to prevent duplicate entries.",
+    "proc.notify.pausedTitle": "Procurement paused",
+    "proc.notify.paused": "This procurement order encountered an external market error and was paused to avoid duplicate purchases or receipts.",
+    "proc.notify.returningReassigned": "%1$s still carries this order's cargo and will unload at storage before returning to your orders.",
+    "proc.notify.retainedShips": "Your fleet is full; %1$s towed ship(s) remain held in custody until you have room or storage.",
+    "proc.activity.returning": "Returning cargo to %1$s",
+    "proc.status.returning": "Returning cargo to %1$s",
+    "xfer.notify.pausedTitle": "Transfer paused",
+    "xfer.notify.paused": "This transfer encountered an external market or stockpile error and was paused to avoid duplicate entries.",
+    "xfer.notify.returningReassigned": "%1$s still carries this order's cargo and will unload at storage before returning to your orders.",
+    "notify.autoTradePausedTitle": "Auto-trade paused",
+    "notify.autoTradePaused": "%1$s hit an external market reporting error and was paused to prevent duplicate trades. Check starsector.log."
   }
 }

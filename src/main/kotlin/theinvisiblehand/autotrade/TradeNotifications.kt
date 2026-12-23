@@ -31,7 +31,7 @@ class TradeNotifications(private val intelFor: (String) -> AutoTradeIntel?) : Ag
             is AgentEvent.Offloaded -> if (enabled.offload) offloaded(fleet, event) else null
             is AgentEvent.Idle -> if (enabled.idle) idle(fleet, event) else null
             is AgentEvent.Relocating -> if (enabled.relocation) relocating(fleet, event) else null
-            is AgentEvent.Rerouted, is AgentEvent.Replanned -> null
+            is AgentEvent.Rerouted, is AgentEvent.Replanned, is AgentEvent.Paused -> null
         } ?: return
         message.icon = ICON
         message.sound = SOUND

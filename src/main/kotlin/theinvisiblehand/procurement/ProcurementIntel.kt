@@ -177,19 +177,21 @@ class ProcurementIntel(val orderId: String, private val fleetName: String) : Bas
             Text.format("proc.status.toStorage", Markets.byId(o.storageMarketId)?.name ?: "?")
         }
         OrderStage.WITH_PLAYER -> Text.get("proc.status.withPlayer")
+        OrderStage.RETURNING -> Text.format("proc.status.returning", Markets.byId(o.storageMarketId)?.name ?: "?")
     }
 
     private fun nextTarget(o: ProcurementOrder): SectorEntityToken? = when (o.stage) {
         OrderStage.BUYING -> o.stops.firstOrNull()?.let { Markets.byId(it.marketId)?.primaryEntity }
         OrderStage.DELIVERING ->
             if (o.delivery == Delivery.PLAYER) Global.getSector().playerFleet else Markets.byId(o.storageMarketId)?.primaryEntity
+        OrderStage.RETURNING -> Markets.byId(o.storageMarketId)?.primaryEntity
         else -> null
     }
 
     /** Days until the group reaches the player or the storage, over the remaining stops. */
     private fun eta(o: ProcurementOrder): Float? {
         val fleet = Fleets.byId(o.fleetId) ?: return null
-        if (o.stage != OrderStage.BUYING && o.stage != OrderStage.DELIVERING) return null
+        if (o.stage != OrderStage.BUYING && o.stage != OrderStage.DELIVERING && o.stage != OrderStage.RETURNING) return null
         val points = o.stops.mapNotNull { Markets.byId(it.marketId)?.primaryEntity } +
             listOfNotNull(if (o.delivery == Delivery.PLAYER) Global.getSector().playerFleet else Markets.byId(o.storageMarketId)?.primaryEntity)
         var days = 0f

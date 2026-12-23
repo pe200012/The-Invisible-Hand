@@ -163,7 +163,13 @@ object DispatchPricing {
     private fun saleRules() = DispatchRules(ModSettings.current.dispatch.protectedCommodities)
 
     /** Result of selling a manifest; lines that found no buyer keep their remaining quantity. */
-    class Sale(val revenue: Float, val fee: Float, val units: Int, val goodsNames: List<String>)
+    class Sale(
+        val revenue: Float,
+        val fee: Float,
+        val units: Int,
+        val goodsNames: List<String>,
+        val reportUnknown: Boolean = false,
+    )
 
     /** The market records the full sale. Only the player's proceeds are reduced by the carrier's fee. */
     fun sell(fleet: CampaignFleetAPI, market: MarketAPI, manifest: List<ManifestLine>, feeRate: Float): Sale {
@@ -190,25 +196,26 @@ object DispatchPricing {
             if (moved <= 0f) continue
             val value = saleValue(market, key, moved, stack)
             transaction.sold.addItems(CargoRules.itemType(key.kind), CargoRules.itemData(key), moved)
-            line.quantity -= moved
+            line.quantity = (line.quantity - moved).coerceAtLeast(0f)
             gross += value
             units += moved.toInt()
             names += displayName(key)
         }
         fleet.cargo.removeEmptyStacks()
-        if (gross > 0f) {
-            transaction.creditValue = gross
-            TradeBooks.report(transaction)
-        }
         val fee = gross * feeRate.coerceIn(0f, 1f)
         val paid = gross - fee
         if (paid > 0f) PlayerTreasury.deposit(paid)
-        if (units > 0 || skippedIllegal > 0) {
+        var reportUnknown = false
+        if (gross > 0f) {
+            transaction.creditValue = gross
+            reportUnknown = TradeBooks.report(transaction) == TradeBooks.ReportResult.PLUGIN_FAILED
+        }
+        if (units > 0 || skippedIllegal > 0 || reportUnknown) {
             log.info(
                 "Dispatch sale ${StarsectorTradeMarkets.diagTag(market.id)} fleet=${fleet.name}[${fleet.id}] " +
-                    "units=$units gross=${Math.round(gross)} fee=${Math.round(fee)} paid=${Math.round(paid)} skippedIllegal=$skippedIllegal",
+                    "units=$units gross=${Math.round(gross)} fee=${Math.round(fee)} paid=${Math.round(paid)} skippedIllegal=$skippedIllegal reportUnknown=$reportUnknown",
             )
         }
-        return Sale(paid, fee, units, names)
+        return Sale(paid, fee, units, names, reportUnknown)
     }
 }

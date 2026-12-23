@@ -9,13 +9,20 @@ import theinvisiblehand.core.dispatch.CargoKey
 
 internal class MarketStock(val excess: Int, val deficit: Int, val supplied: Boolean, val demanded: Boolean)
 
+/** Result of writing a deposit into an external stockpile economy such as LTV-Economy. */
+internal enum class DepositResult {
+    DELIVERED,
+    UNAVAILABLE,
+    UNKNOWN,
+}
+
 internal interface MarketEconomy {
     fun price(market: MarketAPI, id: String, quantity: Float, selling: Boolean): Float
     fun stock(data: CommodityOnMarketAPI): MarketStock
     fun holdings(market: MarketAPI): Map<CargoKey, Float>?
     fun busy(): Boolean
     fun canDeposit(market: MarketAPI, id: String): Boolean
-    fun reportDeposit(transaction: PlayerMarketTransaction)
+    fun reportDeposit(transaction: PlayerMarketTransaction): DepositResult
 }
 
 internal object VanillaEconomy : MarketEconomy {
@@ -29,7 +36,7 @@ internal object VanillaEconomy : MarketEconomy {
     override fun holdings(market: MarketAPI) = null
     override fun busy() = false
     override fun canDeposit(market: MarketAPI, id: String) = false
-    override fun reportDeposit(transaction: PlayerMarketTransaction) = Unit
+    override fun reportDeposit(transaction: PlayerMarketTransaction) = DepositResult.UNAVAILABLE
 }
 
 internal object Economy : MarketEconomy {
@@ -57,7 +64,8 @@ internal object Economy : MarketEconomy {
         log.error("LTV-Economy integration unavailable. Using vanilla markets until the next load.", error)
     }
 
-    private inline fun <T> call(action: MarketEconomy.() -> T): T {
+    /** Read-only fallback: only price, stock, holdings and capability checks fall back to vanilla. */
+    private inline fun <T> callRead(action: MarketEconomy.() -> T): T {
         if (usesLtv) {
             try {
                 return current.action()
@@ -65,7 +73,7 @@ internal object Economy : MarketEconomy {
                 disable(e)
             } catch (e: RuntimeException) {
                 if (!warned) {
-                    log.warn("LTV-Economy call failed. Using vanilla for this operation.", e)
+                    log.warn("LTV-Economy read failed. Using vanilla for this operation.", e)
                     warned = true
                 }
             }
@@ -73,12 +81,50 @@ internal object Economy : MarketEconomy {
         return VanillaEconomy.action()
     }
 
-    override fun price(market: MarketAPI, id: String, quantity: Float, selling: Boolean) =
-        call { price(market, id, quantity, selling) }
+    /** Separates write failure (UNKNOWN) from read fallback so LTV deposit errors never turn into silent no-ops. */
+    internal fun reportDepositWith(
+        activeLtv: Boolean,
+        write: () -> DepositResult,
+        onLinkageError: (LinkageError) -> Unit,
+        onRuntimeError: (RuntimeException) -> Unit,
+    ): DepositResult {
+        if (!activeLtv) return DepositResult.UNAVAILABLE
+        return try {
+            write()
+        } catch (e: LinkageError) {
+            onLinkageError(e)
+            DepositResult.UNKNOWN
+        } catch (e: RuntimeException) {
+            onRuntimeError(e)
+            DepositResult.UNKNOWN
+        }
+    }
 
-    override fun stock(data: CommodityOnMarketAPI) = call { stock(data) }
-    override fun holdings(market: MarketAPI) = call { holdings(market) }
-    override fun busy() = call { busy() }
-    override fun canDeposit(market: MarketAPI, id: String) = call { canDeposit(market, id) }
-    override fun reportDeposit(transaction: PlayerMarketTransaction) = call { reportDeposit(transaction) }
+    override fun price(market: MarketAPI, id: String, quantity: Float, selling: Boolean) =
+        callRead { price(market, id, quantity, selling) }
+
+    override fun stock(data: CommodityOnMarketAPI) = callRead { stock(data) }
+    override fun holdings(market: MarketAPI) = callRead { holdings(market) }
+    override fun canDeposit(market: MarketAPI, id: String) = callRead { canDeposit(market, id) }
+
+    override fun busy(): Boolean {
+        if (!usesLtv) return false
+        return try {
+            current.busy()
+        } catch (e: LinkageError) {
+            disable(e)
+            true
+        } catch (e: RuntimeException) {
+            log.warn("LTV-Economy busy check failed; deferring market write.", e)
+            true
+        }
+    }
+
+    override fun reportDeposit(transaction: PlayerMarketTransaction): DepositResult =
+        reportDepositWith(
+            activeLtv = usesLtv,
+            write = { current.reportDeposit(transaction) },
+            onLinkageError = { disable(it) },
+            onRuntimeError = { log.error("LTV-Economy deposit write outcome is unknown for ${transaction.market.id}.", it) },
+        )
 }

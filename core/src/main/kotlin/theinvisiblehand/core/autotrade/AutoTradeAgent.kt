@@ -147,6 +147,22 @@ class AutoTradeAgent(
     private var madeFirstPurchase: Boolean = false
     private var history: MutableList<TradeHistoryEntry> = ArrayList()
 
+    /** Stable token id for the active auto-trade assignment; null on legacy saves until resumed/started. */
+    var orderId: String? = null
+    /** Monotonic assignment epoch paired with [orderId] on Nexerelin's AutoTradeTask. */
+    var assignmentEpoch: Int = 0
+    /** Entity generation token (`groupId|fleetId|epoch`) distinguishing rebuilt task groups. */
+    var carrierEpoch: String? = null
+    /** Monotonic per-agent trade transaction id used to reject duplicate or re-entrant commits. */
+    var nextTxId: Long = 0L
+    /** Non-null once an external plugin/write failure leaves outcome unknown; stops auto-retrying. */
+    var pausedReason: String? = null
+
+    @Transient
+    private var inFlightTxIds: MutableSet<Long>? = null
+
+    val isPaused: Boolean get() = pausedReason != null
+
     val tradeHistory: List<TradeHistoryEntry> get() = history
 
     /**
@@ -200,6 +216,10 @@ class AutoTradeAgent(
     }
 
     fun tick(fleet: TradeFleet, ctx: AgentContext) {
+        if (pausedReason != null) {
+            fleet.hold(ctx.markets.nearestAccessible(fleet), Activity.WaitingToPlan)
+            return
+        }
         when (phase) {
             AgentPhase.STAGING -> stage(fleet, ctx)
             AgentPhase.OFFLOADING -> offload(fleet, ctx)
@@ -208,6 +228,23 @@ class AutoTradeAgent(
             AgentPhase.TO_SOURCE -> toSource(fleet, ctx)
             AgentPhase.TO_DEST -> toDest(fleet, ctx)
         }
+    }
+
+    /** Clears an external-unknown pause after player review. */
+    fun clearPause() {
+        pausedReason = null
+    }
+
+    private fun allocateTxId(): Long {
+        nextTxId += 1L
+        return nextTxId
+    }
+
+    private fun activeTxIds(): MutableSet<Long> = inFlightTxIds ?: LinkedHashSet<Long>().also { inFlightTxIds = it }
+
+    private fun pause(fleet: TradeFleet, ctx: AgentContext, reason: String) {
+        pausedReason = reason
+        runCatching { ctx.events.emit(fleet, AgentEvent.Paused(reason)) }
     }
 
     // --- Phases --------------------------------------------------------------------------------
@@ -412,28 +449,54 @@ class AutoTradeAgent(
     /** Buys each lot of [purchases] at its price; the leg keeps the lots bought, at what they cost. */
     private fun buy(fleet: TradeFleet, ctx: AgentContext, l: PlannedLeg, purchases: List<Pair<PlannedLot, Float>>) {
         val now = ctx.clock.now()
+        val txId = allocateTxId()
+        val active = activeTxIds()
+        if (!active.add(txId)) return
         val trades = purchases.map { (lot, price) ->
             CommodityTrade(l.sourceId, lot.commodityId, lot.quantity.toFloat(), price, sale = false, blackMarket = lot.blackMarketBuy)
         }
-        if (!ctx.markets.trade(fleet, trades)) return replan(fleet, ctx, "stock changed during purchase")
-        val bought = purchases.map { (lot, price) ->
-            remember(ctx, RecentTrade(l.sourceId, lot.commodityId, lot.quantity, sale = false, timestamp = now))
-            lot.copy(buyCost = price)
+        var committedCurrent: PlannedLeg? = null
+        var committedCost = 0f
+        var committedGoods: List<Goods> = emptyList()
+        var firstOfRun = false
+        val result = try {
+            ctx.markets.tradeResult(fleet, trades, txId) {
+                val bought = purchases.map { (lot, price) ->
+                    remember(ctx, RecentTrade(l.sourceId, lot.commodityId, lot.quantity, sale = false, timestamp = now))
+                    lot.copy(buyCost = price)
+                }
+                val expectedRevenue = runCatching {
+                    val prices = ctx.markets.prices()
+                    bought.sumOf { prices.sellTotal(l.destId, it.commodityId, it.quantity).toDouble() }.toFloat()
+                }.getOrDefault(l.expectedRevenue)
+                val current = l.withLots(bought, expectedRevenue = expectedRevenue)
+                leg = current
+                cargoCost = current.buyCost
+                costOnAccount = true
+                lastIdleNotice = NEVER
+                opportunityDropChecked = false
+                firstOfRun = !madeFirstPurchase
+                madeFirstPurchase = true
+                backhaulTargetId = null
+                phase = AgentPhase.TO_DEST
+                committedCurrent = current
+                committedCost = current.buyCost
+                committedGoods = bought.map { Goods(it.commodityId, it.quantity, it.blackMarketBuy) }
+            }
+        } finally {
+            active.remove(txId)
         }
-        val prices = ctx.markets.prices()
-        val rebuiltExpectedRevenue = bought.sumOf { prices.sellTotal(l.destId, it.commodityId, it.quantity).toDouble() }.toFloat()
-        val current = l.withLots(bought, expectedRevenue = rebuiltExpectedRevenue)
-        leg = current
-        cargoCost = current.buyCost
-        costOnAccount = true
-        lastIdleNotice = NEVER
-        opportunityDropChecked = false
-        val goods = bought.map { Goods(it.commodityId, it.quantity, it.blackMarketBuy) }
-        ctx.events.emit(fleet, AgentEvent.Bought(l.sourceId, goods, cargoCost, firstOfRun = !madeFirstPurchase))
-        madeFirstPurchase = true
-        backhaulTargetId = null
-        phase = AgentPhase.TO_DEST
-        fleet.travelTo(l.destId, Activity.Selling(current.commodities(), l.sourceId, l.destId))
+        when (result) {
+            TradeSubmitResult.REJECTED -> return replan(fleet, ctx, "stock changed during purchase")
+            TradeSubmitResult.EXTERNAL_UNKNOWN -> {
+                pause(fleet, ctx, "external_unknown:buy:tx=$txId:market=${l.sourceId}")
+                return
+            }
+            TradeSubmitResult.COMMITTED -> Unit
+        }
+        val current = committedCurrent ?: return
+        runCatching { ctx.events.emit(fleet, AgentEvent.Bought(l.sourceId, committedGoods, committedCost, firstOfRun = firstOfRun)) }
+        runCatching { fleet.travelTo(l.destId, Activity.Selling(current.commodities(), l.sourceId, l.destId)) }
     }
 
     private fun toDest(fleet: TradeFleet, ctx: AgentContext) {
@@ -493,10 +556,12 @@ class AutoTradeAgent(
             enter(AgentPhase.EVALUATING, target = null)
             return
         }
+        val txId = allocateTxId()
+        val active = activeTxIds()
+        if (!active.add(txId)) return
         val trades = sales.map {
             CommodityTrade(l.destId, it.lot.commodityId, it.quantity.toFloat(), it.revenue, sale = true, blackMarket = it.blackMarket)
         }
-        if (!ctx.markets.trade(fleet, trades)) return
         val blackSales = sales.filter { it.blackMarket }.sumOf { it.revenue.toDouble() }.toFloat()
         val soldCost = sales.sumOf { it.cost.toDouble() }.toFloat()
         val unsold = l.lots.filter { lot -> sales.none { it.lot === lot } }
@@ -504,31 +569,49 @@ class AutoTradeAgent(
         val lost = l.lots.mapNotNull { lot -> (lot.quantity - (held[lot.commodityId] ?: 0)).takeIf { it > 0 }?.let { lot to it } }
         val lostCost = lost.sumOf { (lot, quantity) -> costOf(l, lot, quantity).toDouble() }.toFloat()
         val booked = costOnAccount
-        if (booked) {
-            ctx.ledger.bookSale(fleetId, revenue, soldCost, blackSales)
-            if (unsoldCost > 0f) ctx.ledger.bookUnsold(fleetId, unsoldCost)
-            if (lostCost > 0f) ctx.ledger.bookUnsold(fleetId, lostCost)
-        } else {
-            ctx.ledger.deposit(revenue)
+        val priorCargoCost = cargoCost
+        val nextQueued = queued.firstOrNull()?.takeIf { it.sourceId == l.destId && !ctx.windDown }
+        var committed = false
+        val result = try {
+            ctx.markets.tradeResult(fleet, trades, txId) {
+                if (booked) {
+                    ctx.ledger.bookSale(fleetId, revenue, soldCost, blackSales)
+                    if (unsoldCost > 0f) ctx.ledger.bookUnsold(fleetId, unsoldCost)
+                    if (lostCost > 0f) ctx.ledger.bookUnsold(fleetId, lostCost)
+                } else {
+                    ctx.ledger.deposit(revenue)
+                }
+                blackMarketSales += blackSales
+                for (sale in sales) {
+                    remember(ctx, RecentTrade(l.destId, sale.lot.commodityId, sale.quantity, sale = true, timestamp = now))
+                    record(ctx, l, sale)
+                }
+                cargoCost = 0f
+                costOnAccount = false
+                opportunityDropChecked = false
+                leg = null
+                if (nextQueued == null) queued.clear()
+                phase = AgentPhase.EVALUATING
+                committed = true
+            }
+        } finally {
+            active.remove(txId)
         }
-        if (lost.isNotEmpty()) ctx.events.emit(fleet, AgentEvent.CargoLost(lost.map { (lot, n) -> Goods(lot.commodityId, n) }, lostCost, booked))
-        blackMarketSales += blackSales
-        for (sale in sales) {
-            val c = sale.lot.commodityId
-            remember(ctx, RecentTrade(l.destId, c, sale.quantity, sale = true, timestamp = now))
-            record(ctx, l, sale)
+        if (result == TradeSubmitResult.REJECTED) return
+        if (committed) {
+            if (lost.isNotEmpty()) {
+                runCatching { ctx.events.emit(fleet, AgentEvent.CargoLost(lost.map { (lot, n) -> Goods(lot.commodityId, n) }, lostCost, booked)) }
+            }
+            val goods = sales.map { Goods(it.lot.commodityId, it.quantity, it.blackMarket) }
+            runCatching { ctx.events.emit(fleet, AgentEvent.Sold(l.destId, goods, revenue, revenue - (priorCargoCost - lostCost), booked)) }
         }
-        val goods = sales.map { Goods(it.lot.commodityId, it.quantity, it.blackMarket) }
-        ctx.events.emit(fleet, AgentEvent.Sold(l.destId, goods, revenue, revenue - (cargoCost - lostCost), booked))
-
-        cargoCost = 0f
-        costOnAccount = false
-        opportunityDropChecked = false
-        leg = null
-        val next = queued.firstOrNull()
-        if (next != null && next.sourceId == l.destId && !ctx.windDown) {
+        if (result == TradeSubmitResult.EXTERNAL_UNKNOWN) {
+            pause(fleet, ctx, "external_unknown:sell:tx=$txId:market=${l.destId}")
+            return
+        }
+        if (nextQueued != null) {
             queued.removeAt(0)
-            val verified = verifyQueuedLeg(fleet, ctx, next)
+            val verified = verifyQueuedLeg(fleet, ctx, nextQueued)
             if (verified != null) {
                 leg = verified
                 legStartedAt = ctx.clock.now()
