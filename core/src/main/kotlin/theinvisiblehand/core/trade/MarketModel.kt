@@ -98,6 +98,100 @@ interface PriceModel {
 }
 
 /**
+ * Short-lived per-planning price cache so repeated quantity probes during beam search and Lagrangian
+ * cargo packing hit memory instead of querying live game/LTV price curves thousands of times per tick.
+ */
+class CachingPriceModel(private val delegate: PriceModel) : PriceModel {
+    private val buyByMarket = HashMap<String, HashMap<String, IntFloatTable>>()
+    private val sellByMarket = HashMap<String, HashMap<String, IntFloatTable>>()
+
+    override fun buyTotal(marketId: String, commodityId: String, quantity: Int): Float {
+        if (quantity <= 0) return 0f
+        val table = buyByMarket
+            .getOrPut(marketId) { HashMap() }
+            .getOrPut(commodityId) { IntFloatTable() }
+        val cached = table.get(quantity)
+        if (!cached.isNaN()) return cached
+        val computed = delegate.buyTotal(marketId, commodityId, quantity)
+        table.put(quantity, computed)
+        return computed
+    }
+
+    override fun sellTotal(marketId: String, commodityId: String, quantity: Int): Float {
+        if (quantity <= 0) return 0f
+        val table = sellByMarket
+            .getOrPut(marketId) { HashMap() }
+            .getOrPut(commodityId) { IntFloatTable() }
+        val cached = table.get(quantity)
+        if (!cached.isNaN()) return cached
+        val computed = delegate.sellTotal(marketId, commodityId, quantity)
+        table.put(quantity, computed)
+        return computed
+    }
+
+    /** Primitive open-addressing map for positive Int keys -> Float values, avoiding boxed Integer allocation. */
+    private class IntFloatTable(initialCapacity: Int = 16) {
+        private var keys = IntArray(initialCapacity)
+        private var values = FloatArray(initialCapacity)
+        private var mask = initialCapacity - 1
+        private var size = 0
+
+        fun get(key: Int): Float {
+            var idx = mix(key) and mask
+            while (true) {
+                val k = keys[idx]
+                if (k == key) return values[idx]
+                if (k == 0) return Float.NaN
+                idx = (idx + 1) and mask
+            }
+        }
+
+        fun put(key: Int, value: Float) {
+            if ((size + 1) * 10 >= keys.size * 7) rehash()
+            var idx = mix(key) and mask
+            while (true) {
+                val k = keys[idx]
+                if (k == 0) {
+                    keys[idx] = key
+                    values[idx] = value
+                    size++
+                    return
+                }
+                if (k == key) {
+                    values[idx] = value
+                    return
+                }
+                idx = (idx + 1) and mask
+            }
+        }
+
+        private fun rehash() {
+            val oldKeys = keys
+            val oldValues = values
+            val newCap = oldKeys.size shl 1
+            keys = IntArray(newCap)
+            values = FloatArray(newCap)
+            mask = newCap - 1
+            for (i in oldKeys.indices) {
+                val k = oldKeys[i]
+                if (k != 0) {
+                    var idx = mix(k) and mask
+                    while (keys[idx] != 0) idx = (idx + 1) and mask
+                    keys[idx] = k
+                    values[idx] = oldValues[i]
+                }
+            }
+        }
+
+        private fun mix(x: Int): Int {
+            var h = x * -0x61c88647
+            h = h xor (h ushr 16)
+            return h
+        }
+    }
+}
+
+/**
  * Pending purchases reserve shelf stock and shift marginal prices ([pendingBuy] / [pendingSell]).
  * Recent completed trades already show up in the game's live prices, so they only count toward
  * market flow caps ([excessUsed] / [deficitUsed]) until the next economy tick.

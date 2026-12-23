@@ -4,14 +4,17 @@ import theinvisiblehand.core.settings.TIHSettings
 import theinvisiblehand.core.time.GameClock
 import theinvisiblehand.core.time.NEVER
 import theinvisiblehand.core.time.daysSinceOrInfinity
+import theinvisiblehand.core.trade.CachingPriceModel
 import theinvisiblehand.core.trade.Commitment
 import theinvisiblehand.core.trade.FlowUsage
+import theinvisiblehand.core.trade.PriceModel
 import theinvisiblehand.core.trade.Relocation
 import theinvisiblehand.core.trade.RouteSearch
 import theinvisiblehand.core.trade.SearchDiagnostics
 import theinvisiblehand.core.trade.SearchOrigin
 import theinvisiblehand.core.trade.TradePlan
 import theinvisiblehand.core.trade.TradePlanner
+import theinvisiblehand.core.trade.TravelModel
 import java.io.Serializable
 import kotlin.math.max
 import kotlin.math.min
@@ -279,8 +282,10 @@ class AutoTradeAgent(
         val share = ctx.coordinator.planningBudgetFor(fleetId)
         val shadowPrice = ctx.coordinator.budgetShadowPrice(fleetId)
         val flow = ctx.coordinator.flowFor(fleetId)
-        val baseSearch = newSearch(fleet, ctx)
-        val firstHopSearch = if (shadowPrice > 0f) newSearch(fleet, ctx, shadowPrice) else baseSearch
+        val cachedPrices = CachingPriceModel(ctx.markets.prices())
+        val travel = ctx.markets.travelFor(fleet)
+        val baseSearch = newSearch(fleet, ctx, prices = cachedPrices, travel = travel)
+        val firstHopSearch = if (shadowPrice > 0f) newSearch(fleet, ctx, shadowPrice, cachedPrices, travel) else baseSearch
         // Three-step ladder: drop the shadow price before widening the soft fair-share, so a low-ROI
         // route that fits the share does not take the whole pool away from waiting fleets.
         var lastAttemptDiag = SearchDiagnostics()
@@ -547,8 +552,10 @@ class AutoTradeAgent(
         val share = ctx.coordinator.planningBudgetFor(fleetId)
         val shadowPrice = ctx.coordinator.budgetShadowPrice(fleetId)
         val flow = ctx.coordinator.flowFor(fleetId)
-        val baseSearch = newSearch(fleet, ctx)
-        val firstHopSearch = if (shadowPrice > 0f) newSearch(fleet, ctx, shadowPrice) else baseSearch
+        val cachedPrices = CachingPriceModel(ctx.markets.prices())
+        val travel = ctx.markets.travelFor(fleet)
+        val baseSearch = newSearch(fleet, ctx, prices = cachedPrices, travel = travel)
+        val firstHopSearch = if (shadowPrice > 0f) newSearch(fleet, ctx, shadowPrice, cachedPrices, travel) else baseSearch
         val candidate = firstHopSearch.evaluateLeg(next.sourceId, next.destId, share, flow)
             ?: (if (shadowPrice > 0f) baseSearch.evaluateLeg(next.sourceId, next.destId, share, flow) else null)
             ?: (if (share < budget) baseSearch.evaluateLeg(next.sourceId, next.destId, budget, flow) else null)
@@ -560,11 +567,17 @@ class AutoTradeAgent(
 
     // --- Helpers -------------------------------------------------------------------------------
 
-    private fun newSearch(fleet: TradeFleet, ctx: AgentContext, budgetShadowPrice: Float = 0f) = RouteSearch(
+    private fun newSearch(
+        fleet: TradeFleet,
+        ctx: AgentContext,
+        budgetShadowPrice: Float = 0f,
+        prices: PriceModel = ctx.markets.prices(),
+        travel: TravelModel = ctx.markets.travelFor(fleet),
+    ) = RouteSearch(
         markets = ctx.markets.snapshot(),
         commodities = ctx.markets.commodities(),
-        travel = ctx.markets.travelFor(fleet),
-        prices = ctx.markets.prices(),
+        travel = travel,
+        prices = prices,
         logistics = fleet.logistics(),
         fuelUnitCost = ctx.markets.unitCosts().fuel,
         settings = ctx.settings.search,

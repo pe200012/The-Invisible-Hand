@@ -689,4 +689,69 @@ class RouteSearchTest {
         assertEquals(mapOf("food" to 100), leg.lots.associate { it.commodityId to it.quantity })
         assertEquals(900f, leg.netProfit, 0.01f)
     }
+
+    @Test
+    fun `caching price model deduplicates probes across rehashes and limits calls during tight multi-commodity packing`() {
+        var delegateCalls = 0
+        val raw = object : PriceModel {
+            override fun buyTotal(marketId: String, commodityId: String, quantity: Int): Float {
+                delegateCalls++
+                val base = when (commodityId) {
+                    "c0" -> 20f
+                    "c1" -> 35f
+                    "c2" -> 50f
+                    "c3" -> 80f
+                    "c4" -> 120f
+                    else -> 25f
+                }
+                return quantity * (base + 0.01f * quantity)
+            }
+
+            override fun sellTotal(marketId: String, commodityId: String, quantity: Int): Float {
+                delegateCalls++
+                val base = when (commodityId) {
+                    "c0" -> 34f
+                    "c1" -> 60f
+                    "c2" -> 80f
+                    "c3" -> 115f
+                    "c4" -> 165f
+                    else -> 44f
+                }
+                return quantity * (base - 0.015f * quantity).coerceAtLeast(1f)
+            }
+        }
+        val cached = CachingPriceModel(raw)
+        for (q in 1..150) {
+            assertEquals(cached.buyTotal("a", "c0", q), cached.buyTotal("a", "c0", q))
+            assertEquals(cached.sellTotal("b", "c0", q), cached.sellTotal("b", "c0", q))
+        }
+        assertEquals(300, delegateCalls)
+
+        delegateCalls = 0
+        val comms = (0..4).map { CommodityInfo("c$it", 1f, storedAsFuel = false) } + fuel
+        val srcQuotes = comms.map { c -> c.id to CommodityQuote(20f, 15f, excess = 600, deficit = 0, shelf = 600) }.toTypedArray()
+        val dstQuotes = comms.map { c -> c.id to CommodityQuote(80f, 40f, excess = 0, deficit = 600) }.toTypedArray()
+        val src = market("a", 0f, quotes = srcQuotes)
+        val dst = market("b", 2f, quotes = dstQuotes)
+        val byId = mapOf("a" to src, "b" to dst)
+        val travel = object : TravelModel {
+            override fun daysFromFleet(marketId: String) = lyFromFleet(marketId) * 2f
+            override fun lyFromFleet(marketId: String) = byId.getValue(marketId).hyperX
+            override fun days(fromMarketId: String, toMarketId: String) = ly(fromMarketId, toMarketId) * 2f
+            override fun ly(fromMarketId: String, toMarketId: String) = byId.getValue(fromMarketId).lyTo(byId.getValue(toMarketId))
+        }
+        val s = RouteSearch(
+            markets = listOf(src, dst),
+            commodities = comms,
+            travel = travel,
+            prices = raw,
+            logistics = FleetLogistics(cargoSpaceLeft = 800f, fuelSpaceLeft = 300f, fuelPerLy = 2f),
+            fuelUnitCost = 25f,
+            settings = defaults.copy(minProfitPerDay = 0f, minMarginPerDay = 0f),
+        )
+        val leg = s.evaluateLeg("a", "b", 25_000f, FlowUsage())!!.leg
+        assertTrue(leg.netProfit > 10_000f)
+        assertTrue(leg.buyCost <= 25_000f + 0.01f)
+        assertTrue(delegateCalls < 1_200) { "expected memoized Lagrangian packing under 1200 price queries, got $delegateCalls" }
+    }
 }

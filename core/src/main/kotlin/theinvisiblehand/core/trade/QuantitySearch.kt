@@ -11,11 +11,46 @@ internal object QuantitySearch {
      * Where [value] peaks in 1..[max], tolerant of small discrete rounding ripples.
      * Samples across the range first, narrows with wide-step trisection, and finishes with a local scan.
      */
-    fun peak(max: Int, value: (Int) -> Float): Int {
-        if (max <= 1) return max
-        if (max <= SCAN_LIMIT) return scanPeak(1, max, value)
+    fun peak(max: Int, value: (Int) -> Float): Int = peakInRange(1, max, value)
 
-        val samples = samplePoints(max)
+    /**
+     * Finds the peak of [value] in [minQ]..[maxQ] sampled on multiples of [gridStep] (plus endpoints).
+     * Used during Lagrangian multiplier bisection on large-cap commodities so intermediate probes stay
+     * on a shared coarse grid and hit the price cache before final exact remainder fill.
+     */
+    fun peakOnGrid(minQ: Int, maxQ: Int, gridStep: Int, value: (Int) -> Float): Int {
+        if (gridStep <= 1 || maxQ - minQ <= gridStep * 2) return peakInRange(minQ, maxQ, value)
+        val start = minQ.coerceIn(1, maxQ)
+        val kLo = (start + gridStep - 1) / gridStep
+        val kHi = maxQ / gridStep
+        if (kLo > kHi) return peakInRange(start, maxQ, value)
+        val bestK = peakInRange(kLo, kHi) { k -> value(k * gridStep) }
+        var bestQ = bestK * gridStep
+        var bestV = value(bestQ)
+        if (start < bestQ) {
+            val vStart = value(start)
+            if (vStart > bestV) {
+                bestV = vStart
+                bestQ = start
+            }
+        }
+        if (maxQ > bestQ) {
+            val vMax = value(maxQ)
+            if (vMax > bestV) bestQ = maxQ
+        }
+        return bestQ
+    }
+
+    /**
+     * Where [value] peaks in [minQ]..[maxQ] using power-of-two aligned (dyadic) coarse probes so
+     * repeated searches on narrowing bounds reuse cached price queries.
+     */
+    fun peakInRange(minQ: Int, maxQ: Int, value: (Int) -> Float): Int {
+        if (maxQ <= 0) return 0
+        val start = minQ.coerceIn(1, maxQ)
+        if (maxQ - start <= SCAN_LIMIT) return scanPeak(start, maxQ, value)
+
+        val samples = samplePoints(start, maxQ)
         val vals = FloatArray(samples.size) { value(samples[it]) }
         var bestIdx = 0
         for (i in 1 until vals.size) {
@@ -78,15 +113,21 @@ internal object QuantitySearch {
         return best
     }
 
-    private fun samplePoints(max: Int): IntArray {
+    private fun samplePoints(max: Int): IntArray = samplePoints(1, max)
+
+    private fun samplePoints(lo: Int, hi: Int): IntArray {
+        val span = hi - lo
+        var step = Integer.highestOneBit((span / SAMPLES).coerceAtLeast(1))
+        if (span / step > SAMPLES) step = step shl 1
         val points = ArrayList<Int>(SAMPLES + LOW_PROBES.size + 2)
-        points += 1
-        for (p in LOW_PROBES) if (p < max) points += p
-        for (i in 1 until SAMPLES) {
-            val q = (max.toLong() * i / SAMPLES).toInt()
-            if (q in 2 until max) points += q
+        points += lo
+        for (p in LOW_PROBES) if (p in (lo + 1) until hi) points += p
+        var q = ((lo / step) + 1) * step
+        while (q < hi) {
+            points += q
+            q += step
         }
-        points += max
+        points += hi
         return points.distinct().sorted().toIntArray()
     }
 
