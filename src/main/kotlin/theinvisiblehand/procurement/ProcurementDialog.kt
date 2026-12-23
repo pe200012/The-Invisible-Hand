@@ -9,10 +9,12 @@ import com.fs.starfarer.api.campaign.rules.MemoryAPI
 import com.fs.starfarer.api.combat.EngagementResultAPI
 import com.fs.starfarer.api.impl.campaign.CoreCampaignPluginImpl
 import com.fs.starfarer.api.impl.campaign.fleets.RouteLocationCalculator
+import com.fs.starfarer.api.impl.campaign.ids.Commodities
 import com.fs.starfarer.api.ui.TooltipMakerAPI
 import com.fs.starfarer.api.util.Misc
 import org.lwjgl.input.Keyboard
 import theinvisiblehand.config.ModSettings
+import theinvisiblehand.core.dispatch.CargoKind
 import theinvisiblehand.core.procurement.Cart
 import theinvisiblehand.core.procurement.Delivery
 import theinvisiblehand.core.procurement.OrderLine
@@ -21,6 +23,7 @@ import theinvisiblehand.core.procurement.PlannedRoute
 import theinvisiblehand.dispatch.DispatchPricing
 import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.CargoRules
+import theinvisiblehand.game.CommLinks
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.PlayerTreasury
 import theinvisiblehand.game.TravelTime
@@ -88,8 +91,14 @@ class ProcurementDialog(
             Option.MENU -> showMenu()
             Option.CONFIRM -> confirm()
             Option.CANCEL_ORDER -> {
-                manager.orderOf(fleet.id)?.let { manager.cancel(it.id) }
-                dialog.textPanel.addPara(Text.get("proc.dialog.cancelled"))
+                val order = manager.orderOf(fleet.id)
+                when (val result = order?.let { manager.cancelOrQueue(it.id) }) {
+                    is ProcurementManager.CommandResult.Queued ->
+                        Text.para(dialog.textPanel, "proc.dialog.cancelQueued", Text.days(result.delayDays))
+                    ProcurementManager.CommandResult.Applied ->
+                        dialog.textPanel.addPara(Text.get("proc.dialog.cancelled"))
+                    else -> dialog.textPanel.addPara(Text.get("proc.dialog.cancelled"))
+                }
                 done()
             }
             Option.HANDOVER -> {
@@ -201,6 +210,10 @@ class ProcurementDialog(
         route = if (cart.isEmpty()) null else manager.plan(fleet, orderLines(emptyMap()), delivery, storageMarketId, allowBlackMarkets)
     }
 
+    private fun requestedFuelAmount(): Float =
+        orderLines(emptyMap()).filter { it.kind == CargoKind.COMMODITY && it.itemId == Commodities.FUEL }
+            .sumOf { it.wanted.toDouble() }.toFloat()
+
     private fun problems(): List<String> {
         val out = ArrayList<String>()
         if (cart.isEmpty()) out += Text.get("proc.dialog.problem.empty")
@@ -208,6 +221,24 @@ class ProcurementDialog(
         if (r != null && r.isEmpty) out += Text.get("proc.dialog.problem.nothingPlanned")
         if (delivery == Delivery.STORAGE && Markets.byId(storageMarketId)?.let { Misc.playerHasStorageAccess(it) } != true) {
             out += Text.get("proc.dialog.problem.noStorage")
+        }
+        if (delivery == Delivery.PLAYER && !cart.isEmpty()) {
+            val quote = CommLinks.handoverQuote(fleet)
+            val need = (r?.goodsCost ?: 0f) + quote.fee.toFloat()
+            if (quote.fee > 0L && PlayerTreasury.credits() < quote.fee.toFloat()) {
+                out += Text.format("handover.problem.cannotAffordFee", Text.credits(quote.fee.toFloat()))
+            } else if (quote.fee > 0L && r != null && PlayerTreasury.credits() < need) {
+                out += Text.format("handover.problem.cannotAffordTotal", Text.credits(need))
+            }
+            val fuelReq = requestedFuelAmount()
+            if (fuelReq > 0f) {
+                val towed = orderLines(emptyMap()).filter { it.isShip }.sumOf { it.fuelPerLy.toDouble() }.toFloat()
+                val (range, nearestPort) = CommLinks.evaluateRemoteFuel(fleet, fuelReq, towed)
+                if (!range.safe) {
+                    val portName = nearestPort?.name ?: Text.get("handover.fuel.nearestStorageFallback")
+                    out += Text.format("handover.fuel.exceedsRange", Math.round(range.maxDeliverableFuel), portName)
+                }
+            }
         }
         return out
     }
@@ -245,6 +276,22 @@ class ProcurementDialog(
             if (blackMarkets) info.addPara(Text.get("proc.dialog.receipt.blackNote"), Misc.getGrayColor(), 5f)
             Text.para(info, 10f, "proc.dialog.receipt.days", Counts.days(r.days))
             Text.para(info, 3f, "proc.dialog.receipt.cost", Text.credits(r.goodsCost))
+            if (delivery == Delivery.PLAYER) {
+                val quote = CommLinks.handoverQuote(fleet)
+                if (quote.isLocal) {
+                    info.addPara(Text.get("handover.receipt.freeLocal"), Misc.getGrayColor(), 3f)
+                } else {
+                    Text.para(info, 3f, "handover.receipt.fee", Text.credits(quote.fee.toFloat()), Text.days(quote.followDays))
+                }
+                val fuelReq = requestedFuelAmount()
+                if (fuelReq > 0f) {
+                    val towed = orderLines(emptyMap()).filter { it.isShip }.sumOf { it.fuelPerLy.toDouble() }.toFloat()
+                    val (range, _) = CommLinks.evaluateRemoteFuel(fleet, fuelReq, towed)
+                    if (range.safe && range.requiredReserveFuel > 0f) {
+                        Text.para(info, 3f, "handover.fuel.maxSafe", Math.round(range.maxDeliverableFuel))
+                    }
+                }
+            }
             val credits = PlayerTreasury.credits()
             if (credits < r.goodsCost) {
                 Text.para(info, 3f, "proc.dialog.receipt.short", Text.credits(credits), highlight = bad)
@@ -283,7 +330,12 @@ class ProcurementDialog(
         val r = route ?: return showMenu()
         if (problems().isNotEmpty() || r.isEmpty) return showMenu()
         val lines = orderLines(r.quotes() + fallbackQuotes())
-        val order = manager.place(fleet, lines, r, delivery, storageMarketId, allowBlackMarkets)
+        val quote = if (delivery == Delivery.PLAYER) CommLinks.handoverQuote(fleet) else null
+        val order = manager.place(fleet, lines, r, delivery, storageMarketId, allowBlackMarkets, handoverFee = quote?.fee ?: 0L)
+        if (order == null) {
+            dialog.textPanel.addPara(Text.format("handover.problem.cannotAffordFee", Text.credits((quote?.fee ?: 0L).toFloat())), Misc.getNegativeHighlightColor())
+            return showMenu()
+        }
         manager.keepDraft(fleet.id, null)
         val text = dialog.textPanel
         if (order.stage == OrderStage.WAITING_FOR_GROUP) {

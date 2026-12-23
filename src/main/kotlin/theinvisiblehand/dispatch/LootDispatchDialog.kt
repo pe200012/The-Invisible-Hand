@@ -31,6 +31,8 @@ import theinvisiblehand.core.dispatch.MarketChoice
 import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.CombatReconciler
+import theinvisiblehand.game.CommLinks
+import theinvisiblehand.game.GameMode
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.PlayerTreasury
 import theinvisiblehand.game.TravelTime
@@ -454,7 +456,7 @@ class LootDispatchDialog(
             if (site is CacheRules.Site.At) {
                 if (site.anchor != null) Text.para(info, PARAGRAPH, "dispatch.dialog.site", CargoSites.where(site.anchor))
                 else info.addPara(Text.get("dispatch.dialog.siteInSpace"), PARAGRAPH)
-                val lifetime = dispatchSettings.cacheLifetimeDays
+                val lifetime = if (GameMode.isExtended()) dispatchSettings.extendedCacheLifetimeDays else dispatchSettings.cacheLifetimeDays
                 if (lifetime > 0f) Text.para(info, LINE, "dispatch.ability.lifetime", Math.round(lifetime))
             }
         }
@@ -464,6 +466,11 @@ class LootDispatchDialog(
         val market = Markets.byId(state.targetMarketId)
         val selection = state.selection?.takeUnless { it.isEmpty() }
         if (c != null) {
+            val delayTarget = (c as? Carrier.Courier)?.origin?.primaryEntity ?: c.fleet
+            if (!CommLinks.isInstant(delayTarget)) {
+                val delay = CommLinks.delayDays(delayTarget)
+                warnings += Text.format("dispatch.dialog.offlineWarning", Text.days(delay))
+            }
             tooLate(c)?.let { warnings += it }
             if (market?.starSystem != null && CombatReconciler.get().defeatWarningFor(c.fleet.id, market.starSystem.id)) {
                 warnings += Text.format("combat.warning.recentDefeat", market.starSystem.nameWithLowercaseTypeShort)
@@ -527,10 +534,16 @@ class LootDispatchDialog(
         val items = items(check.selection, check.mode)
         if (items.isEmpty()) return warn("dispatch.dialog.transferFailed")
         val cost = c.tripCost(pickup, market.primaryEntity, check.mode, items.values.sum())
-        if (PlayerTreasury.credits() < cost) {
+        val delayTarget = (c as? Carrier.Courier)?.origin?.primaryEntity ?: c.fleet
+        val offline = !CommLinks.isInstant(delayTarget)
+        if (!offline && PlayerTreasury.credits() < cost) {
             dialog.textPanel.addPara(Text.format("dispatch.dialog.cannotAffordTrip", Text.credits(cost)), Misc.getNegativeHighlightColor())
             return showOptions()
         }
+        val courierOriginId = (c as? Carrier.Courier)?.origin?.id
+        val courierFleetId = (c as? Carrier.TaskGroup)?.fleet?.id
+        val escortFP = (c as? Carrier.Courier)?.escortFP ?: 0
+        val escortFee = (c as? Carrier.Courier)?.escortFee(pickup, market.primaryEntity) ?: 0f
         val booked = if (orphanId == null) {
             // The fleet may have moved, or been seen, since the dialog opened.
             val site = CacheRules.site(player)
@@ -542,13 +555,25 @@ class LootDispatchDialog(
                 return showOptions()
             }
             val anchor = (site as CacheRules.Site.At).anchor
-            manager.book(items, anchor, c, market.id, check.mode, cost) != null
+            if (offline) {
+                manager.bookOffline(items, anchor, c.kind, courierOriginId, courierFleetId, delayTarget, market.id, check.mode, cost, escortFP, escortFee) != null
+            } else {
+                manager.book(items, anchor, c, market.id, check.mode, cost) != null
+            }
         } else {
-            manager.reassign(orphanId, c, market.id, check.mode, cost)
+            if (offline) {
+                manager.reassignOffline(orphanId, c.kind, courierOriginId, courierFleetId, delayTarget, market.id, check.mode, cost, escortFP, escortFee)
+            } else {
+                manager.reassign(orphanId, c, market.id, check.mode, cost)
+            }
         }
         if (!booked) return warn("dispatch.dialog.transferFailed")
-        val launched = if (check.mode == DispatchMode.STORE) "dispatch.dialog.launchedStore" else "dispatch.dialog.launched"
-        Text.para(dialog.textPanel, launched, c.name, market.name)
+        if (offline) {
+            Text.para(dialog.textPanel, "dispatch.dialog.queued", market.name, Text.days(CommLinks.delayDays(delayTarget)))
+        } else {
+            val launched = if (check.mode == DispatchMode.STORE) "dispatch.dialog.launchedStore" else "dispatch.dialog.launched"
+            Text.para(dialog.textPanel, launched, c.name, market.name)
+        }
         leave()
     }
 

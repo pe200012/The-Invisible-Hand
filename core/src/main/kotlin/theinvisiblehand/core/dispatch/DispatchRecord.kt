@@ -1,5 +1,6 @@
 package theinvisiblehand.core.dispatch
 
+import theinvisiblehand.core.logistics.PendingOrderIntent
 import theinvisiblehand.core.settings.DispatchSettings
 import theinvisiblehand.core.time.NEVER
 import java.io.Serializable
@@ -55,6 +56,13 @@ enum class DispatchStage {
 
     /** Cancelled while the carrier was in hyperspace: it drops the manifest once it is in a star system. */
     DROPPING,
+
+    /**
+     * Cargo is sealed in a local cache/drop while the player is outside comm relay range; the dispatch
+     * command is queued in [DispatchRecord.pendingIntent] and charges/launches the carrier upon delivery.
+     * Appended at the end so legacy [PENDING_SPAWN] cleanup stays intact.
+     */
+    AWAITING_DISPATCH,
 }
 
 /**
@@ -132,7 +140,70 @@ class DispatchRecord(
     /** Non-refundable escort hiring fee paid up front for an Extended Mode courier (0 in normal mode). */
     var escortFeePaid: Float = 0f
 
+    /** Monotonic version for remote intent queue and local revocation. */
+    var intentVersion: Int = 0
+
+    /** Latest queued remote command while outside comm relay range. */
+    var pendingIntent: PendingOrderIntent? = null
+
+    /** Cumulative days this manifest has spent on the ground across caches/drops (never reset on re-drop). */
+    var groundDaysUsed: Float = 0f
+
+    /** Timestamp (ms) when the manifest most recently touched the ground; [NEVER] while aboard a carrier. */
+    var groundSince: Long = NEVER
+
+    /** Frozen lifetime cap (days) chosen when the site was first built; 0 means infinite once [cacheLifetimeFrozen] is true. */
+    var cacheLifetimeLimit: Float = -1f
+
+    /** True once [cacheLifetimeLimit] has been frozen; false distinguishes legacy saves whose Float defaulted to 0f. */
+    var cacheLifetimeFrozen: Boolean = false
+
     fun manifestUnits(): Int = manifest.sumOf { it.quantity.toDouble() }.toInt()
+
+    /** Freezes the site lifetime limit once at initial site creation; never overwrites an already-frozen limit. */
+    fun freezeLifetimeLimit(extendedMode: Boolean, normalLimitDays: Float, extendedLimitDays: Float) {
+        if (cacheLifetimeFrozen) return
+        val raw = if (extendedMode) extendedLimitDays else normalLimitDays
+        cacheLifetimeLimit = if (raw.isFinite() && raw >= 0f) raw else 0f
+        cacheLifetimeFrozen = true
+    }
+
+    /** Starts the ground clock when the manifest lands in a site, preserving [groundDaysUsed]. */
+    fun startGroundClock(now: Long) {
+        if (groundSince == NEVER || groundSince == 0L) {
+            groundSince = now
+        }
+    }
+
+    /** Stops the ground clock when loaded onto a carrier, accumulating elapsed ground days into [groundDaysUsed]. */
+    fun pauseGroundClock(elapsedDaysSinceGround: Float) {
+        if (groundSince != NEVER && groundSince != 0L) {
+            if (elapsedDaysSinceGround.isFinite() && elapsedDaysSinceGround > 0f) {
+                groundDaysUsed += elapsedDaysSinceGround
+            }
+            groundSince = NEVER
+        }
+    }
+
+    /** Effective lifetime cap (days), falling back to [fallbackLimitDays] for un-frozen legacy saves. */
+    fun effectiveLifetimeLimit(fallbackLimitDays: Float): Float =
+        if (cacheLifetimeFrozen && cacheLifetimeLimit >= 0f) cacheLifetimeLimit else fallbackLimitDays
+
+    /** Remaining ground days until salvagers find the manifest; null when lifetime is infinite (0). */
+    fun remainingGroundDays(
+        elapsedDaysSinceGround: Float,
+        fallbackLimitDays: Float,
+        onGround: Boolean = groundSince != NEVER && groundSince != 0L,
+    ): Float? {
+        val limit = effectiveLifetimeLimit(fallbackLimitDays)
+        if (!limit.isFinite() || limit <= 0f) return null
+        val live = if (onGround && elapsedDaysSinceGround.isFinite() && elapsedDaysSinceGround > 0f) {
+            elapsedDaysSinceGround
+        } else {
+            0f
+        }
+        return (limit - (groundDaysUsed + live)).coerceAtLeast(0f)
+    }
 
     /** Adds one sale; the goods name becomes "mixed" once two different names were sold. */
     fun recordSale(revenue: Float, units: Int, goodsName: String?) {
@@ -157,6 +228,10 @@ class DispatchRecord(
         if (insurancePaid < 0L) insurancePaid = 0L
         if (escortFP < 0) escortFP = 0
         if (!escortFeePaid.isFinite() || escortFeePaid < 0f) escortFeePaid = 0f
+        if (intentVersion < 0) intentVersion = 0
+        if (!groundDaysUsed.isFinite() || groundDaysUsed < 0f) groundDaysUsed = 0f
+        if (groundSince == 0L) groundSince = NEVER
+        if (!cacheLifetimeFrozen) cacheLifetimeLimit = -1f
         return this
     }
 

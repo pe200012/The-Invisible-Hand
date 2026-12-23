@@ -94,6 +94,24 @@ dispatch.cacheSuppliesPer1000  (default: 25)
 dispatch.cacheLifetimeDays  (default: 120)
   Cache Lifetime (days): Days until salvagers empty a cache, or cargo a carrier left behind, that no carrier collected. 0 keeps it for good.
 
+dispatch.extendedCacheLifetimeDays  (default: 60)
+  Extended Cache Lifetime (days): Days until salvagers empty a loot cache or drop in Extended Mode. 0 keeps it permanently. Frozen when the site is created and cumulative across re-drops.
+
+dispatch.handoverFollowDays  (default: 7)
+  Handover Follow Window (days): Days a carrier waits beside you after first rendezvous in normal mode before returning to authorized storage.
+
+dispatch.extendedHandoverFollowDays  (default: 3)
+  Extended Handover Follow Window (days): Days a carrier waits beside you after first rendezvous in Extended Mode before returning to authorized storage.
+
+dispatch.handoverFeeMult  (default: 1)
+  Handover Fee Multiplier: Scales the remote player-handover dispatch fee. 0 disables the fee; same star system or direct hyperspace contact is always free.
+
+dispatch.offlineDelayMult  (default: 1)
+  Offline Command Delay Multiplier: Scales command delivery delay when outside comm relay coverage. Reconnecting to a relay delivers queued commands immediately.
+
+dispatch.fuelReservePercent  (default: 20)
+  Extended Fuel Reserve (percent): Extra travel fuel reserve kept by carriers on Extended Mode remote fuel handovers, excluding customer fuel bound for your fleet.
+
 dispatch.courierFeePercent  (default: 15)
   Courier Commission (percent): Share of sale proceeds charged by a chartered courier. Your own task groups charge no commission.
 

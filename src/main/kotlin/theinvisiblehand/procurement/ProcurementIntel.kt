@@ -12,9 +12,11 @@ import com.fs.starfarer.api.ui.IntelUIAPI
 import com.fs.starfarer.api.ui.SectorMapAPI
 import com.fs.starfarer.api.ui.TooltipMakerAPI
 import com.fs.starfarer.api.util.Misc
+import theinvisiblehand.core.logistics.CommDelayRules
 import theinvisiblehand.core.procurement.Delivery
 import theinvisiblehand.core.procurement.OrderStage
 import theinvisiblehand.core.procurement.ProcurementOrder
+import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.Fleets
 import theinvisiblehand.game.IntelEnding
 import theinvisiblehand.game.Markets
@@ -85,10 +87,21 @@ class ProcurementIntel(val orderId: String, private val fleetName: String) : Bas
         }
         val o = order ?: return
         info.addPara(status(o), opad)
+        o.pendingIntent?.let { intent ->
+            val left = 0f.coerceAtLeast(((intent.deliverAt - CampaignClock.now()).toDouble() / CommDelayRules.MS_PER_DAY).toFloat())
+            Text.para(info, pad, "handover.intel.pendingIntent", Text.days(left))
+        }
         eta(o)?.let { Text.para(info, pad, "proc.intel.eta", Counts.days(it)) }
         Text.para(info, pad, "proc.intel.spentSoFar", Text.credits(o.spent))
+        if (o.handoverFeePaid > 0L) Text.para(info, pad, "handover.intel.feePaid", Text.credits(o.handoverFeePaid.toFloat()))
         if (o.towFuel > 0f) Text.para(info, pad, "proc.intel.towFuel", Math.round(o.towFuel))
-        if (o.stage == OrderStage.WITH_PLAYER) info.addPara(Text.get("proc.intel.withPlayerHelp"), Misc.getHighlightColor(), opad)
+        if (o.stage == OrderStage.WITH_PLAYER) {
+            if (o.followDeadlineAt > 0L) {
+                val left = 0f.coerceAtLeast(((o.followDeadlineAt - CampaignClock.now()).toDouble() / CommDelayRules.MS_PER_DAY).toFloat())
+                Text.para(info, pad, "handover.intel.followLeft", Text.days(left))
+            }
+            info.addPara(Text.get("proc.intel.withPlayerHelp"), Misc.getHighlightColor(), opad)
+        }
         lines(info, o)
         if (o.stops.isNotEmpty()) {
             heading(info, "proc.intel.section.route")
@@ -140,7 +153,7 @@ class ProcurementIntel(val orderId: String, private val fleetName: String) : Bas
 
     override fun buttonPressConfirmed(buttonId: Any?, ui: IntelUIAPI) {
         if (buttonId == BUTTON_CANCEL) {
-            ProcurementManager.get().cancel(orderId)
+            ProcurementManager.get().cancelOrQueue(orderId)
             ui.updateUIForItem(this)
             return
         }

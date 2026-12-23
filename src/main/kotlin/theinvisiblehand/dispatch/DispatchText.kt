@@ -57,6 +57,7 @@ internal object DispatchText {
                 Text.format(if (r.mode == DispatchMode.STORE) "dispatch.intel.status.storing" else "dispatch.intel.status.selling", target)
             DispatchStage.ORPHANED -> Text.format("dispatch.intel.status.orphaned", place)
             DispatchStage.DROPPING -> Text.format("dispatch.intel.status.dropping", carrier)
+            DispatchStage.AWAITING_DISPATCH -> Text.format("dispatch.intel.status.awaitingDispatch", place, target)
             else -> Text.get("dispatch.intel.status.other")
         }
     }

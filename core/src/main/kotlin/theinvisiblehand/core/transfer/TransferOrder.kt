@@ -5,6 +5,8 @@ import theinvisiblehand.core.dispatch.CargoKind
 import theinvisiblehand.core.dispatch.CargoRoom
 import theinvisiblehand.core.dispatch.ManifestLine
 import theinvisiblehand.core.logistics.Haul
+import theinvisiblehand.core.logistics.PendingOrderIntent
+import theinvisiblehand.core.time.NEVER
 import java.io.Serializable
 import kotlin.math.floor
 
@@ -227,6 +229,31 @@ class TransferOrder(
 
     /** Safe friendly market chosen for post-battle retreat/repair when paused. */
     var retreatMarketId: String? = null
+
+    /** Remote player-handover dispatch fee already paid for this order (charged once on confirmation; delta on system change). */
+    var handoverFeePaid: Long = 0L
+
+    /** Confirmed rendezvous star system id (null when in hyperspace or unspecified). */
+    var rendezvousSystemId: String? = null
+
+    /** Confirmed rendezvous hyperspace coordinates. */
+    var rendezvousHyperX: Float = 0f
+    var rendezvousHyperY: Float = 0f
+
+    /** Pursuit deadline timestamp (ms) locked when departing toward the player. */
+    var pursuitDeadlineAt: Long = NEVER
+
+    /** First physical rendezvous timestamp (ms); never reset by partial handovers or reloads. */
+    var followStartedAt: Long = NEVER
+
+    /** Follow deadline timestamp (ms) locked on first rendezvous; triggers physical return to storage. */
+    var followDeadlineAt: Long = NEVER
+
+    /** Monotonic version for remote intent queue and local revocation. */
+    var intentVersion: Int = 0
+
+    /** Latest queued remote command while outside comm relay range. */
+    var pendingIntent: PendingOrderIntent? = null
 
     /** The market ID of the pickup stop currently targeted. */
     fun activeSourceId(): String = currentSourceId ?: sourceMarketId
@@ -566,6 +593,11 @@ class TransferOrder(
         if (extraSources == null) extraSources = ArrayList()
         if (currentSourceId == null) currentSourceId = sourceMarketId
         if (insurancePaid < 0L) insurancePaid = 0L
+        if (handoverFeePaid < 0L) handoverFeePaid = 0L
+        if (intentVersion < 0) intentVersion = 0
+        if (pursuitDeadlineAt == 0L) pursuitDeadlineAt = NEVER
+        if (followStartedAt == 0L) followStartedAt = NEVER
+        if (followDeadlineAt == 0L) followDeadlineAt = NEVER
         return this
     }
 

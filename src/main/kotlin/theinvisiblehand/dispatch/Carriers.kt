@@ -136,6 +136,13 @@ sealed class Carrier {
             return out
         }
 
+        /** Assembles a fresh courier from [originMarketId] (used when an offline dispatch intent arrives). */
+        fun courierAt(originMarketId: String, escortFP: Int): Courier? {
+            val origin = Markets.byId(originMarketId)?.takeIf { Markets.isTradeable(it, Global.getSector().playerFaction) } ?: return null
+            val fleet = assembleCourier(origin, escortFP.coerceAtLeast(0)) ?: return null
+            return Courier(origin, fleet, escortFP.coerceAtLeast(0))
+        }
+
         private fun courier(pickup: SectorEntityToken): Courier? {
             val origin = Markets.tradeable(Global.getSector().playerFaction)
                 .minByOrNull { RouteLocationCalculator.getTravelDays(it.primaryEntity, pickup) } ?: return null

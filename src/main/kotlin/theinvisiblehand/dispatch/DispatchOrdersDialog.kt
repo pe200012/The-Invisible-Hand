@@ -260,12 +260,17 @@ class DispatchOrdersDialog(
     }
 
     private fun redirect(mode: DispatchMode, market: MarketAPI) {
-        val cost = manager.redirect(recordId, mode, market)
-        if (cost == null) {
-            dialog.textPanel.addPara(Text.get("dispatch.orders.redirectFailed"), Misc.getNegativeHighlightColor())
-        } else {
-            Text.para(dialog.textPanel, if (mode == DispatchMode.STORE) "dispatch.orders.redirected.store" else "dispatch.orders.redirected.sell", market.name)
-            if (cost > 0f) AddRemoveCommodity.addCreditsLossText(Math.round(cost), dialog.textPanel)
+        when (val result = manager.redirectOrQueue(recordId, mode, market)) {
+            is LootDispatchManager.RedirectResult.Applied -> {
+                Text.para(dialog.textPanel, if (mode == DispatchMode.STORE) "dispatch.orders.redirected.store" else "dispatch.orders.redirected.sell", market.name)
+                if (result.cost > 0f) AddRemoveCommodity.addCreditsLossText(Math.round(result.cost), dialog.textPanel)
+            }
+            is LootDispatchManager.RedirectResult.Queued -> {
+                Text.para(dialog.textPanel, "dispatch.orders.redirectQueued", market.name, Text.days(result.delayDays))
+            }
+            LootDispatchManager.RedirectResult.Failed -> {
+                dialog.textPanel.addPara(Text.get("dispatch.orders.redirectFailed"), Misc.getNegativeHighlightColor())
+            }
         }
         showOptions()
     }
@@ -286,15 +291,21 @@ class DispatchOrdersDialog(
     }
 
     private fun cancel() {
-        if (!manager.cancel(recordId)) {
-            dialog.textPanel.addPara(Text.get("dispatch.orders.cancelFailed"), Misc.getNegativeHighlightColor())
-            return showOptions()
-        }
-        val r = record
-        val site = CargoSites.byId(r?.siteId)
-        when {
-            r?.stage == DispatchStage.DROPPING -> Text.para(dialog.textPanel, "dispatch.orders.cancelledLater", destinationSystem(r))
-            site != null -> Text.para(dialog.textPanel, "dispatch.orders.cancelled", CargoSites.where(site))
+        when (val result = manager.cancelOrQueue(recordId)) {
+            LootDispatchManager.CancelResult.Applied -> {
+                val r = record
+                val site = CargoSites.byId(r?.siteId)
+                when {
+                    r?.stage == DispatchStage.DROPPING -> Text.para(dialog.textPanel, "dispatch.orders.cancelledLater", destinationSystem(r))
+                    site != null -> Text.para(dialog.textPanel, "dispatch.orders.cancelled", CargoSites.where(site))
+                }
+            }
+            is LootDispatchManager.CancelResult.Queued -> {
+                Text.para(dialog.textPanel, "dispatch.orders.cancelQueued", Text.days(result.delayDays))
+            }
+            LootDispatchManager.CancelResult.Failed -> {
+                dialog.textPanel.addPara(Text.get("dispatch.orders.cancelFailed"), Misc.getNegativeHighlightColor())
+            }
         }
         showOptions()
     }

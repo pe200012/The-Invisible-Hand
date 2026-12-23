@@ -11,10 +11,12 @@ import com.fs.starfarer.api.ui.IntelUIAPI
 import com.fs.starfarer.api.ui.SectorMapAPI
 import com.fs.starfarer.api.ui.TooltipMakerAPI
 import com.fs.starfarer.api.util.Misc
+import theinvisiblehand.core.logistics.CommDelayRules
 import theinvisiblehand.core.transfer.TransferDestination
 import theinvisiblehand.core.transfer.TransferOrder
 import theinvisiblehand.core.transfer.TransferShipState
 import theinvisiblehand.core.transfer.TransferStage
+import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.Fleets
 import theinvisiblehand.game.IntelEnding
 import theinvisiblehand.game.Markets
@@ -92,6 +94,10 @@ class TransferIntel(val orderId: String, private val fleetName: String) : BaseIn
         }
         val o = order ?: return
         info.addPara(status(o), opad)
+        o.pendingIntent?.let { intent ->
+            val left = 0f.coerceAtLeast(((intent.deliverAt - CampaignClock.now()).toDouble() / CommDelayRules.MS_PER_DAY).toFloat())
+            Text.para(info, pad, "handover.intel.pendingIntent", Text.days(left))
+        }
         Text.para(info, pad, "xfer.intel.from", Markets.byId(o.activeSourceId())?.name ?: o.activeSourceId())
         if (o.remainingStops() > 0) {
             val rest = o.extraSources.joinToString(Text.get("xfer.standing.listSeparator")) { Markets.byId(it)?.name ?: it }
@@ -99,8 +105,15 @@ class TransferIntel(val orderId: String, private val fleetName: String) : BaseIn
         }
         if (o.trips > 0) Text.para(info, pad, "xfer.intel.trips", o.trips)
         if (o.revenue > 0f) Text.para(info, pad, "xfer.intel.revenue", Text.credits(o.revenue))
+        if (o.handoverFeePaid > 0L) Text.para(info, pad, "handover.intel.feePaid", Text.credits(o.handoverFeePaid.toFloat()))
         if (o.towFuel > 0f) Text.para(info, pad, "xfer.intel.towFuel", Math.round(o.towFuel))
-        if (o.stage == TransferStage.WITH_PLAYER) info.addPara(Text.get("xfer.intel.withPlayerHelp"), Misc.getHighlightColor(), opad)
+        if (o.stage == TransferStage.WITH_PLAYER) {
+            if (o.followDeadlineAt > 0L) {
+                val left = 0f.coerceAtLeast(((o.followDeadlineAt - CampaignClock.now()).toDouble() / CommDelayRules.MS_PER_DAY).toFloat())
+                Text.para(info, pad, "handover.intel.followLeft", Text.days(left))
+            }
+            info.addPara(Text.get("xfer.intel.withPlayerHelp"), Misc.getHighlightColor(), opad)
+        }
         lines(info, o)
         if (o.stage == TransferStage.WAITING_FOR_GROUP || o.stage == TransferStage.PICKING_UP || o.stage == TransferStage.DELIVERING) {
             addGenericButton(info, width, Text.get("xfer.intel.button.cancel"), BUTTON_CANCEL)
@@ -142,7 +155,7 @@ class TransferIntel(val orderId: String, private val fleetName: String) : BaseIn
 
     override fun buttonPressConfirmed(buttonId: Any?, ui: IntelUIAPI) {
         if (buttonId == BUTTON_CANCEL) {
-            TransferManager.get().cancel(orderId)
+            TransferManager.get().cancelOrQueue(orderId)
             ui.updateUIForItem(this)
             return
         }

@@ -25,8 +25,12 @@ import theinvisiblehand.core.combat.CombatResolutionRules
 import theinvisiblehand.core.dispatch.CargoKey
 import theinvisiblehand.core.dispatch.CargoRoom
 import theinvisiblehand.core.logistics.CarrierIdentity
+import theinvisiblehand.core.logistics.CommDelayRules
 import theinvisiblehand.core.logistics.DutyMode
+import theinvisiblehand.core.logistics.HandoverRules
+import theinvisiblehand.core.logistics.PendingIntentKind
 import theinvisiblehand.core.logistics.TowDisposition
+import theinvisiblehand.core.time.NEVER
 import theinvisiblehand.core.procurement.Delivery
 import theinvisiblehand.core.procurement.OrderLine
 import theinvisiblehand.core.procurement.OrderStage
@@ -43,6 +47,7 @@ import theinvisiblehand.dispatch.DispatchPricing
 import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.CombatReconciler
+import theinvisiblehand.game.CommLinks
 import theinvisiblehand.game.Economy
 import theinvisiblehand.game.FleetDutyPolicy
 import theinvisiblehand.game.FleetEscort
@@ -141,10 +146,24 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         delivery: Delivery,
         storageMarketId: String?,
         allowBlackMarkets: Boolean,
-    ): ProcurementOrder {
+        handoverFee: Long = -1L,
+    ): ProcurementOrder? {
+        val feeToCharge = if (delivery == Delivery.PLAYER) {
+            if (handoverFee >= 0L) handoverFee else CommLinks.handoverQuote(fleet).fee
+        } else {
+            0L
+        }
+        if (feeToCharge > 0L && !PlayerTreasury.withdraw(feeToCharge.toFloat())) return null
         val order = ProcurementOrder("tih_procurement_${Misc.genUID()}", fleet.id, CampaignClock.now(), lines, allowBlackMarkets)
         order.delivery = delivery
         order.storageMarketId = storageMarketId
+        if (delivery == Delivery.PLAYER) {
+            order.handoverFeePaid = feeToCharge
+            val (sysId, hx, hy) = CommLinks.playerRendezvous()
+            order.rendezvousSystemId = sysId
+            order.rendezvousHyperX = hx
+            order.rendezvousHyperY = hy
+        }
         orders[order.id] = order
         ProcurementIntel.add(order.id)
         if (Logistics.sellingTradeCargo(fleet)) {
@@ -161,9 +180,17 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
      * Stops buying. Whatever was bought is still delivered; with nothing bought the order ends and the group
      * goes back to what it did before.
      */
+    sealed interface CommandResult {
+        data object Applied : CommandResult
+        data class Queued(val delayDays: Float) : CommandResult
+        data object Failed : CommandResult
+    }
+
     fun cancel(orderId: String) {
         val order = orders[orderId] ?: return
         if (CombatReconciler.get().isFrozen(order.fleetId)) return
+        order.intentVersion = CommDelayRules.revokeVersion(order.intentVersion)
+        order.pendingIntent = null
         order.closeAll(Shortfall.CANCELLED)
         val fleet = Fleets.byId(order.fleetId)
         when {
@@ -186,6 +213,22 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         }
     }
 
+    /** Cancels immediately when online/local or still waiting for the group; otherwise queues the latest intent. */
+    fun cancelOrQueue(orderId: String): CommandResult {
+        val order = orders[orderId] ?: return CommandResult.Failed
+        if (CombatReconciler.get().isFrozen(order.fleetId)) return CommandResult.Failed
+        val fleet = Fleets.byId(order.fleetId)
+        if (order.stage == OrderStage.WAITING_FOR_GROUP || CommLinks.isInstant(fleet)) {
+            cancel(orderId)
+            return CommandResult.Applied
+        }
+        val delay = CommLinks.delayDays(fleet)
+        val (ver, intent) = CommLinks.buildIntent(order.intentVersion, PendingIntentKind.ORDER_CANCEL, fleet)
+        order.intentVersion = ver
+        order.pendingIntent = intent
+        return CommandResult.Queued(delay)
+    }
+
     /**
      * The player stopped auto-trading [fleet] while an order waited for it: the order sets off now.
      * Returns false when no order waited.
@@ -200,9 +243,27 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
     fun deliverToStorage(orderId: String, market: MarketAPI) {
         val order = orders[orderId] ?: return
         if (CombatReconciler.get().isFrozen(order.fleetId)) return
+        order.intentVersion = CommDelayRules.revokeVersion(order.intentVersion)
+        order.pendingIntent = null
         order.delivery = Delivery.STORAGE
         order.storageMarketId = market.id
         if (order.stage == OrderStage.WITH_PLAYER) order.stage = OrderStage.DELIVERING
+    }
+
+    /** Redirects to storage immediately when online/local, otherwise queues the latest intent. */
+    fun deliverToStorageOrQueue(orderId: String, market: MarketAPI): CommandResult {
+        val order = orders[orderId] ?: return CommandResult.Failed
+        if (CombatReconciler.get().isFrozen(order.fleetId)) return CommandResult.Failed
+        val fleet = Fleets.byId(order.fleetId)
+        if (order.stage == OrderStage.WAITING_FOR_GROUP || CommLinks.isInstant(fleet)) {
+            deliverToStorage(orderId, market)
+            return CommandResult.Applied
+        }
+        val delay = CommLinks.delayDays(fleet)
+        val (ver, intent) = CommLinks.buildIntent(order.intentVersion, PendingIntentKind.ORDER_REDIRECT_STORAGE, fleet, targetMarketId = market.id)
+        order.intentVersion = ver
+        order.pendingIntent = intent
+        return CommandResult.Queued(delay)
     }
 
     /** The handover of [orderId]'s purchases, for the dialog the group's comm link opens. */
@@ -265,8 +326,28 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
 
     override fun runWhilePaused(): Boolean = false
 
+    private fun processPendingIntent(order: ProcurementOrder) {
+        val intent = order.pendingIntent ?: return
+        if (!CommLinks.shouldDeliver(intent)) return
+        if (!CommDelayRules.isFresh(intent, order.intentVersion)) {
+            order.pendingIntent = null
+            return
+        }
+        order.pendingIntent = null
+        when (intent.kind) {
+            PendingIntentKind.ORDER_CANCEL -> cancel(order.id)
+            PendingIntentKind.ORDER_REDIRECT_STORAGE -> {
+                val market = Markets.byId(intent.targetMarketId)?.takeIf { Misc.playerHasStorageAccess(it) } ?: return
+                deliverToStorage(order.id, market)
+            }
+            else -> Unit
+        }
+    }
+
     private fun step(order: ProcurementOrder) {
         if (order.pausedReason != null) return
+        processPendingIntent(order)
+        if (!orders.containsKey(order.id)) return
         val fleet = Fleets.byId(order.fleetId) ?: run {
             CombatReconciler.get().handleMissingFleet(order.fleetId, order.carrierEpoch?.substringBefore('|'), order.carrierEpoch)
             return
@@ -435,20 +516,56 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
 
     private fun toPlayer(order: ProcurementOrder, fleet: CampaignFleetAPI) {
         val player = Global.getSector().playerFleet ?: return
-        go(fleet, player, Text.get("proc.activity.toPlayer"))
-        if (!Fleets.arrived(fleet, player, MEET_DISTANCE)) return
-        order.stage = OrderStage.WITH_PLAYER
-        // The group hails the player next, and the handover names the towing fee.
-        Hauls.chargeTow(order)
+        val now = CampaignClock.now()
+        if (order.rendezvousSystemId == null && order.rendezvousHyperX == 0f && order.rendezvousHyperY == 0f) {
+            val (sysId, hx, hy) = CommLinks.playerRendezvous()
+            order.rendezvousSystemId = sysId
+            order.rendezvousHyperX = hx
+            order.rendezvousHyperY = hy
+        }
+        val online = CommLinks.inCommRange() || CommLinks.isLocal(fleet)
+        if (online) {
+            val (sysId, hx, hy) = CommLinks.playerRendezvous()
+            order.rendezvousSystemId = sysId
+            order.rendezvousHyperX = hx
+            order.rendezvousHyperY = hy
+        }
+        val navTarget = if (online) player else (CommLinks.rendezvousTarget(order.rendezvousSystemId, order.rendezvousHyperX, order.rendezvousHyperY) ?: player)
+        if (order.pursuitDeadlineAt == NEVER || order.pursuitDeadlineAt == 0L) {
+            val estDays = TravelTime.days(fleet, fleet, navTarget)
+            order.pursuitDeadlineAt = HandoverRules.lockPursuitDeadline(order.pursuitDeadlineAt, now, estDays)
+        }
+        if (Fleets.arrived(fleet, player, MEET_DISTANCE)) {
+            order.stage = OrderStage.WITH_PLAYER
+            val (started, deadline) = HandoverRules.lockFollowWindow(order.followStartedAt, order.followDeadlineAt, now, CommLinks.followWindowDays())
+            order.followStartedAt = started
+            order.followDeadlineAt = deadline
+            // The group hails the player next, and the handover names the towing fee.
+            Hauls.chargeTow(order)
+            return
+        }
+        if (HandoverRules.isPursuitExpired(now, order.pursuitDeadlineAt)) {
+            expireHandoverToStorage(order, fleet, "proc.notify.pursuitExpired")
+            return
+        }
+        go(fleet, navTarget, Text.get("proc.activity.toPlayer"))
     }
 
     /**
-     * Hails the player once with the handover, then keeps close to the player until everything is taken;
-     * catches up when the player moves on.
+     * Hails the player once with the handover, then keeps close to the player until everything is taken
+     * or the fixed follow window expires (never reset by partial handovers or reloads).
      */
     private fun withPlayer(order: ProcurementOrder, fleet: CampaignFleetAPI) {
         Hauls.reconcile(order, fleet)
         if (!order.hasGoodsAboard()) return dismiss(order.id)
+        val now = CampaignClock.now()
+        val (started, deadline) = HandoverRules.lockFollowWindow(order.followStartedAt, order.followDeadlineAt, now, CommLinks.followWindowDays())
+        order.followStartedAt = started
+        order.followDeadlineAt = deadline
+        if (HandoverRules.isFollowExpired(now, order.followDeadlineAt)) {
+            expireHandoverToStorage(order, fleet, "proc.notify.followExpired")
+            return
+        }
         if (!order.hailed && Hauls.hail(handover(order.id))) order.hailed = true
         val player = Global.getSector().playerFleet ?: return
         val text = Text.get("proc.activity.withPlayer")
@@ -461,8 +578,33 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
                 }
             }
             NexBridge.showActivity(fleet, text, null, player, taskTimeLimit())
-        } else {
+        } else if (CommLinks.inCommRange() || CommLinks.isLocal(fleet)) {
             go(fleet, player, text)
+        } else {
+            val anchor = CommLinks.rendezvousTarget(order.rendezvousSystemId, order.rendezvousHyperX, order.rendezvousHyperY)
+            if (anchor != null) go(fleet, anchor, text)
+        }
+    }
+
+    /** Returns cargo physically to authorized storage (never teleports via putAway) when a handover window expires. */
+    private fun expireHandoverToStorage(order: ProcurementOrder, fleet: CampaignFleetAPI, msgKey: String) {
+        val target = Markets.byId(order.storageMarketId)?.takeIf { it.primaryEntity != null && Misc.playerHasStorageAccess(it) }
+            ?: DispatchPricing.nearestStorage(fleet)
+        if (target != null) {
+            order.delivery = Delivery.STORAGE
+            order.storageMarketId = target.id
+            order.stage = OrderStage.RETURNING
+            notify(order, "proc.notify.handoverExpiredTitle") {
+                Text.line(this, msgKey, listOf(fleet.name to hl(), target.name to hl()))
+            }
+            return
+        }
+        val safePort = Markets.nearest(fleet)
+        order.pausedReason = "handover_expired_no_storage"
+        order.retreatMarketId = safePort?.id
+        safePort?.primaryEntity?.let { go(fleet, it, Text.format("proc.activity.returning", safePort.name)) }
+        notify(order, "proc.notify.handoverExpiredTitle") {
+            Text.line(this, "proc.notify.handoverExpiredNoStorage", listOf(fleet.name to hl(), (safePort?.name ?: "?") to hl()))
         }
     }
 

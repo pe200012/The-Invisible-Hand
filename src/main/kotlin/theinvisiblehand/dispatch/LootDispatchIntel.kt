@@ -15,6 +15,7 @@ import com.fs.starfarer.api.util.Misc
 import theinvisiblehand.core.dispatch.CarrierKind
 import theinvisiblehand.core.dispatch.DispatchRecord
 import theinvisiblehand.core.dispatch.DispatchStage
+import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.Fleets
 import theinvisiblehand.game.IntelEnding
 import theinvisiblehand.game.Markets
@@ -84,6 +85,10 @@ class LootDispatchIntel(val recordId: String) : BaseIntelPlugin() {
         val r = record ?: return
 
         info.addPara(DispatchText.status(r), opad)
+        r.pendingIntent?.let { intent ->
+            val left = (0f).coerceAtLeast(((intent.deliverAt - CampaignClock.now()).toDouble() / theinvisiblehand.core.logistics.CommDelayRules.MS_PER_DAY).toFloat())
+            Text.para(info, pad, "dispatch.intel.pendingIntent", Text.days(left))
+        }
         eta(r)?.let { Text.para(info, pad, "dispatch.intel.eta", Text.days(it)) }
         LootDispatchManager.get().daysUntilLooted(r)?.let { Text.para(info, pad, "dispatch.site.lootedIn", Text.days(it)) }
         val carrier = Fleets.byId(r.fleetId)

@@ -25,12 +25,15 @@ import theinvisiblehand.core.dispatch.ManifestLine
 import theinvisiblehand.core.dispatch.Reroute
 import theinvisiblehand.core.dispatch.singleGoodsName
 import theinvisiblehand.core.logistics.CarrierIdentity
+import theinvisiblehand.core.logistics.CommDelayRules
 import theinvisiblehand.core.logistics.DutyMode
+import theinvisiblehand.core.logistics.PendingIntentKind
 import theinvisiblehand.core.time.NEVER
 import theinvisiblehand.core.time.daysSinceOrInfinity
 import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.CombatReconciler
+import theinvisiblehand.game.CommLinks
 import theinvisiblehand.game.Economy
 import theinvisiblehand.game.FleetDutyPolicy
 import theinvisiblehand.game.FleetEscort
@@ -77,19 +80,20 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
     }
 
     /** The player can still change where the cargo goes, or call the carrier off. */
-    fun hasOrders(record: DispatchRecord) = record.stage == DispatchStage.TO_SITE || record.stage == DispatchStage.TRAVELING
+    fun hasOrders(record: DispatchRecord) =
+        record.stage == DispatchStage.TO_SITE || record.stage == DispatchStage.TRAVELING || record.stage == DispatchStage.AWAITING_DISPATCH
 
     fun hasCargoAboard(record: DispatchRecord) = record.stage == DispatchStage.TRAVELING || record.stage == DispatchStage.DROPPING
 
     /** The dispatch [fleet] is on its way to collect or has the cargo of. */
     fun carriedBy(fleet: CampaignFleetAPI): DispatchRecord? =
-        records.values.firstOrNull { it.fleetId == fleet.id && (hasOrders(it) || hasCargoAboard(it)) }
+        records.values.firstOrNull { it.fleetId == fleet.id && (it.stage == DispatchStage.TO_SITE || hasCargoAboard(it)) }
 
     fun recordOfFleet(fleetId: String): DispatchRecord? =
-        records.values.firstOrNull { it.fleetId == fleetId && (hasOrders(it) || hasCargoAboard(it)) }
+        records.values.firstOrNull { it.fleetId == fleetId && (it.stage == DispatchStage.TO_SITE || hasCargoAboard(it)) }
 
     fun activeCarrierRecords(): Collection<DispatchRecord> =
-        records.values.filter { it.fleetId != null && (hasOrders(it) || hasCargoAboard(it)) }
+        records.values.filter { it.fleetId != null && (it.stage == DispatchStage.TO_SITE || hasCargoAboard(it)) }
 
     private fun dutyModeOf(record: DispatchRecord): DutyMode =
         if (record.unshieldedContract && record.insurancePaid == 0L) DutyMode.UNSHIELDED else DutyMode.SHIELDED
@@ -179,10 +183,98 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         return record
     }
 
+    /**
+     * Offline two-step booking: atomically seals cargo into a local cache/drop, deducts cache materials,
+     * starts cooldown and ground lifetime clock, and queues a [PendingIntentKind.DISPATCH_LAUNCH] intent
+     * WITHOUT charging [tripCost] or spawning/locking the carrier yet. When comm relay reconnects or the
+     * delay elapses, [processPendingIntent] re-validates price/carrier and launches or orphans the site.
+     */
+    fun bookOffline(
+        items: Map<CargoKey, Float>,
+        anchor: SectorEntityToken?,
+        carrierKind: CarrierKind,
+        originMarketId: String?,
+        carrierFleetId: String?,
+        delayTarget: SectorEntityToken?,
+        targetMarketId: String,
+        mode: DispatchMode,
+        tripCost: Float,
+        escortFP: Int = 0,
+        escortFee: Float = 0f,
+    ): DispatchRecord? {
+        if (!tripCost.isFinite() || tripCost < 0f) return null
+        if (Markets.byId(targetMarketId)?.primaryEntity == null) return null
+        val player = Global.getSector().playerFleet ?: return null
+        if (items.isEmpty()) return null
+        val cacheCost = CacheRules.cost(items)
+        if (CacheRules.unaffordable(cacheCost, player.cargo, items) != null) return null
+
+        val manifest = CargoRules.take(player.cargo, items)
+        if (manifest.isEmpty()) return null
+        val actualCacheCost = CacheRules.cost(manifest)
+        val removedMaterials = CacheRules.consume(actualCacheCost, player.cargo)
+        if (!CacheRules.covers(actualCacheCost, removedMaterials)) {
+            CargoRules.put(removedMaterials, player.cargo)
+            CargoRules.put(manifest, player.cargo)
+            return null
+        }
+
+        val record = DispatchRecord("tih_dispatch_${Misc.genUID()}", CampaignClock.now())
+        record.manifest = manifest
+        record.bookedManifest = manifest.mapTo(ArrayList()) { ManifestLine(it.kind, it.id, it.data, it.quantity) }
+        val at = player.location
+        val site = try {
+            if (anchor != null) {
+                CargoSites.buildCache(anchor, at, record.id)
+            } else {
+                CargoSites.drop(player.containingLocation, at.x + SITE_OFFSET, at.y + SITE_OFFSET, record.id)
+            }
+        } catch (e: RuntimeException) {
+            log.error("Failed to create offline cache/drop for ${record.id}; rolling back.", e)
+            CargoRules.put(removedMaterials, player.cargo)
+            CargoRules.put(manifest, player.cargo)
+            return null
+        }
+        placeAt(record, site)
+        record.carrier = carrierKind
+        record.targetMarketId = targetMarketId
+        record.mode = mode
+        record.originMarketId = originMarketId
+        record.siteLy = Misc.getDistanceLY(site, Markets.byId(targetMarketId)!!.primaryEntity)
+        record.escortFP = escortFP.coerceAtLeast(0)
+        record.stage = DispatchStage.AWAITING_DISPATCH
+        val (ver, intent) = CommLinks.buildIntent(
+            currentVersion = record.intentVersion,
+            kind = PendingIntentKind.DISPATCH_LAUNCH,
+            delayTarget = delayTarget,
+            targetMarketId = targetMarketId,
+            modeName = mode.name,
+            carrierKindName = carrierKind.name,
+            carrierFleetId = carrierFleetId,
+            carrierOriginMarketId = originMarketId,
+            priceLimit = tripCost,
+            escortFP = escortFP,
+            escortFee = escortFee,
+            expectedTripCost = tripCost,
+        )
+        record.intentVersion = ver
+        record.pendingIntent = intent
+        records[record.id] = record
+        lastBookedAt = CampaignClock.now()
+        runCatching { LootDispatchIntel.add(record.id) }
+        val delay = CommLinks.delayDays(delayTarget)
+        notify("dispatch.notify.queuedTitle") {
+            Text.line(this, "dispatch.notify.queued", listOf(nameOf(targetMarketId) to hl(), Text.days(delay) to hl()))
+        }
+        return record
+    }
+
     /** Sends [carrier] to the site of an orphaned dispatch, withdrawing [tripCost] strictly before launch. */
     fun reassign(recordId: String, carrier: Carrier, targetMarketId: String, mode: DispatchMode, tripCost: Float): Boolean {
         if (!tripCost.isFinite() || tripCost < 0f) return false
-        val record = records[recordId]?.takeIf { it.stage == DispatchStage.ORPHANED } ?: return false
+        val record = records[recordId] ?: return false
+        if (expire(record)) return false
+        if (record.stage != DispatchStage.ORPHANED) return false
         if (CombatReconciler.get().isFrozen(record.fleetId)) return false
         val site = CargoSites.byId(record.siteId) ?: return false
         val targetMarket = Markets.byId(targetMarketId)?.takeIf { it.primaryEntity != null } ?: return false
@@ -221,13 +313,66 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
             PlayerTreasury.deposit(tripCost)
             return false
         }
+        record.intentVersion = CommDelayRules.revokeVersion(record.intentVersion)
+        record.pendingIntent = null
         runCatching { notifyLaunched(carrier, targetMarketId, tripCost) }
+        return true
+    }
+
+    /** Queues a carrier launch for an existing ORPHANED site while offline, keeping its remaining ground lifetime intact. */
+    fun reassignOffline(
+        recordId: String,
+        carrierKind: CarrierKind,
+        originMarketId: String?,
+        carrierFleetId: String?,
+        delayTarget: SectorEntityToken?,
+        targetMarketId: String,
+        mode: DispatchMode,
+        tripCost: Float,
+        escortFP: Int = 0,
+        escortFee: Float = 0f,
+    ): Boolean {
+        if (!tripCost.isFinite() || tripCost < 0f) return false
+        val record = records[recordId] ?: return false
+        if (expire(record)) return false
+        if (record.stage != DispatchStage.ORPHANED) return false
+        if (CombatReconciler.get().isFrozen(record.fleetId)) return false
+        val site = CargoSites.byId(record.siteId) ?: return false
+        val targetMarket = Markets.byId(targetMarketId)?.takeIf { it.primaryEntity != null } ?: return false
+        record.carrier = carrierKind
+        record.targetMarketId = targetMarketId
+        record.mode = mode
+        record.originMarketId = originMarketId
+        record.siteLy = Misc.getDistanceLY(site, targetMarket.primaryEntity)
+        record.escortFP = escortFP.coerceAtLeast(0)
+        record.stage = DispatchStage.AWAITING_DISPATCH
+        val (ver, intent) = CommLinks.buildIntent(
+            currentVersion = record.intentVersion,
+            kind = PendingIntentKind.DISPATCH_LAUNCH,
+            delayTarget = delayTarget,
+            targetMarketId = targetMarketId,
+            modeName = mode.name,
+            carrierKindName = carrierKind.name,
+            carrierFleetId = carrierFleetId,
+            carrierOriginMarketId = originMarketId,
+            priceLimit = tripCost,
+            escortFP = escortFP,
+            escortFee = escortFee,
+            expectedTripCost = tripCost,
+        )
+        record.intentVersion = ver
+        record.pendingIntent = intent
+        val delay = CommLinks.delayDays(delayTarget)
+        notify("dispatch.notify.queuedTitle") {
+            Text.line(this, "dispatch.notify.queued", listOf(nameOf(targetMarketId) to hl(), Text.days(delay) to hl()))
+        }
         return true
     }
 
     /** Hands the site's cargo to the player (only within reach and in the same container) and ends the dispatch. */
     fun retrieve(recordId: String): Int {
         val record = records[recordId] ?: return 0
+        if (expire(record)) return 0
         if (recordId in activeTransfers()) return 0
         if (CombatReconciler.get().isFrozen(record.fleetId)) return 0
         val site = CargoSites.byId(record.siteId) ?: return 0
@@ -244,6 +389,9 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
             log.warn("Rejected out-of-range retrieve for $recordId")
             return 0
         }
+        // Bump intent version so any stale queued launch/redirect can never resurrect after local retrieval.
+        record.intentVersion = CommDelayRules.revokeVersion(record.intentVersion)
+        record.pendingIntent = null
         val units = record.manifestUnits()
         CargoRules.put(record.manifest, player.cargo)
         record.manifest.clear()
@@ -296,9 +444,45 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         )
     }
 
+    sealed interface RedirectResult {
+        data class Applied(val cost: Float) : RedirectResult
+        data class Queued(val delayDays: Float) : RedirectResult
+        data object Failed : RedirectResult
+    }
+
+    sealed interface CancelResult {
+        data object Applied : CancelResult
+        data class Queued(val delayDays: Float) : CancelResult
+        data object Failed : CancelResult
+    }
+
     /** Sends the dispatch's cargo to [market] in [mode] and charges [redirectCost]. Returns the charge, or null. */
     fun redirect(recordId: String, mode: DispatchMode, market: MarketAPI): Float? {
-        val record = records[recordId]?.takeIf { canRedirect(it) } ?: return null
+        val record = records[recordId] ?: return null
+        if (expire(record)) return null
+        if (!canRedirect(record)) return null
+        if (record.stage == DispatchStage.AWAITING_DISPATCH) {
+            val prev = record.pendingIntent
+            val (ver, intent) = CommLinks.buildIntent(
+                currentVersion = record.intentVersion,
+                kind = PendingIntentKind.DISPATCH_LAUNCH,
+                delayTarget = cargoLocation(record),
+                targetMarketId = market.id,
+                modeName = mode.name,
+                carrierKindName = prev?.carrierKindName ?: record.carrier.name,
+                carrierFleetId = prev?.carrierFleetId ?: record.fleetId,
+                carrierOriginMarketId = prev?.carrierOriginMarketId ?: record.originMarketId,
+                priceLimit = prev?.priceLimit ?: 0f,
+                escortFP = prev?.escortFP ?: record.escortFP,
+                escortFee = prev?.escortFee ?: 0f,
+                expectedTripCost = prev?.expectedTripCost ?: 0f,
+            )
+            record.intentVersion = ver
+            record.pendingIntent = intent
+            record.mode = mode
+            record.targetMarketId = market.id
+            return 0f
+        }
         val cost = redirectCost(record, mode, market)
         if (!PlayerTreasury.withdraw(cost)) return null
         if (mode == DispatchMode.STORE) {
@@ -312,6 +496,36 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         return cost
     }
 
+    /** Applies redirect immediately when online/local, otherwise queues the latest intent overwriting prior ones. */
+    fun redirectOrQueue(recordId: String, mode: DispatchMode, market: MarketAPI): RedirectResult {
+        val record = records[recordId] ?: return RedirectResult.Failed
+        if (expire(record)) return RedirectResult.Failed
+        if (!canRedirect(record)) return RedirectResult.Failed
+        if (record.stage == DispatchStage.AWAITING_DISPATCH) {
+            val cost = redirect(recordId, mode, market) ?: return RedirectResult.Failed
+            return if (CommLinks.isInstant(cargoLocation(record))) RedirectResult.Applied(cost) else RedirectResult.Queued(CommLinks.delayDays(cargoLocation(record)))
+        }
+        val target = cargoLocation(record)
+        if (CommLinks.isInstant(target)) {
+            val cost = redirect(recordId, mode, market) ?: return RedirectResult.Failed
+            return RedirectResult.Applied(cost)
+        }
+        val estCost = redirectCost(record, mode, market)
+        val delay = CommLinks.delayDays(target)
+        val (ver, intent) = CommLinks.buildIntent(
+            currentVersion = record.intentVersion,
+            kind = PendingIntentKind.DISPATCH_REDIRECT,
+            delayTarget = target,
+            targetMarketId = market.id,
+            modeName = mode.name,
+            priceLimit = estCost,
+            expectedTripCost = estCost,
+        )
+        record.intentVersion = ver
+        record.pendingIntent = intent
+        return RedirectResult.Queued(delay)
+    }
+
     /**
      * Calls the carrier off. On its way to the site, it turns back and the cargo stays in the site.
      * With the cargo aboard, it leaves the cargo in a site where it is, or, in hyperspace, once it is
@@ -319,8 +533,18 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
      */
     fun cancel(recordId: String): Boolean {
         if (recordId in activeTransfers()) return false
-        val record = records[recordId]?.takeIf { hasOrders(it) } ?: return false
+        val record = records[recordId] ?: return false
+        if (expire(record)) return false
+        if (!hasOrders(record)) return false
         if (CombatReconciler.get().isFrozen(record.fleetId)) return false
+        record.intentVersion = CommDelayRules.revokeVersion(record.intentVersion)
+        record.pendingIntent = null
+        if (record.stage == DispatchStage.AWAITING_DISPATCH) {
+            val site = CargoSites.byId(record.siteId) ?: return false
+            record.fleetId = null
+            record.stage = DispatchStage.ORPHANED
+            return true
+        }
         if (record.stage == DispatchStage.TO_SITE) {
             val site = CargoSites.byId(record.siteId) ?: return false
             orphan(record, site, announce = false)
@@ -331,12 +555,39 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         return true
     }
 
+    /** Cancels immediately when online/local or awaiting dispatch; otherwise queues a cancel intent. */
+    fun cancelOrQueue(recordId: String): CancelResult {
+        if (recordId in activeTransfers()) return CancelResult.Failed
+        val record = records[recordId] ?: return CancelResult.Failed
+        if (expire(record)) return CancelResult.Failed
+        if (!hasOrders(record)) return CancelResult.Failed
+        if (CombatReconciler.get().isFrozen(record.fleetId)) return CancelResult.Failed
+        if (record.stage == DispatchStage.AWAITING_DISPATCH) {
+            return if (cancel(recordId)) CancelResult.Applied else CancelResult.Failed
+        }
+        val target = cargoLocation(record)
+        if (CommLinks.isInstant(target)) {
+            return if (cancel(recordId)) CancelResult.Applied else CancelResult.Failed
+        }
+        val delay = CommLinks.delayDays(target)
+        val (ver, intent) = CommLinks.buildIntent(
+            currentVersion = record.intentVersion,
+            kind = PendingIntentKind.DISPATCH_CANCEL,
+            delayTarget = target,
+        )
+        record.intentVersion = ver
+        record.pendingIntent = intent
+        return CancelResult.Queued(delay)
+    }
+
     /**
      * Moves up to the given quantities of the manifest from the carrier into the player's cargo,
      * requiring the player to be in the same container and within handover range.
      */
     fun takeBack(recordId: String, items: Map<CargoKey, Float>): Int {
-        val record = records[recordId]?.takeIf { hasCargoAboard(it) } ?: return 0
+        val record = records[recordId] ?: return 0
+        if (expire(record)) return 0
+        if (!hasCargoAboard(record)) return 0
         if (CombatReconciler.get().isFrozen(record.fleetId)) return 0
         val fleet = Fleets.byId(record.fleetId) ?: return 0
         val player = Global.getSector().playerFleet ?: return 0
@@ -444,11 +695,115 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         for (record in records.values.toList()) {
             try {
                 if (expire(record)) continue
-                step(record)
+                processPendingIntent(record)
+                if (records.containsKey(record.id)) step(record)
             } catch (e: RuntimeException) {
                 log.error("Loot dispatch ${record.id} failed in ${record.stage}", e)
                 recover(record)
             }
+        }
+    }
+
+    /** Delivers the latest queued remote intent once comm relay reconnects or the delay elapses. */
+    private fun processPendingIntent(record: DispatchRecord) {
+        val intent = record.pendingIntent ?: return
+        if (!CommLinks.shouldDeliver(intent)) return
+        if (!CommDelayRules.isFresh(intent, record.intentVersion)) {
+            record.pendingIntent = null
+            return
+        }
+        record.pendingIntent = null
+        when (intent.kind) {
+            PendingIntentKind.DISPATCH_LAUNCH -> executeQueuedLaunch(record, intent)
+            PendingIntentKind.DISPATCH_REDIRECT -> {
+                val target = Markets.byId(intent.targetMarketId) ?: return
+                val mode = runCatching { DispatchMode.valueOf(intent.modeName ?: "") }.getOrNull() ?: return
+                if (!canRedirect(record)) return
+                val actualCost = redirectCost(record, mode, target)
+                if (intent.priceLimit > 0f && actualCost > intent.priceLimit + PRICE_TOLERANCE) {
+                    notify("dispatch.notify.intentFailedTitle") {
+                        Text.line(this, "dispatch.notify.intentPriceExceeded", listOf(target.name to hl(), Text.credits(actualCost) to hl()))
+                    }
+                    return
+                }
+                if (redirect(record.id, mode, target) == null) {
+                    notify("dispatch.notify.intentFailedTitle") {
+                        Text.line(this, "dispatch.notify.intentCannotAfford", listOf(Text.credits(actualCost) to hl()))
+                    }
+                }
+            }
+            PendingIntentKind.DISPATCH_CANCEL -> {
+                cancel(record.id)
+            }
+            else -> Unit
+        }
+    }
+
+    private fun executeQueuedLaunch(record: DispatchRecord, intent: theinvisiblehand.core.logistics.PendingOrderIntent) {
+        val site = CargoSites.byId(record.siteId) ?: return lose(record)
+        val targetMarket = Markets.byId(intent.targetMarketId ?: record.targetMarketId)?.takeIf { it.primaryEntity != null }
+            ?: run {
+                record.fleetId = null
+                record.stage = DispatchStage.ORPHANED
+                return
+            }
+        val mode = runCatching { DispatchMode.valueOf(intent.modeName ?: record.mode.name) }.getOrDefault(record.mode)
+        val carrier: Carrier? = when (intent.carrierKindName ?: record.carrier.name) {
+            CarrierKind.COURIER.name -> {
+                val originId = intent.carrierOriginMarketId ?: record.originMarketId ?: return orphanNoCarrier(record, site, "no_origin")
+                Carrier.courierAt(originId, intent.escortFP)
+            }
+            else -> Fleets.byId(intent.carrierFleetId ?: record.fleetId)?.takeIf { Logistics.canAcceptDispatch(it) }?.let { Carrier.TaskGroup(it) }
+        }
+        if (carrier == null || !carrier.isAvailable()) {
+            return orphanNoCarrier(record, site, "dispatch.notify.intentCarrierGone")
+        }
+        val room = carrier.room()
+        val load = CargoRules.load(record.manifest)
+        if (!canLoadWholeManifest(room, load)) {
+            return orphanNoCarrier(record, site, "dispatch.notify.intentNoRoom")
+        }
+        val actualCost = carrier.tripCost(site, targetMarket.primaryEntity, mode, record.manifestUnits().toFloat())
+        if (intent.priceLimit > 0f && actualCost > intent.priceLimit + PRICE_TOLERANCE) {
+            notify("dispatch.notify.intentFailedTitle") {
+                Text.line(this, "dispatch.notify.intentPriceExceeded", listOf(targetMarket.name to hl(), Text.credits(actualCost) to hl()))
+            }
+            record.fleetId = null
+            record.stage = DispatchStage.ORPHANED
+            return
+        }
+        if (!PlayerTreasury.withdraw(actualCost)) {
+            notify("dispatch.notify.intentFailedTitle") {
+                Text.line(this, "dispatch.notify.intentCannotAfford", listOf(Text.credits(actualCost) to hl()))
+            }
+            record.fleetId = null
+            record.stage = DispatchStage.ORPHANED
+            return
+        }
+        val launched = try {
+            launchCarrier(record, carrier, targetMarket, mode, actualCost, site)
+        } catch (e: RuntimeException) {
+            log.error("Failed to launch queued dispatch ${record.id}; refunding and orphaning site.", e)
+            false
+        }
+        if (!launched) {
+            PlayerTreasury.deposit(actualCost)
+            record.fleetId = null
+            record.stage = DispatchStage.ORPHANED
+            notify("dispatch.notify.intentFailedTitle") {
+                Text.line(this, "dispatch.notify.intentCarrierGone", listOf(CargoSites.where(site) to hl()))
+            }
+            return
+        }
+        runCatching { notifyLaunched(carrier, targetMarket.id, actualCost) }
+    }
+
+    private fun orphanNoCarrier(record: DispatchRecord, site: SectorEntityToken, msgKey: String) {
+        record.fleetId = null
+        record.stage = DispatchStage.ORPHANED
+        notify("dispatch.notify.intentFailedTitle") {
+            val safeKey = if (msgKey.startsWith("dispatch.")) msgKey else "dispatch.notify.intentCarrierGone"
+            Text.line(this, safeKey, listOf(CargoSites.where(site) to hl()))
         }
     }
 
@@ -470,6 +825,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
             DispatchStage.TRAVELING -> travel(record)
             DispatchStage.ORPHANED -> if (CargoSites.byId(record.siteId) == null) lose(record)
             DispatchStage.DROPPING -> dropping(record)
+            DispatchStage.AWAITING_DISPATCH -> if (CargoSites.byId(record.siteId) == null) lose(record)
         }
     }
 
@@ -520,6 +876,9 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
                 if (delta > 0f) added += ManifestLine(line.kind, line.id, line.data, delta)
             }
             CargoSites.remove(site)
+            if (record.groundSince != NEVER && record.groundSince != 0L) {
+                record.pauseGroundClock(CampaignClock.daysSince(record.groundSince))
+            }
             record.siteId = null
             record.stage = DispatchStage.TRAVELING
             // Normal-mode route insurance applies to loaded task-group dispatches only (never couriers).
@@ -692,28 +1051,44 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         orphan(record, site, announce)
     }
 
-    /** The manifest now waits in [site]; salvagers find it once the cache lifetime has passed. */
+    /** The manifest now waits in [site]; cumulative ground lifetime resumes without resetting. */
     private fun placeAt(record: DispatchRecord, site: SectorEntityToken) {
+        val dispatch = ModSettings.current.dispatch
+        record.freezeLifetimeLimit(GameMode.isExtended(), dispatch.cacheLifetimeDays, dispatch.extendedCacheLifetimeDays)
+        val now = CampaignClock.now()
         record.siteId = site.id
-        record.siteSince = CampaignClock.now()
+        record.siteSince = now
+        record.startGroundClock(now)
         record.expiryWarned = false
     }
 
     /** Days until salvagers find the cache or drop of [record]; null while no cache or drop holds its cargo, or caches last for good. */
     fun daysUntilLooted(record: DispatchRecord): Float? {
-        val lifetime = ModSettings.current.dispatch.cacheLifetimeDays
-        if (lifetime <= 0f || record.siteId == null) return null
-        return (lifetime - CampaignClock.daysSince(record.siteSince)).coerceAtLeast(0f)
+        if (record.siteId == null) return null
+        val groundOrigin = when {
+            record.groundSince != NEVER && record.groundSince != 0L -> record.groundSince
+            record.siteSince != NEVER && record.siteSince != 0L -> record.siteSince
+            else -> NEVER
+        }
+        val elapsed = if (groundOrigin == NEVER) 0f else CampaignClock.daysSince(groundOrigin)
+        return record.remainingGroundDays(elapsed, ModSettings.current.dispatch.cacheLifetimeDays, onGround = groundOrigin != NEVER)
     }
 
     /** Warns once before salvagers find the cargo's cache or drop, and ends the dispatch when they have. Returns true when it ended. */
     private fun expire(record: DispatchRecord): Boolean {
-        // Caches from development builds carry no time.
-        if (record.siteId != null && (record.siteSince == 0L || record.siteSince == NEVER)) record.siteSince = CampaignClock.now()
+        if (record.siteId != null) {
+            if (record.groundSince == NEVER || record.groundSince == 0L) {
+                // Preserve existing siteSince for legacy saves instead of resetting their clock.
+                val legacyStart = if (record.siteSince != 0L && record.siteSince != NEVER) record.siteSince else CampaignClock.now()
+                record.siteSince = legacyStart
+                record.groundSince = legacyStart
+            }
+        }
         val left = daysUntilLooted(record) ?: return false
         val site = CargoSites.byId(record.siteId) ?: return false
+        val limit = record.effectiveLifetimeLimit(ModSettings.current.dispatch.cacheLifetimeDays)
         if (left > 0f) {
-            val warnAt = minOf(EXPIRY_WARNING_DAYS, ModSettings.current.dispatch.cacheLifetimeDays / 4f)
+            val warnAt = minOf(EXPIRY_WARNING_DAYS, limit / 4f)
             if (!record.expiryWarned && left <= warnAt) {
                 record.expiryWarned = true
                 notify("dispatch.notify.expiringTitle") {
@@ -722,6 +1097,8 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
             }
             return false
         }
+        record.intentVersion = CommDelayRules.revokeVersion(record.intentVersion)
+        record.pendingIntent = null
         notify("dispatch.notify.lootedTitle") {
             Text.line(this, "dispatch.notify.looted", listOf(CargoSites.where(site) to hl()))
         }
@@ -1029,6 +1406,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         private const val TAKE_BACK_DISTANCE = 600f
         private const val SITE_OFFSET = 60f
         private const val EXPIRY_WARNING_DAYS = 30f
+        private const val PRICE_TOLERANCE = 1f
         private const val ORDER_DAYS = 999f
         private val log = Global.getLogger(LootDispatchManager::class.java)
 

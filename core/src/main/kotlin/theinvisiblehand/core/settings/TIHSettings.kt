@@ -93,6 +93,18 @@ data class DispatchSettings(
     val useTradingTaskGroups: Boolean,
     /** Combat escort fleet points attached to couriers in Extended Mode (0 in normal mode). */
     val courierEscortFP: Int = 20,
+    /** Days until salvagers empty a cache in Extended Mode; 0 keeps it for good. */
+    val extendedCacheLifetimeDays: Float = 60f,
+    /** Days a carrier waits with the player in normal mode after first rendezvous before returning to storage. */
+    val handoverFollowDays: Float = 7f,
+    /** Days a carrier waits with the player in Extended Mode after first rendezvous before returning to storage. */
+    val extendedHandoverFollowDays: Float = 3f,
+    /** Multiplier on remote player-handover dispatch fees. */
+    val handoverFeeMult: Float = 1f,
+    /** Multiplier on offline comm-relay command delivery delays. */
+    val offlineDelayMult: Float = 1f,
+    /** Fuel reserve percentage kept for outbound/return travel on Extended Mode remote fuel handovers. */
+    val fuelReservePercent: Float = 20f,
 )
 
 data class BehaviorSettings(
@@ -211,6 +223,12 @@ data class TIHSettings(
                     courierFreighterPoints = s[D.DISPATCH_COURIER_FREIGHTER_POINTS],
                     useTradingTaskGroups = s[D.DISPATCH_USE_TRADING_GROUPS],
                     courierEscortFP = s[D.DISPATCH_COURIER_ESCORT_FP],
+                    extendedCacheLifetimeDays = s[D.DISPATCH_EXTENDED_CACHE_LIFETIME_DAYS].toFloat(),
+                    handoverFollowDays = s[D.DISPATCH_HANDOVER_FOLLOW_DAYS].toFloat(),
+                    extendedHandoverFollowDays = s[D.DISPATCH_EXTENDED_HANDOVER_FOLLOW_DAYS].toFloat(),
+                    handoverFeeMult = s[D.DISPATCH_HANDOVER_FEE_MULT].toFloat(),
+                    offlineDelayMult = s[D.DISPATCH_OFFLINE_DELAY_MULT].toFloat(),
+                    fuelReservePercent = s[D.DISPATCH_FUEL_RESERVE_PERCENT].toFloat(),
                 ),
                 procurement = ProcurementSettings(
                     priceTolerance = (s[D.PROCUREMENT_PRICE_TOLERANCE_PERCENT] / 100.0).toFloat(),

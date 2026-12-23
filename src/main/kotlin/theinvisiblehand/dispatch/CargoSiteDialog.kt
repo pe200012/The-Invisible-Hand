@@ -72,10 +72,12 @@ class CargoSiteDialog : InteractionDialogPlugin {
         panel.addPara(Text.get("dispatch.site.holds"))
         DispatchText.manifest(panel, r.manifest)
         val carrier = Fleets.byId(r.fleetId)
-        if (r.stage == DispatchStage.TO_SITE && carrier != null) {
-            Text.para(panel, "dispatch.site.carrierComing", carrier.name, Text.days(TravelTime.days(carrier, carrier, site)))
-        } else {
-            panel.addPara(Text.get("dispatch.site.noCarrier"))
+        when {
+            r.stage == DispatchStage.TO_SITE && carrier != null ->
+                Text.para(panel, "dispatch.site.carrierComing", carrier.name, Text.days(TravelTime.days(carrier, carrier, site)))
+            r.stage == DispatchStage.AWAITING_DISPATCH ->
+                panel.addPara(Text.get("dispatch.site.awaitingDispatch"))
+            else -> panel.addPara(Text.get("dispatch.site.noCarrier"))
         }
         LootDispatchManager.get().daysUntilLooted(r)?.let { Text.para(panel, "dispatch.site.lootedIn", Text.days(it)) }
     }

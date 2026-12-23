@@ -17,11 +17,13 @@ import com.fs.starfarer.api.campaign.rules.MemoryAPI
 import com.fs.starfarer.api.combat.EngagementResultAPI
 import com.fs.starfarer.api.fleet.FleetMemberAPI
 import com.fs.starfarer.api.impl.campaign.fleets.RouteLocationCalculator
+import com.fs.starfarer.api.impl.campaign.ids.Commodities
 import com.fs.starfarer.api.ui.TooltipMakerAPI
 import com.fs.starfarer.api.util.Misc
 import org.lwjgl.input.Keyboard
 import theinvisiblehand.config.ModSettings
 import theinvisiblehand.core.dispatch.CargoKey
+import theinvisiblehand.core.dispatch.CargoKind
 import theinvisiblehand.core.dispatch.CargoRoom
 import theinvisiblehand.core.dispatch.DispatchMode
 import theinvisiblehand.core.dispatch.DispatchRules
@@ -37,7 +39,9 @@ import theinvisiblehand.dispatch.DestinationQuote
 import theinvisiblehand.dispatch.DispatchPricing
 import theinvisiblehand.dispatch.DispatchText
 import theinvisiblehand.game.CargoRules
+import theinvisiblehand.game.CommLinks
 import theinvisiblehand.game.Markets
+import theinvisiblehand.game.PlayerTreasury
 import theinvisiblehand.game.StarsectorTradeMarkets
 import theinvisiblehand.game.TravelTime
 import theinvisiblehand.logistics.HandoverDialog
@@ -119,8 +123,14 @@ class TransferDialog(
             is PickStockpile -> Markets.byId(optionData.marketId)?.let { setDestination(TransferDestination.STOCKPILE, it) } ?: showMenu()
             Option.CONFIRM -> confirm()
             Option.CANCEL_ORDER -> {
-                manager.orderOf(fleet.id)?.let { manager.cancel(it.id) }
-                dialog.textPanel.addPara(Text.get("xfer.dialog.cancelled"))
+                val order = manager.orderOf(fleet.id)
+                when (val result = order?.let { manager.cancelOrQueue(it.id) }) {
+                    is TransferManager.CommandResult.Queued ->
+                        Text.para(dialog.textPanel, "xfer.dialog.cancelQueued", Text.days(result.delayDays))
+                    TransferManager.CommandResult.Applied ->
+                        dialog.textPanel.addPara(Text.get("xfer.dialog.cancelled"))
+                    else -> dialog.textPanel.addPara(Text.get("xfer.dialog.cancelled"))
+                }
                 done()
             }
             Option.HANDOVER -> {
@@ -434,6 +444,10 @@ class TransferDialog(
 
     // --- confirm -------------------------------------------------------------------------------
 
+    private fun requestedFuelAmount(): Float =
+        goods.entries.filter { it.key.kind == CargoKind.COMMODITY && it.key.id == Commodities.FUEL }
+            .sumOf { it.value.toDouble() }.toFloat()
+
     private fun problems(): List<String> {
         val out = ArrayList<String>()
         val src = source
@@ -447,7 +461,21 @@ class TransferDialog(
                 if (market != null && market == src) out += Text.get("xfer.dialog.problem.sameStorage")
             }
             TransferDestination.SELL -> saleBlocked()?.let { out += it }
-            TransferDestination.PLAYER -> Unit
+            TransferDestination.PLAYER -> {
+                val quote = CommLinks.handoverQuote(fleet)
+                if (quote.fee > 0L && PlayerTreasury.credits() < quote.fee.toFloat()) {
+                    out += Text.format("handover.problem.cannotAffordFee", Text.credits(quote.fee.toFloat()))
+                }
+                val fuelReq = requestedFuelAmount()
+                if (fuelReq > 0f) {
+                    val towed = ships.sumOf { it.fuelUse.toDouble() }.toFloat()
+                    val (range, nearestPort) = CommLinks.evaluateRemoteFuel(fleet, fuelReq, towed)
+                    if (!range.safe) {
+                        val portName = nearestPort?.name ?: Text.get("handover.fuel.nearestStorageFallback")
+                        out += Text.format("handover.fuel.exceedsRange", Math.round(range.maxDeliverableFuel), portName)
+                    }
+                }
+            }
             TransferDestination.STOCKPILE -> {
                 if (Stockpiles.market(destinationMarket?.id) == null) out += Text.get("xfer.dialog.problem.noStockpile")
                 if (ships.isNotEmpty() || goods.keys.any { !Stockpiles.accepts(it) }) out += Text.get("xfer.dialog.problem.stockpileGoods")
@@ -511,6 +539,22 @@ class TransferDialog(
             if (to == TransferDestination.STOCKPILE && destinationMarket?.let(Stockpiles::usesLtv) == false) {
                 info.addPara(Text.get("xfer.dialog.receipt.stockpile"), LINE)
             }
+            if (to == TransferDestination.PLAYER) {
+                val quote = CommLinks.handoverQuote(fleet)
+                if (quote.isLocal) {
+                    info.addPara(Text.get("handover.receipt.freeLocal"), Misc.getGrayColor(), LINE)
+                } else {
+                    Text.para(info, LINE, "handover.receipt.fee", Text.credits(quote.fee.toFloat()), Text.days(quote.followDays))
+                }
+                val fuelReq = requestedFuelAmount()
+                if (fuelReq > 0f) {
+                    val towed = ships.sumOf { it.fuelUse.toDouble() }.toFloat()
+                    val (range, _) = CommLinks.evaluateRemoteFuel(fleet, fuelReq, towed)
+                    if (range.safe && range.requiredReserveFuel > 0f) {
+                        Text.para(info, LINE, "handover.fuel.maxSafe", Math.round(range.maxDeliverableFuel))
+                    }
+                }
+            }
             for (name in p.leftBehind.take(LIST_LINES)) Text.para(info, LINE, "xfer.dialog.receipt.leftBehind", name, highlight = bad)
             info.addPara(Text.get("xfer.dialog.receipt.onArrival"), Misc.getGrayColor(), PARAGRAPH)
         }
@@ -521,7 +565,12 @@ class TransferDialog(
         val src = source ?: return showMenu()
         val to = destination ?: return showMenu()
         if (problems().isNotEmpty()) return showMenu()
-        val order = manager.place(fleet, src, lines(), transferShips(), to, destinationMarket?.id)
+        val quote = if (to == TransferDestination.PLAYER) CommLinks.handoverQuote(fleet) else null
+        val order = manager.place(fleet, src, lines(), transferShips(), to, destinationMarket?.id, handoverFee = quote?.fee ?: 0L)
+        if (order == null) {
+            dialog.textPanel.addPara(Text.format("handover.problem.cannotAffordFee", Text.credits((quote?.fee ?: 0L).toFloat())), Misc.getNegativeHighlightColor())
+            return showMenu()
+        }
         manager.keepTransferDraft(fleet.id, null)
         val text = dialog.textPanel
         if (order.stage == TransferStage.WAITING_FOR_GROUP) text.addPara(Text.get("xfer.dialog.placedWaiting")) else Text.para(text, "xfer.dialog.placed", src.name)
