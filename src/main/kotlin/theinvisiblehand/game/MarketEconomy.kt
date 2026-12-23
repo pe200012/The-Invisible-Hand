@@ -2,6 +2,7 @@ package theinvisiblehand.game
 
 import com.fs.starfarer.api.Global
 import com.fs.starfarer.api.campaign.PlayerMarketTransaction
+import com.fs.starfarer.api.campaign.SubmarketPlugin
 import com.fs.starfarer.api.campaign.econ.CommodityOnMarketAPI
 import com.fs.starfarer.api.campaign.econ.MarketAPI
 import theinvisiblehand.compat.ltv.LtvBridge
@@ -23,6 +24,8 @@ internal interface MarketEconomy {
     fun busy(): Boolean
     fun canDeposit(market: MarketAPI, id: String): Boolean
     fun reportDeposit(transaction: PlayerMarketTransaction): DepositResult
+    /** True only for exact, audited concrete submarket plugin classes safe for direct XP isolation. */
+    fun isWhitelistedXpSubmarket(plugin: SubmarketPlugin): Boolean = false
 }
 
 internal object VanillaEconomy : MarketEconomy {
@@ -127,4 +130,16 @@ internal object Economy : MarketEconomy {
             onLinkageError = { disable(it) },
             onRuntimeError = { log.error("LTV-Economy deposit write outcome is unknown for ${transaction.market.id}.", it) },
         )
+
+    override fun isWhitelistedXpSubmarket(plugin: SubmarketPlugin): Boolean {
+        if (!usesLtv) return false
+        return try {
+            current.isWhitelistedXpSubmarket(plugin)
+        } catch (e: LinkageError) {
+            disable(e)
+            false
+        } catch (e: RuntimeException) {
+            false
+        }
+    }
 }

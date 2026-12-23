@@ -1,6 +1,7 @@
 package theinvisiblehand.compat.ltv
 
 import com.fs.starfarer.api.campaign.PlayerMarketTransaction
+import com.fs.starfarer.api.campaign.SubmarketPlugin
 import com.fs.starfarer.api.campaign.econ.CommodityOnMarketAPI
 import com.fs.starfarer.api.campaign.econ.MarketAPI
 import com.fs.starfarer.api.campaign.econ.PriceVariability
@@ -13,6 +14,9 @@ import theinvisiblehand.game.VanillaEconomy
 import wfg.ltv_econ.economy.commodity.CommodityCell
 import wfg.ltv_econ.economy.engine.EconomyEngine
 import wfg.ltv_econ.serializable.LtvEconSaveData
+import wfg.ltv_econ.submarket.BlackSubmarketPlugin
+import wfg.ltv_econ.submarket.MilitarySubmarketPlugin as LtvMilitarySubmarketPlugin
+import wfg.ltv_econ.submarket.OpenSubmarketPlugin
 
 internal object LtvBridge {
     fun create(): MarketEconomy = LtvEconomy()
@@ -67,5 +71,13 @@ private class LtvEconomy : MarketEconomy {
         if (engine() == null) return DepositResult.UNAVAILABLE
         transaction.submarket.plugin.reportPlayerMarketTransaction(transaction)
         return DepositResult.DELIVERED
+    }
+
+    /** Exact concrete-class allowlist for LTV open/military/black submarkets (excludes StockpilesSubmarketPlugin). */
+    override fun isWhitelistedXpSubmarket(plugin: SubmarketPlugin): Boolean {
+        val cls = plugin.javaClass
+        return cls === OpenSubmarketPlugin::class.java ||
+            cls === LtvMilitarySubmarketPlugin::class.java ||
+            cls === BlackSubmarketPlugin::class.java
     }
 }

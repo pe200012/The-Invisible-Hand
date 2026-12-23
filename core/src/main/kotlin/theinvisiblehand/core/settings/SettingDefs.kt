@@ -15,6 +15,9 @@ object SettingDefs {
     val MIN_PROFIT_PER_DAY = DoubleSetting("minProfitPerDay", 100.0, 0.0, 100_000.0, GENERAL)
     val MIN_MARGIN_PER_DAY_PERCENT = DoubleSetting("minMarginPerDayPercent", 1.0, 0.0, 100.0, GENERAL)
     val MAX_CREDITS_USAGE_PERCENT = DoubleSetting("maxCreditsUsagePercent", 100.0, 0.0, 100.0, GENERAL)
+    val CASH_RESERVE_CREDITS = DoubleSetting("cashReserveCredits", 0.0, 0.0, 100_000_000.0, GENERAL)
+    val RESERVE_HALF_MONTH_UPKEEP = BooleanSetting("reserveHalfMonthUpkeep", true, GENERAL)
+    val SUPPRESS_AUTO_TRADE_XP = BooleanSetting("suppressAutoTradeXP", true, GENERAL)
     val COORDINATION_ENABLED = BooleanSetting("multiFleetCoordinationEnabled", true, GENERAL)
     val PAY_TARIFFS = BooleanSetting("payTariffs", true, GENERAL)
     val RELOCATION_ENABLED = BooleanSetting("idle.relocationEnabled", true, GENERAL)
@@ -94,7 +97,9 @@ object SettingDefs {
     val TASK_TIME_LIMIT = DoubleSetting("fleetBehavior.taskTimeLimit", 999_999.0, 1.0, 10_000_000.0, ADVANCED)
 
     val ALL: List<SettingDef<*>> = listOf(
-        MIN_PROFIT_PER_DAY, MIN_MARGIN_PER_DAY_PERCENT, MAX_CREDITS_USAGE_PERCENT, COORDINATION_ENABLED, PAY_TARIFFS, RELOCATION_ENABLED,
+        MIN_PROFIT_PER_DAY, MIN_MARGIN_PER_DAY_PERCENT, MAX_CREDITS_USAGE_PERCENT,
+        CASH_RESERVE_CREDITS, RESERVE_HALF_MONTH_UPKEEP, SUPPRESS_AUTO_TRADE_XP,
+        COORDINATION_ENABLED, PAY_TARIFFS, RELOCATION_ENABLED,
         RELOCATE_AFTER_DAYS,
         NOTIFY_BUY, NOTIFY_SELL, NOTIFY_OFFLOAD, NOTIFY_IDLE, NOTIFY_RELOCATION, NOTIFY_DISPATCH,
         NOTIFY_PROCUREMENT, NOTIFY_TRANSFER, NOTIFY_FIRST_PURCHASE, SUMMARY_DAYS,

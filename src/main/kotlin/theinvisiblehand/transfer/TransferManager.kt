@@ -37,6 +37,7 @@ import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.DepositResult
 import theinvisiblehand.game.Economy
 import theinvisiblehand.game.Fleets
+import theinvisiblehand.game.TradeOrigin
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.NexBridge
 import theinvisiblehand.logistics.Handover
@@ -868,7 +869,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         go(fleet, market.primaryEntity, Text.format("xfer.activity.toMarket", market.name))
         if (!Fleets.arrived(fleet, market.primaryEntity, ARRIVAL_DISTANCE)) return
         Hauls.reconcile(order, fleet)
-        val sale = DispatchPricing.sell(fleet, market, order.manifest, 0f)
+        val sale = DispatchPricing.sell(fleet, market, order.manifest, 0f, TradeOrigin.TRANSFER)
         order.manifest.removeAll { it.quantity <= 0f }
         order.syncCargoBySourceWithManifest()
         order.revenue += sale.revenue

@@ -62,9 +62,12 @@ object NexBridge {
         }.getOrNull()
     }
 
+    /** Stable Nexerelin task group id, or null when [fleet] is not a player special task group. */
+    fun groupId(fleet: CampaignFleetAPI): String? = (intel(fleet) as? PlayerSpecialForcesIntel)?.id
+
     /** Builds a generation token (`groupId|fleetId|epoch`) tying an order to this specific fleet entity. */
     fun carrierEpoch(fleet: CampaignFleetAPI, epoch: Int): String =
-        CarrierIdentity.format((intel(fleet) as? PlayerSpecialForcesIntel)?.id ?: fleet.id, fleet.id, epoch)
+        CarrierIdentity.format(groupId(fleet) ?: fleet.id, fleet.id, epoch)
 
     /** True while the group's current Nexerelin task is ours and matches the optional [orderId]/[assignmentEpoch] token. */
     fun holdsAutoTradeTask(fleet: CampaignFleetAPI, orderId: String? = null, assignmentEpoch: Int? = null): Boolean {

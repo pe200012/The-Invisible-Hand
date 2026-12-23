@@ -24,9 +24,11 @@ class CoordinationTest {
     }
 
     @Test
-    fun `budget is zero when other fleets reserved more than the player has`() {
+    fun `unpayable soft reservations by other fleets are pruned instead of deadlocking`() {
         val big = planned.copy(plannedCost = 5_000f)
-        assertEquals(0f, Coordination.availableBudget(1_000f, 1f, true, listOf(big), "f1"))
+        assertEquals(1_000f, Coordination.availableBudget(1_000f, 1f, true, listOf(big), "f1"))
+        val payable = planned.copy(plannedCost = 800f)
+        assertEquals(200f, Coordination.availableBudget(1_000f, 1f, true, listOf(payable), "f1"))
     }
 
     @Test

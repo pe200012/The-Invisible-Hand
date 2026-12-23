@@ -13,6 +13,9 @@ import theinvisiblehand.core.autotrade.AgentContext
 import theinvisiblehand.core.autotrade.AgentEvent
 import theinvisiblehand.core.autotrade.AgentPhase
 import theinvisiblehand.core.autotrade.AutoTradeAgent
+import theinvisiblehand.core.autotrade.FundingKind
+import theinvisiblehand.core.autotrade.LotBasis
+import theinvisiblehand.core.autotrade.LotLedger
 import theinvisiblehand.core.autotrade.TradeCoordinator
 import theinvisiblehand.core.autotrade.TradeSummary
 import theinvisiblehand.core.logistics.CarrierIdentity
@@ -52,18 +55,134 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
     /** Global monotonic takeover/assignment sequence shared across all four managers. */
     private var nextAssignmentEpoch: Int = 0
 
+    /** Persistent open cost-basis lots stored independently of active [agents]. */
+    private var lotLedger: LotLedger = LotLedger()
+
+    /** Locked half-month upkeep snapshot so automatic spending never shrinks the reserve floor mid-period. */
+    private var budgetFloorLocked: Float = 0f
+
+    /** Settlement period id (`cycle-month`) when [budgetFloorLocked] was last captured. */
+    private var budgetFloorPeriodId: String? = null
+
+    /** Snapshot of `reserveHalfMonthUpkeep` corresponding to [budgetFloorLocked]. */
+    private var budgetFloorEnabledSnapshot: Boolean = false
+
     @Transient
     private var runtime: Runtime? = null
+
+    @Transient
+    private var budgetFloorDirty: Boolean = false
 
     fun nextEpoch(): Int {
         nextAssignmentEpoch += 1
         return nextAssignmentEpoch
     }
 
+    fun lotLedger(): LotLedger = lotLedger
+
+    fun onSettingsChanged() {
+        budgetFloorDirty = true
+    }
+
+    /**
+     * Returns the locked reserve floor `B = max(cashReserveCredits, lockedHalfMonthUpkeep)`.
+     * Half-month upkeep is snapshotted once per month or run start (never recomputed from shrinking cash).
+     */
+    fun reserveFloorCredits(): Float {
+        val budget = ModSettings.current.budget
+        val periodId = runtime().ledger.currentPeriodId()
+        val needsLock = budgetFloorDirty ||
+            budgetFloorPeriodId == null ||
+            budgetFloorPeriodId != periodId ||
+            budgetFloorEnabledSnapshot != budget.reserveHalfMonthUpkeep
+        if (needsLock) {
+            budgetFloorLocked = if (budget.reserveHalfMonthUpkeep) computeHalfMonthUpkeep() else 0f
+            budgetFloorPeriodId = periodId
+            budgetFloorEnabledSnapshot = budget.reserveHalfMonthUpkeep
+            budgetFloorDirty = false
+        }
+        return maxOf(budget.cashReserveCredits, if (budget.reserveHalfMonthUpkeep) budgetFloorLocked else 0f)
+    }
+
+    private fun computeHalfMonthUpkeep(): Float {
+        var totalMonthly = 0f
+        for (fleetId in agents.keys) {
+            val fleet = Fleets.byId(fleetId) ?: continue
+            totalMonthly += NexBridge.estimatedMonthlyUpkeep(fleet) ?: 0f
+        }
+        return (totalMonthly * 0.5f).coerceAtLeast(0f)
+    }
+
+    /**
+     * One-time idempotent 3-state migration for legacy in-transit cargo (called after [SaveMigrationV1]).
+     * - `costOnAccount == true` with active cargo -> [FundingKind.LEGACY_ACCOUNT]
+     * - `costOnAccount == false` with bought in-transit cargo -> [FundingKind.LEGACY_CASH]
+     * - no in-transit cargo -> no lot created
+     * Never retroactively withdraws credits.
+     */
+    fun migrateLegacyLotsIfNeeded() {
+        var migrated = 0
+        for (agent in agents.values) {
+            if (agent.usesLotLedger) continue
+            val leg = agent.leg
+            val kind = classifyLegacyCargo(
+                phase = agent.phase,
+                hasLeg = leg != null,
+                cargoCost = agent.cargoCost,
+                lotsEmpty = leg?.lots.isNullOrEmpty(),
+                costOnAccount = agent.legacyCostOnAccount,
+            )
+            if (kind != null && leg != null) {
+                val totalCostLong = Math.round(agent.cargoCost).toLong().coerceAtLeast(0L)
+                val weights = leg.lots.map { it.buyCost.toDouble().coerceAtLeast(0.0) }
+                val shares = LotBasis.allocateCosts(weights, totalCostLong)
+                val serial = lotLedger.nextLegSerial()
+                val stableOrderId = agent.orderId ?: "legacy_${agent.fleetId}"
+                val groupId = agent.carrierEpoch?.substringBefore('|') ?: Fleets.byId(agent.fleetId)?.let { NexBridge.groupId(it) }
+                lotLedger.add(
+                    leg.lots.mapIndexed { idx, lot ->
+                        LotBasis(
+                            orderId = stableOrderId,
+                            legSerial = serial,
+                            receiptId = "legacy_mig_${agent.fleetId}_$serial",
+                            commodityId = lot.commodityId,
+                            qtyOriginal = lot.quantity,
+                            costOriginal = shares[idx],
+                            fundingKind = kind,
+                            carrierEpoch = agent.carrierEpoch,
+                            fleetId = agent.fleetId,
+                            groupId = groupId,
+                        )
+                    },
+                )
+                migrated++
+            }
+            agent.markLotLedgerMigrated()
+        }
+        if (migrated > 0) log.info("Migrated $migrated legacy auto-trade fleet cargo lot(s) into LotLedger")
+    }
+
+    /** Records an explicit handover of cargo to the present player (asset transfer out, no operating loss). */
+    fun transferCargoToPlayer(fleetId: String, commodityId: String, quantity: Int) {
+        if (quantity <= 0) return
+        val slices = lotLedger.transferToPlayer(fleetId, commodityId, quantity)
+        val accountCost = slices.filter { it.basis.fundingKind == FundingKind.LEGACY_ACCOUNT }.sumOf { it.cost }
+        if (accountCost > 0L) runtime().ledger.recordLegacyAccountLoss(fleetId, accountCost)
+    }
+
     /** Objects rebuilt after loading; nothing in here is saved. */
     private inner class Runtime {
         val interval = IntervalUtil(TICK_MIN_DAYS, TICK_MAX_DAYS)
-        val ledger = TradeLedger { intels[it]?.fleetName }
+        val ledger = TradeLedger(
+            fleetName = { intels[it]?.fleetName },
+            lotLedgerProvider = { lotLedger },
+            reserveFloorProvider = { reserveFloorCredits() },
+            carrierEpochProvider = { agents[it]?.carrierEpoch },
+            groupIdProvider = { id ->
+                agents[id]?.carrierEpoch?.substringBefore('|')
+                    ?: Fleets.byId(id)?.let { NexBridge.groupId(it) }
+            },
+        )
         val coordinator = TradeCoordinator(
             agents = { agents.values },
             clock = CampaignClock,
@@ -97,7 +216,10 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
         agent.orderId = orderId
         agent.assignmentEpoch = epoch
         agent.carrierEpoch = NexBridge.carrierEpoch(fleet, epoch)
+        agent.markLotLedgerMigrated()
         adopt(fleet, agent, intel = null)
+        // Lock a fresh reserve snapshot when auto-trade begins a run.
+        budgetFloorDirty = true
         return StartResult.STARTED
     }
 
@@ -169,6 +291,7 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
 
     override fun advance(amount: Float) {
         if (Economy.busy()) return
+        migrateLegacyLotsIfNeeded()
         val rt = runtime()
         rt.interval.advance(Misc.getDays(amount))
         if (!rt.interval.intervalElapsed()) return
@@ -188,7 +311,7 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
                 stop(agent.fleetId, StopReason.TASK_REPLACED)
                 continue
             }
-            if (agent.isPaused) continue
+            if (agent.pausedReason?.startsWith("external_unknown:") == true) continue
             Fleets.applySafetyFlags(fleet)
             val context = AgentContext(
                 clock = CampaignClock,
@@ -197,7 +320,7 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
                 ledger = rt.ledger,
                 coordinator = rt.coordinator,
                 events = { f, event ->
-                    if (event is AgentEvent.Paused) notifyPaused(f.name) else rt.notifications.emit(f, event)
+                    if (event is AgentEvent.Paused) notifyPaused(f.name, event.reason) else rt.notifications.emit(f, event)
                 },
                 diagnosticsLog = { f, d -> log.info("${f.name}: no route; $d") },
                 windDown = Logistics.waitsFor(fleet.id),
@@ -216,9 +339,12 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
         reportIfDue(settings.notifications.summaryDays)
     }
 
-    private fun notifyPaused(fleetName: String) {
-        val message = MessageIntel(Text.get("notify.autoTradePausedTitle"), Misc.getNegativeHighlightColor())
-        Text.line(message, "notify.autoTradePaused", listOf(fleetName to Misc.getHighlightColor()))
+    private fun notifyPaused(fleetName: String, reason: String) {
+        val external = reason.startsWith("external_unknown:")
+        val titleKey = if (external) "notify.autoTradePausedTitle" else "notify.autoTradePausedHoldTitle"
+        val bodyKey = if (external) "notify.autoTradePaused" else "notify.autoTradePausedHold"
+        val message = MessageIntel(Text.get(titleKey), Misc.getNegativeHighlightColor())
+        Text.line(message, bodyKey, listOf(fleetName to Misc.getHighlightColor()))
         message.icon = TradeNotifications.ICON
         message.sound = "ui_intel_log_update"
         Text.notify(message, null)
@@ -244,13 +370,26 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
     private fun readResolve(): Any {
         if (agents == null) agents = LinkedHashMap()
         if (intels == null) intels = HashMap()
+        if (lotLedger == null) lotLedger = LotLedger()
         if (lastSummaryAt == 0L) lastSummaryAt = NEVER // absent from saves made before the field existed
         return this
     }
 
     companion object {
         private const val serialVersionUID = 1L
-        private const val PERSIST_KEY = "tih_auto_trade_manager"
+        internal const val PERSIST_KEY = "tih_auto_trade_manager"
+
+        /** Three-state legacy cargo classification for migration after SaveMigrationV1. */
+        internal fun classifyLegacyCargo(
+            phase: AgentPhase,
+            hasLeg: Boolean,
+            cargoCost: Float,
+            lotsEmpty: Boolean,
+            costOnAccount: Boolean,
+        ): FundingKind? {
+            if (phase != AgentPhase.TO_DEST || !hasLeg || cargoCost <= 0f || lotsEmpty) return null
+            return if (costOnAccount) FundingKind.LEGACY_ACCOUNT else FundingKind.LEGACY_CASH
+        }
 
         /** Fleet memory flag; rules.csv picks the auto-trade option's tooltip by it. The v1 key is kept. */
         const val MEM_TRADING = "\$tih_trading"

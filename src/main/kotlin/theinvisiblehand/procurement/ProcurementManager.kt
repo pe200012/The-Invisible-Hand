@@ -44,6 +44,7 @@ import theinvisiblehand.game.NexBridge
 import theinvisiblehand.game.PlayerTreasury
 import theinvisiblehand.game.StarsectorTradeMarkets
 import theinvisiblehand.game.TradeBooks
+import theinvisiblehand.game.TradeOrigin
 import theinvisiblehand.game.TravelCache
 import theinvisiblehand.game.TravelTime
 import theinvisiblehand.logistics.Handover
@@ -626,7 +627,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         transaction.creditValue = -receipt.total
         transaction.bought = receipt.bought
         transaction.shipsBought.addAll(receipt.ships)
-        val result = TradeBooks.report(transaction)
+        val result = TradeBooks.report(transaction, TradeOrigin.PROCUREMENT)
         val venueName = if (receipt.sub.blackMarket) "black" else receipt.sub.specId
         log.info("Procurement purchase ${StarsectorTradeMarkets.diagTag(market.id)} venue=$venueName paid=${Math.round(receipt.total)} ships=${receipt.ships.size} report=$result")
         return result

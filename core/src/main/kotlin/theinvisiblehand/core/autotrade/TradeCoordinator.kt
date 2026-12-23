@@ -3,6 +3,7 @@ package theinvisiblehand.core.autotrade
 import theinvisiblehand.core.settings.TIHSettings
 import theinvisiblehand.core.time.GameClock
 import theinvisiblehand.core.time.daysSinceOrInfinity
+import theinvisiblehand.core.trade.BudgetSnapshot
 import theinvisiblehand.core.trade.Commitment
 import theinvisiblehand.core.trade.Coordination
 import theinvisiblehand.core.trade.FlowUsage
@@ -24,14 +25,18 @@ class TradeCoordinator(
 
     private val gate = PlanningGate()
 
-    fun commitments(): List<Commitment> = agents().mapNotNull { it.commitment() }
+    /** Deterministic ordering so reservation pruning breaks ties identically across fleets. */
+    fun commitments(): List<Commitment> =
+        inPlanningOrder().mapNotNull { it.commitment() }
 
-    override fun credits(): Float = ledger.credits() - agents().sumOf { it.unsettledCost.toDouble() }.toFloat()
+    private fun snapshot(): BudgetSnapshot = ledger.budgetSnapshot(agents())
+
+    override fun credits(): Float = snapshot().freeCash
 
     override fun budgetFor(fleetId: String): Float {
         val s = settings()
         return Coordination.availableBudget(
-            credits = credits(),
+            snapshot = snapshot(),
             fraction = s.search.creditsUsageFraction,
             coordinated = s.coordination.enabled,
             commitments = commitments(),
@@ -40,12 +45,11 @@ class TradeCoordinator(
     }
 
     override fun unconstrainedBudget(): Float {
-        val p = settings().search.creditsUsageFraction.coerceIn(0f, 1f)
+        val s = settings()
+        val p = s.search.creditsUsageFraction.coerceIn(0f, 1f)
         if (p <= 0f) return 0f
-        // credits() already subtracts on-account cargo; adding back every bought commitment's paidCost
-        // recovers total wealth for both monthly-booked and legacy cash-paid cargo without double-counting.
-        val paid = commitments().filter { it.bought }.sumOf { it.paidCost.toDouble() }.toFloat()
-        return ((credits() + paid) * p).coerceAtLeast(0f)
+        val snap = snapshot()
+        return ((snap.freeCash + snap.investedCapital) * p).coerceAtLeast(0f)
     }
 
     override fun planningBudgetFor(fleetId: String): Float {
@@ -58,7 +62,7 @@ class TradeCoordinator(
         val active = agents().filter { it.fleetId == fleetId || canPlan(it.fleetId) }
         val anyBlocked = active.any { it.fleetId != fleetId && it.isWaitingForBudget() }
         return Coordination.budgetShadowPrice(
-            credits = credits(),
+            snapshot = snapshot(),
             fraction = s.search.creditsUsageFraction,
             coordinated = s.coordination.enabled,
             commitments = commitments(),
@@ -107,8 +111,8 @@ class TradeCoordinator(
     override fun marketsWorkedByOthers(fleetId: String): List<Set<String>> =
         agents().filter { it.fleetId != fleetId }.mapNotNull { it.workedMarkets() }
 
-    /** Agents in the order they should be ticked: the one that planned longest ago first. */
-    fun inPlanningOrder(): List<AutoTradeAgent> = agents().sortedBy { it.lastPlanned }
+    /** Agents in the order they should be ticked: the one that planned longest ago first, ties broken by fleetId. */
+    fun inPlanningOrder(): List<AutoTradeAgent> = agents().sortedWith(compareBy<AutoTradeAgent> { it.lastPlanned }.thenBy { it.fleetId })
 
     private companion object {
         /** Idle fleets retry at most this often; a failed search is as expensive as a successful one. */

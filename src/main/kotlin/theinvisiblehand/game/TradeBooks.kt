@@ -2,19 +2,69 @@ package theinvisiblehand.game
 
 import com.fs.starfarer.api.Global
 import com.fs.starfarer.api.campaign.PlayerMarketTransaction
+import com.fs.starfarer.api.campaign.SubmarketPlugin
 import com.fs.starfarer.api.campaign.econ.SubmarketAPI
 import com.fs.starfarer.api.campaign.listeners.ListenerUtil
 import com.fs.starfarer.api.impl.campaign.shared.PlayerTradeDataForSubmarket
+import com.fs.starfarer.api.impl.campaign.shared.PlayerTradeProfitabilityData
 import com.fs.starfarer.api.impl.campaign.shared.SharedData
+import com.fs.starfarer.api.impl.campaign.submarkets.BlackMarketPlugin
+import com.fs.starfarer.api.impl.campaign.submarkets.MilitarySubmarketPlugin
+import com.fs.starfarer.api.impl.campaign.submarkets.OpenMarketPlugin
+import theinvisiblehand.config.ModSettings
+
+/** Identifies which mod flow originated a market transaction for XP isolation. */
+enum class TradeOrigin {
+    AUTO_BUY,
+    AUTO_SELL,
+    AUTO_OFFLOAD,
+    PROCUREMENT,
+    DISPATCH,
+    TRANSFER,
+    ;
+
+    val isAutoTrade: Boolean
+        get() = this == AUTO_BUY || this == AUTO_SELL || this == AUTO_OFFLOAD
+}
 
 internal object TradeBooks {
     private val log = Global.getLogger(TradeBooks::class.java)
+    private var isolationDepth = 0
+    private var warnedReentrantOrReplaced = false
 
     enum class ReportResult {
         REPORTED,
         PLUGIN_FAILED,
         LISTENER_FAILED,
     }
+
+    /** Zero-reflection value snapshot of a single commodity's profit-XP cost basis. */
+    internal data class CommodityXpSnapshot(val id: String, val quantity: Float, val totalPrice: Float)
+
+    /** Accessor seam for testing XP isolation without Starsector globals. */
+    internal interface XpPoolAccess {
+        fun token(): Any
+        fun readAccruedXp(): Long
+        fun writeAccruedXp(value: Long)
+        fun readCommodity(id: String): Pair<Float, Float>
+        fun writeCommodity(id: String, quantity: Float, totalPrice: Float)
+    }
+
+    /** Exact concrete-class allowlist for vanilla open/black/military plugins plus audited LTV concretes. */
+    internal fun isWhitelistedXpPlugin(plugin: SubmarketPlugin): Boolean {
+        val cls = plugin.javaClass
+        val vanilla = cls === OpenMarketPlugin::class.java ||
+            cls === BlackMarketPlugin::class.java ||
+            cls === MilitarySubmarketPlugin::class.java
+        return vanilla || Economy.isWhitelistedXpSubmarket(plugin)
+    }
+
+    fun shouldIsolateXp(
+        suppressEnabled: Boolean,
+        origin: TradeOrigin,
+        participatesInEconomy: Boolean,
+        whitelistedPlugin: Boolean,
+    ): Boolean = suppressEnabled && origin.isAutoTrade && participatesInEconomy && whitelistedPlugin
 
     fun refresh(sub: SubmarketAPI) {
         // Some mods' listeners assume the player is docked. Keep the stock the plugin generated.
@@ -27,9 +77,9 @@ internal object TradeBooks {
     }
 
     /**
-     * Reports [transaction] to its submarket plugin first, then sector listeners, shelf cache and
-     * missing transponder-off trade impact. If the plugin throws, returns [ReportResult.PLUGIN_FAILED]
-     * without adding [missing] or notifying sector listeners (external write outcome is unknown).
+     * Executes [reportPlugin] with optional synchronous value-snapshot restoration of direct trading
+     * profit XP and affected resource cost-pool entries before [reportSector] runs.
+     * Reputation accumulators (`totalPlayerTradeValue` / positive / negative) are never altered.
      */
     internal fun reportWith(
         hasTracker: Boolean,
@@ -41,17 +91,55 @@ internal object TradeBooks {
         applyMissing: (Float) -> Unit,
         onPluginError: (Throwable) -> Unit,
         onSectorError: (RuntimeException) -> Unit,
+        isolateXp: Boolean = false,
+        resourceCommodityIds: Collection<String> = emptyList(),
+        xpPool: XpPoolAccess? = null,
+        onIsolationSkipped: ((String) -> Unit)? = null,
     ): ReportResult {
         // Recording consumes the recent trades that offset this one.
         val missing = if (!hasTracker || transponderOn) 0f else computeMissing()
+        val runIsolation = isolateXp && xpPool != null
+        val reentrant = runIsolation && isolationDepth > 0
+        var beforeToken: Any? = null
+        var savedXp = 0L
+        var savedCommodities: List<CommodityXpSnapshot> = emptyList()
+        if (runIsolation && !reentrant) {
+            beforeToken = xpPool!!.token()
+            savedXp = xpPool.readAccruedXp()
+            savedCommodities = resourceCommodityIds.distinct().map { id ->
+                val (qty, total) = xpPool.readCommodity(id)
+                CommodityXpSnapshot(id, qty, total)
+            }
+            isolationDepth++
+        } else if (reentrant) {
+            onIsolationSkipped?.invoke("reentrant_xp_isolation")
+        }
         try {
-            reportPlugin()
-        } catch (e: LinkageError) {
-            onPluginError(e)
-            return ReportResult.PLUGIN_FAILED
-        } catch (e: RuntimeException) {
-            onPluginError(e)
-            return ReportResult.PLUGIN_FAILED
+            try {
+                reportPlugin()
+            } catch (e: LinkageError) {
+                onPluginError(e)
+                return ReportResult.PLUGIN_FAILED
+            } catch (e: RuntimeException) {
+                onPluginError(e)
+                return ReportResult.PLUGIN_FAILED
+            }
+        } finally {
+            if (runIsolation && !reentrant) {
+                try {
+                    val afterToken = xpPool!!.token()
+                    if (afterToken === beforeToken) {
+                        xpPool.writeAccruedXp(savedXp)
+                        for (snap in savedCommodities) {
+                            xpPool.writeCommodity(snap.id, snap.quantity, snap.totalPrice)
+                        }
+                    } else {
+                        onIsolationSkipped?.invoke("tracker_replaced_during_plugin")
+                    }
+                } finally {
+                    isolationDepth--
+                }
+            }
         }
         var listenerFailed = false
         try {
@@ -66,13 +154,26 @@ internal object TradeBooks {
     }
 
     /** The vanilla tracker reads the player's transponder even though the task group's is always on. */
-    fun report(transaction: PlayerMarketTransaction): ReportResult {
+    fun report(transaction: PlayerMarketTransaction, origin: TradeOrigin = TradeOrigin.PROCUREMENT): ReportResult {
         val sub = transaction.submarket
-        val tracker = if (sub.plugin.isParticipatesInEconomy) {
-            SharedData.getData().playerActivityTracker.getPlayerTradeData(sub)
+        val participates = sub.plugin.isParticipatesInEconomy
+        val activityTracker = if (participates) SharedData.getData().playerActivityTracker else null
+        val tracker = activityTracker?.getPlayerTradeData(sub)
+        val isolate = shouldIsolateXp(
+            suppressEnabled = ModSettings.current.budget.suppressAutoTradeXP,
+            origin = origin,
+            participatesInEconomy = participates,
+            whitelistedPlugin = isWhitelistedXpPlugin(sub.plugin),
+        )
+        val resourceIds = if (isolate) {
+            (transaction.bought.stacksCopy + transaction.sold.stacksCopy)
+                .filter { it.isCommodityStack }
+                .mapNotNull { it.commodityId }
+                .distinct()
         } else {
-            null
+            emptyList()
         }
+        val xpPool = if (isolate && activityTracker != null) StarsectorXpPoolAccess(activityTracker.profitabilityData) else null
         return reportWith(
             hasTracker = tracker != null,
             transponderOn = Global.getSector().playerFleet.isTransponderOn,
@@ -89,7 +190,44 @@ internal object TradeBooks {
             },
             onPluginError = { e -> log.error("Plugin report failed for ${sub.specId} at ${transaction.market.id}; outcome unknown.", e) },
             onSectorError = { e -> log.warn("Failed to notify trade listeners at ${transaction.market.id}", e) },
+            isolateXp = isolate,
+            resourceCommodityIds = resourceIds,
+            xpPool = xpPool,
+            onIsolationSkipped = { reason ->
+                if (!warnedReentrantOrReplaced) {
+                    warnedReentrantOrReplaced = true
+                    log.warn("Skipped XP restoration ($reason) for ${sub.specId} at ${transaction.market.id}.")
+                }
+            },
         )
+    }
+
+    internal fun resetWarnings() {
+        warnedReentrantOrReplaced = false
+    }
+
+    private class StarsectorXpPoolAccess(private val initial: PlayerTradeProfitabilityData) : XpPoolAccess {
+        private fun current(): PlayerTradeProfitabilityData =
+            SharedData.getData().playerActivityTracker.profitabilityData
+
+        override fun token(): Any = current()
+
+        override fun readAccruedXp(): Long = initial.accruedXP
+
+        override fun writeAccruedXp(value: Long) {
+            initial.accruedXP = value
+        }
+
+        override fun readCommodity(id: String): Pair<Float, Float> {
+            val data = initial.getBoughtDataFor(id)
+            return data.quantity to data.totalPrice
+        }
+
+        override fun writeCommodity(id: String, quantity: Float, totalPrice: Float) {
+            val data = initial.getBoughtDataFor(id)
+            data.quantity = quantity
+            data.totalPrice = totalPrice
+        }
     }
 
     private fun tradeImpact(transaction: PlayerMarketTransaction, tracker: PlayerTradeDataForSubmarket): Float {

@@ -401,6 +401,7 @@ class W1CoreTest {
             fleet: TradeFleet,
             trades: List<CommodityTrade>,
             txId: Long,
+            prepayAmount: Float,
             onCommitted: () -> Unit,
         ): TradeSubmitResult = onTrade(fleet, trades, txId, onCommitted)
         override fun offload(fleet: TradeFleet, marketId: String, allowBlackMarkets: Boolean) = emptyList<CommodityTrade>()

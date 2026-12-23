@@ -27,6 +27,7 @@ import theinvisiblehand.game.Markets
 import theinvisiblehand.game.PlayerTreasury
 import theinvisiblehand.game.StarsectorTradeMarkets
 import theinvisiblehand.game.TradeBooks
+import theinvisiblehand.game.TradeOrigin
 import theinvisiblehand.game.TravelTime
 
 /** Prices and sales for dispatched loot, using the same prices the player would get in person. */
@@ -172,7 +173,13 @@ object DispatchPricing {
     )
 
     /** The market records the full sale. Only the player's proceeds are reduced by the carrier's fee. */
-    fun sell(fleet: CampaignFleetAPI, market: MarketAPI, manifest: List<ManifestLine>, feeRate: Float): Sale {
+    fun sell(
+        fleet: CampaignFleetAPI,
+        market: MarketAPI,
+        manifest: List<ManifestLine>,
+        feeRate: Float,
+        origin: TradeOrigin = TradeOrigin.DISPATCH,
+    ): Sale {
         val rules = saleRules()
         val sub = market.getSubmarket(Submarkets.SUBMARKET_OPEN) ?: return Sale(0f, 0f, 0, emptyList())
         TradeBooks.refresh(sub)
@@ -208,7 +215,7 @@ object DispatchPricing {
         var reportUnknown = false
         if (gross > 0f) {
             transaction.creditValue = gross
-            reportUnknown = TradeBooks.report(transaction) == TradeBooks.ReportResult.PLUGIN_FAILED
+            reportUnknown = TradeBooks.report(transaction, origin) == TradeBooks.ReportResult.PLUGIN_FAILED
         }
         if (units > 0 || skippedIllegal > 0 || reportUnknown) {
             log.info(

@@ -104,6 +104,15 @@ data class BehaviorSettings(
     val taskTimeLimitDays: Float,
 )
 
+data class BudgetSettings(
+    /** Fixed minimum cash balance auto-trading refuses to spend. */
+    val cashReserveCredits: Float,
+    /** Lock a snapshot of half a month's estimated task-group upkeep as a reserve floor (never shrinks per trade). */
+    val reserveHalfMonthUpkeep: Boolean,
+    /** Isolate direct trading profit XP on verified vanilla/LTV submarket plugins while keeping full trade reputation. */
+    val suppressAutoTradeXP: Boolean,
+)
+
 /** Typed, cross-validated view of a [SettingsSnapshot]. */
 data class TIHSettings(
     val search: SearchSettings,
@@ -114,6 +123,11 @@ data class TIHSettings(
     val dispatch: DispatchSettings,
     val procurement: ProcurementSettings,
     val behavior: BehaviorSettings,
+    val budget: BudgetSettings = BudgetSettings(
+        cashReserveCredits = 0f,
+        reserveHalfMonthUpkeep = true,
+        suppressAutoTradeXP = true,
+    ),
 ) {
     companion object {
         val DEFAULTS: TIHSettings = from(SettingsSnapshot.DEFAULTS)
@@ -195,6 +209,11 @@ data class TIHSettings(
                     historyDisplayCount = minOf(s[D.HISTORY_DISPLAY_COUNT], historyMax),
                     arrivalDistance = s[D.ARRIVAL_DISTANCE].toFloat(),
                     taskTimeLimitDays = s[D.TASK_TIME_LIMIT].toFloat(),
+                ),
+                budget = BudgetSettings(
+                    cashReserveCredits = s[D.CASH_RESERVE_CREDITS].toFloat(),
+                    reserveHalfMonthUpkeep = s[D.RESERVE_HALF_MONTH_UPKEEP],
+                    suppressAutoTradeXP = s[D.SUPPRESS_AUTO_TRADE_XP],
                 ),
             )
         }

@@ -25,7 +25,10 @@ class InvisibleHandModPlugin : BaseModPlugin() {
         Global.getSettings().loadTexture(TradeNotifications.ICON)
         Global.getSettings().loadTexture(LootDispatchManager.ICON)
         ModSettings.load()
-        ModSettings.onChange { StarsectorTradeMarkets.resetCaches() }
+        ModSettings.onChange {
+            StarsectorTradeMarkets.resetCaches()
+            if (Global.getSector() != null) AutoTradeManager.get().onSettingsChanged()
+        }
     }
 
     override fun onGameLoad(newGame: Boolean) {
@@ -41,6 +44,7 @@ class InvisibleHandModPlugin : BaseModPlugin() {
         IntelEnding.resume(ProcurementIntel::class.java)
         IntelEnding.resume(TransferIntel::class.java)
         SaveMigrationV1.run()
+        AutoTradeManager.get().migrateLegacyLotsIfNeeded()
         grantLootDispatchAbility()
     }
 

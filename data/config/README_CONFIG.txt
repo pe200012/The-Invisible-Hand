@@ -11,7 +11,16 @@ minMarginPerDayPercent  (default: 1)
   Minimum Margin per Day of Travel (percent): A trip must earn at least this percentage of its cargo's price for each day it takes, because prices drift while the cargo is under way. Raise it if long trips often end in a loss; lower it if fleets sit idle.
 
 maxCreditsUsagePercent  (default: 100)
-  Credit Usage Cap (percent): Share of your credits auto-trading may tie up in cargo. These credits include this month's trade results, not yet paid out, less any debt from last month. With multi-fleet coordination, cargo already aboard counts toward the cap.
+  Credit Usage Cap (percent): Share of your usable credits plus capital already invested in auto-trade that fleets may commit. Based on real credits after debt, reserves and unpaid legacy balances; unpaid monthly profits do not count until paid out.
+
+cashReserveCredits  (default: 0)
+  Fixed Cash Reserve: Minimum credits auto-trading must leave untouched in your wallet. The higher of this value and the locked half-month upkeep reserve applies.
+
+reserveHalfMonthUpkeep  (default: true)
+  Reserve Half-Month Upkeep: Lock a snapshot of half a month's estimated task-group upkeep at the start of each month or trading run as a cash floor. Automatic purchases do not shrink this floor.
+
+suppressAutoTradeXP  (default: true)
+  Isolate Auto-Trade Profit XP: Prevent auto-trade buys, sales and offloads on verified vanilla and LTV submarkets from adding direct trading profit XP. Market records and full trade reputation are preserved.
 
 multiFleetCoordinationEnabled  (default: true)
   Multi-fleet Coordination: Groups share the credit cap and divide up market surpluses and shortages. They still reserve stock for each other when this is off.

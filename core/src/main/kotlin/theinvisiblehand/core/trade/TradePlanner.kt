@@ -28,8 +28,8 @@ class TradePlanner(private val settings: PlanningSettings) {
     }
 
     /**
-     * @param credits the player's credits; legs after the first may spend [creditsFraction] of them
-     *   plus the margin earned by earlier legs.
+     * @param credits spendable cash available before the first purchase; subsequent hops may only reuse
+     *   returned principal `min(buyCost, sellRevenue)` less direct fuel expense, never unpaid monthly profit.
      * @param firstLegBudget the most the first purchase may cost, e.g. what other fleets left unreserved.
      * @param flow market flow already claimed by other fleets.
      */
@@ -76,9 +76,14 @@ class TradePlanner(private val settings: PlanningSettings) {
                         }
                     }
                     val legDays = max(leg.days, 1f)
+                    val legCost = leg.buyCost
+                    val legRevenue = leg.sellRevenue
+                    val directFuel = max(0f, leg.margin - leg.netProfit)
+                    // Unpaid monthly profits are unavailable until the 1st; only prepaid principal up to real revenue returns.
+                    val cashAfter = max(0f, partial.credits - legCost + minOf(legCost, legRevenue) - directFuel)
                     val extended = Partial(
                         legs = partial.legs + candidate,
-                        credits = partial.credits + leg.margin,
+                        credits = cashAfter,
                         flow = flowAfter,
                         totalDays = partial.totalDays + legDays,
                         discountedNet = partial.discountedNet + candidate.riskScorePerDay * legDays * partial.nextDiscount,

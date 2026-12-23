@@ -24,18 +24,89 @@ data class Commitment(
 }
 
 /**
+ * Unified auto-trade funding pool inputs:
+ * `F = max(0, W - D - B - U - Z)`, `K = p * (F + I*)`.
+ * [wallet] is real player credits and must never include unpaid monthly income report lines.
+ */
+data class BudgetSnapshot(
+    val wallet: Float,
+    val debt: Float,
+    val reserveFloor: Float,
+    val legacyAccountOwed: Float,
+    val hardCommitments: Float,
+    /** Open prepaid inventory cost (including paused/retained lots) plus [legacyAccountOwed]. */
+    val investedCapital: Float,
+) {
+    val freeCash: Float
+        get() = max(0f, wallet - debt - reserveFloor - legacyAccountOwed - hardCommitments)
+
+    fun cap(fraction: Float): Float {
+        val p = fraction.coerceIn(0f, 1f)
+        return p * (freeCash + investedCapital)
+    }
+
+    /** Hard pool available before subtracting other fleets' unbought soft reservations. */
+    fun hardPool(fraction: Float): Float {
+        val f = freeCash
+        if (f <= 0f) return 0f
+        return min(f, max(cap(fraction) - investedCapital, 0f))
+    }
+}
+
+/**
  * Shares the player's credits and the markets' flow among fleets. Everything is computed from the
  * fleets' current commitments, so there is no ledger that can drift out of sync with the fleets.
  */
 object Coordination {
 
     /**
-     * Credits a fleet may spend on its next purchase.
-     *
-     * [credits] excludes the price of cargo in transit. Without coordination this is
-     * `credits * fraction`. With it, `fraction` applies to the player's wealth including cargo in
-     * transit at its price, minus what other fleets have spent or reserved; the result never exceeds
-     * [credits].
+     * Filters unbought soft reservations in deterministic priority order so a drop in wallet credits
+     * evicts unpayable reservations instead of deadlocking two fleets against each other.
+     */
+    fun pruneSoftReservations(pool: Float, orderedUnbought: List<Commitment>): List<Commitment> {
+        var remaining = max(0f, pool)
+        val kept = ArrayList<Commitment>(orderedUnbought.size)
+        for (c in orderedUnbought) {
+            if (c.bought) continue
+            val cost = max(0f, c.plannedCost)
+            if (cost <= remaining) {
+                kept.add(c)
+                remaining -= cost
+            }
+        }
+        return kept
+    }
+
+    /**
+     * Credits a fleet may spend under the unified wallet-based budget formula:
+     * `F = max(0, W - D - B - U - Z)`, `K = p * (F + I*)`, `available = max(0, min(F - Ro, K - I* - Ro))`.
+     * When [coordinated] is false, other fleets' soft reservations are ignored (`Ro = 0`), while the
+     * shared hard cap still applies.
+     */
+    fun availableBudget(
+        snapshot: BudgetSnapshot,
+        fraction: Float,
+        coordinated: Boolean,
+        commitments: Collection<Commitment>,
+        forFleetId: String,
+    ): Float {
+        val p = fraction.coerceIn(0f, 1f)
+        if (p <= 0f) return 0f
+        val free = snapshot.freeCash
+        if (free <= 0f) return 0f
+        val hardCapLeft = max(snapshot.cap(p) - snapshot.investedCapital, 0f)
+        val hardPool = min(free, hardCapLeft)
+        if (!coordinated) return hardPool
+
+        val orderedUnbought = commitments.filter { !it.bought }
+        val kept = pruneSoftReservations(hardPool, orderedUnbought)
+        val reservedByOthers = kept.filter { it.fleetId != forFleetId }.sumOf { max(0f, it.plannedCost).toDouble() }.toFloat()
+        return max(0f, min(free - reservedByOthers, hardCapLeft - reservedByOthers))
+    }
+
+    /**
+     * Legacy compatibility helper used by unit tests; computes availability directly from [credits]
+     * plus bought commitment costs.
      */
     fun availableBudget(
         credits: Float,
@@ -48,14 +119,16 @@ object Coordination {
         if (p <= 0f || credits <= 0f) return 0f
         if (!coordinated) return credits * p
 
-        var paid = 0f
-        var reservedByOthers = 0f
-        for (c in commitments) {
-            if (c.bought) paid += c.paidCost
-            else if (c.fleetId != forFleetId) reservedByOthers += c.plannedCost
-        }
-        val allowed = (credits + paid) * p
-        return min(max(allowed - paid - reservedByOthers, 0f), credits)
+        val paid = commitments.filter { it.bought }.sumOf { it.paidCost.toDouble() }.toFloat()
+        val snapshot = BudgetSnapshot(
+            wallet = credits,
+            debt = 0f,
+            reserveFloor = 0f,
+            legacyAccountOwed = 0f,
+            hardCommitments = 0f,
+            investedCapital = paid,
+        )
+        return availableBudget(snapshot, p, true, commitments, forFleetId)
     }
 
     /**
@@ -74,7 +147,7 @@ object Coordination {
      * Returns zero for a single fleet, when coordination is off, or while capital utilization is low.
      */
     fun budgetShadowPrice(
-        credits: Float,
+        snapshot: BudgetSnapshot,
         fraction: Float,
         coordinated: Boolean,
         commitments: Collection<Commitment>,
@@ -84,21 +157,38 @@ object Coordination {
     ): Float {
         val p = fraction.coerceIn(0f, 1f)
         if (!coordinated || fleetCount <= 1 || p <= 0f) return 0f
-
-        var paid = 0f
-        var reservedByOthers = 0f
-        for (c in commitments) {
-            if (c.bought) paid += c.paidCost
-            else if (c.fleetId != forFleetId) reservedByOthers += c.plannedCost
-        }
-        val allowed = (credits + paid) * p
+        val allowed = snapshot.cap(p)
         if (allowed <= 0f) return 0f
-        val used = (paid + reservedByOthers).coerceAtLeast(0f)
+        val hardPool = snapshot.hardPool(p)
+        val kept = pruneSoftReservations(hardPool, commitments.filter { !it.bought })
+        val reservedByOthers = kept.filter { it.fleetId != forFleetId }.sumOf { max(0f, it.plannedCost).toDouble() }.toFloat()
+        val used = (snapshot.investedCapital + reservedByOthers).coerceAtLeast(0f)
         val rawUtilization = (used / allowed).coerceIn(0f, 1f)
         val utilization = if (anyBudgetBlocked) max(rawUtilization, STARVED_MIN_UTILIZATION) else rawUtilization
         if (utilization <= SHADOW_PRICE_START_UTILIZATION) return 0f
         val pressure = (utilization - SHADOW_PRICE_START_UTILIZATION) / (1f - SHADOW_PRICE_START_UTILIZATION)
         return MAX_SHADOW_PRICE_PER_DAY * pressure
+    }
+
+    fun budgetShadowPrice(
+        credits: Float,
+        fraction: Float,
+        coordinated: Boolean,
+        commitments: Collection<Commitment>,
+        forFleetId: String,
+        fleetCount: Int,
+        anyBudgetBlocked: Boolean,
+    ): Float {
+        val paid = commitments.filter { it.bought }.sumOf { it.paidCost.toDouble() }.toFloat()
+        return budgetShadowPrice(
+            snapshot = BudgetSnapshot(credits, 0f, 0f, 0f, 0f, paid),
+            fraction = fraction,
+            coordinated = coordinated,
+            commitments = commitments,
+            forFleetId = forFleetId,
+            fleetCount = fleetCount,
+            anyBudgetBlocked = anyBudgetBlocked,
+        )
     }
 
     /** Even fleets with independent budgets must leave other groups their share of the shelf. */

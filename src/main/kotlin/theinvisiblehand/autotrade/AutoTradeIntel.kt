@@ -116,7 +116,12 @@ class AutoTradeIntel(val fleetId: String, fleetName: String) : BaseIntelPlugin()
         if (blackLots.isNotEmpty()) {
             Text.para(info, pad, "notify.blackMarket", blackLots.joinToString(", ") { Text.commodityName(it.commodityId) })
         }
-        if (a.unsettledCost > 0f) Text.para(info, pad, "intel.onAccount", Text.credits(a.unsettledCost))
+        val openPrepaid = AutoTradeManager.get().lotLedger().openPrepaidCostFor(fleetId)
+        if (openPrepaid > 0L) {
+            Text.para(info, pad, "intel.prepaidAboard", Text.credits(openPrepaid.toFloat()))
+        }
+        val openLegacy = AutoTradeManager.get().lotLedger().openLegacyAccountCostFor(fleetId).toFloat() + a.unsettledCost
+        if (openLegacy > 0f) Text.para(info, pad, "intel.onAccount", Text.credits(openLegacy))
         Text.para(info, pad, "intel.minProfit", Text.credits(ModSettings.current.search.minProfitPerDay))
 
         info.addPara(Text.get("intel.playerTrade"), opad)

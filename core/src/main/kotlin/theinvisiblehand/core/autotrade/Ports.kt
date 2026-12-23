@@ -1,5 +1,6 @@
 package theinvisiblehand.core.autotrade
 
+import theinvisiblehand.core.trade.BudgetSnapshot
 import theinvisiblehand.core.trade.CommodityInfo
 import theinvisiblehand.core.trade.CommodityQuote
 import theinvisiblehand.core.trade.FleetLogistics
@@ -61,6 +62,12 @@ enum class TradeSubmitResult {
     EXTERNAL_UNKNOWN,
 }
 
+/** Outcome of clearing loose cargo from a fleet's hold. */
+data class OffloadResult(
+    val sales: List<CommodityTrade>,
+    val submitResult: TradeSubmitResult,
+)
+
 /** Live market access for one fleet's faction. */
 interface TradeMarkets {
     /** Markets the fleet may trade at, from a cache refreshed every few days. */
@@ -93,13 +100,15 @@ interface TradeMarkets {
 
     /**
      * Submits [trades] with monotonic [txId] for re-entrancy/idempotency protection.
-     * [onCommitted] updates internal agent state and books after physical cargo movement succeeds,
-     * strictly before external submarket plugins, sector listeners and UI notifications run.
+     * When [prepayAmount] > 0, the wallet is charged before moving cargo and refunded if physical
+     * movement rolls back. [onCommitted] updates internal agent state and books after payment and
+     * cargo movement succeed, strictly before external submarket plugins, sector listeners and UI run.
      */
     fun tradeResult(
         fleet: TradeFleet,
         trades: List<CommodityTrade>,
         txId: Long = 0L,
+        prepayAmount: Float = 0f,
         onCommitted: () -> Unit = {},
     ): TradeSubmitResult {
         if (!trade(fleet, trades)) return TradeSubmitResult.REJECTED
@@ -109,6 +118,14 @@ interface TradeMarkets {
 
     /** Clears the holds and returns completed sales. Stored cargo earns nothing. */
     fun offload(fleet: TradeFleet, marketId: String, allowBlackMarkets: Boolean): List<CommodityTrade>
+
+    /** Clears the holds while preserving external plugin failure reporting for pause handling. */
+    fun offloadResult(
+        fleet: TradeFleet,
+        marketId: String,
+        allowBlackMarkets: Boolean,
+        txId: Long = 0L,
+    ): OffloadResult = OffloadResult(offload(fleet, marketId, allowBlackMarkets), TradeSubmitResult.COMMITTED)
 }
 
 data class CommodityTrade(
@@ -126,8 +143,64 @@ data class CommodityTrade(
  * together with the sale.
  */
 interface Ledger {
-    /** The player's credits once this month's booked results settle, less the debt last month left. */
+    /** Free spendable cash before unbought reservations: `F = max(0, W - D - B - U - Z)`. */
     fun credits(): Float
+
+    /** Full unified wallet-based budget snapshot for auto-trading fleets. */
+    fun budgetSnapshot(agents: Collection<AutoTradeAgent>): BudgetSnapshot {
+        val openPrepaid = lotLedger()?.openPrepaidCost()?.toFloat() ?: 0f
+        val legacyU = (lotLedger()?.openLegacyAccountCost()?.toFloat() ?: 0f) +
+            agents.sumOf { it.unsettledCost.toDouble() }.toFloat()
+        val unmigratedCashCargo = agents
+            .filter { !it.usesLotLedger && !it.legacyCostOnAccount && it.phase == AgentPhase.TO_DEST }
+            .sumOf { it.cargoCost.toDouble() }
+            .toFloat()
+        return BudgetSnapshot(
+            wallet = credits(),
+            debt = 0f,
+            reserveFloor = 0f,
+            legacyAccountOwed = legacyU,
+            hardCommitments = 0f,
+            investedCapital = openPrepaid + legacyU + unmigratedCashCargo,
+        )
+    }
+
+    /** Persistent lot basis ledger stored independently of active [AutoTradeAgent] instances; null in legacy fakes. */
+    fun lotLedger(): LotLedger? = null
+
+    /** Stable settlement period identifier (e.g. "206-03") independent of unrolled report timestamps. */
+    fun currentPeriodId(): String = "current"
+
+    /** Books one grouped lot settlement according to [fundingKind]. Returns the computed [SaleSettlement]. */
+    fun settleSaleGroup(
+        fleetId: String,
+        groupKey: LotGroupKey,
+        soldCost: Long,
+        revenue: Long,
+        blackMarketSales: Long,
+    ): SaleSettlement {
+        val s = SaleSettlement.compute(groupKey.fundingKind, soldCost, revenue)
+        when (groupKey.fundingKind) {
+            FundingKind.PREPAID_MONTHLY -> {
+                if (s.immediateWallet > 0L) deposit(s.immediateWallet.toFloat())
+                if (s.monthlyIncome > 0L) bookSale(fleetId, revenue.toFloat(), soldCost.toFloat(), blackMarketSales.toFloat())
+            }
+            FundingKind.LEGACY_ACCOUNT -> bookSale(fleetId, revenue.toFloat(), soldCost.toFloat(), blackMarketSales.toFloat())
+            FundingKind.LEGACY_CASH -> if (s.immediateWallet > 0L) deposit(s.immediateWallet.toFloat())
+        }
+        return s
+    }
+
+    /** Records confirmed loss on PREPAID_MONTHLY cargo for display/intel only (never deducted from upkeep). */
+    fun recordPrepaidLoss(fleetId: String, cost: Long) {}
+
+    /** Settles confirmed loss or handover of LEGACY_ACCOUNT cargo against monthly upkeep (removing it from U). */
+    fun recordLegacyAccountLoss(fleetId: String, cost: Long) {
+        if (cost > 0L) bookUnsold(fleetId, cost.toFloat())
+    }
+
+    /** Records an already-paid trade fee for tooltip/intel transparency without deducting cash again. */
+    fun recordFeePaid(fleetId: String, fee: Long) {}
 
     /** A leg's cargo sold for [revenue], bought for [cost]. */
     fun bookSale(fleetId: String, revenue: Float, cost: Float, blackMarketSales: Float)
@@ -165,12 +238,15 @@ sealed interface AgentEvent {
         val revenue: Float,
         val profit: Float,
         val booked: Boolean,
+        val refunded: Float = 0f,
+        val absorbedLoss: Float = 0f,
+        val prepaid: Boolean = false,
     ) : AgentEvent
     /**
      * Goods of a leg that were no longer in the hold when the fleet came to sell. [cost]: their share of what
      * the leg cost, charged to the month's report when [booked], otherwise paid at purchase.
      */
-    data class CargoLost(val goods: List<Goods>, val cost: Float, val booked: Boolean) : AgentEvent
+    data class CargoLost(val goods: List<Goods>, val cost: Float, val booked: Boolean, val prepaid: Boolean = false) : AgentEvent
     data class Offloaded(val marketId: String, val revenue: Float, val blackMarketGoods: List<String> = emptyList()) : AgentEvent
     /** The fleet found no trade; sent once per idle spell, see [AutoTradeAgent]. */
     data class Idle(val reason: IdleReason) : AgentEvent

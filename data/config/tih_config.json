@@ -7,6 +7,9 @@
   "minProfitPerDay": 100,
   "minMarginPerDayPercent": 1,
   "maxCreditsUsagePercent": 100,
+  "cashReserveCredits": 0,
+  "reserveHalfMonthUpkeep": true,
+  "suppressAutoTradeXP": true,
   "multiFleetCoordinationEnabled": true,
   "payTariffs": true,
 

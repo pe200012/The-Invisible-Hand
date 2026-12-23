@@ -9,6 +9,9 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import theinvisiblehand.core.autotrade.AgentPhase
 import theinvisiblehand.core.autotrade.AutoTradeAgent
+import theinvisiblehand.core.autotrade.FundingKind
+import theinvisiblehand.core.autotrade.LotBasis
+import theinvisiblehand.core.autotrade.LotLedger
 import theinvisiblehand.core.autotrade.PlannedLeg
 import theinvisiblehand.core.autotrade.PlannedLot
 import theinvisiblehand.core.autotrade.TradeHistoryEntry
@@ -510,6 +513,36 @@ class SaveCompatibilityTest {
         assertEquals(null, xferTask.orderId)
         assertEquals(0, xferTask.assignmentEpoch)
         assertTrue(towed.heldOrderIds().isEmpty())
+    }
+
+    @Test
+    fun `legacy AutoTradeAgent and TradeReportLine default W2 fields and LotLedger round-trips`() {
+        val xs = gameLikeXStream()
+        val oldAgent = xs.fromXML(
+            "<theinvisiblehand.core.autotrade.AutoTradeAgent><fleetId>f</fleetId><phase>TO_DEST</phase><cargoCost>5000.0</cargoCost><costOnAccount>true</costOnAccount></theinvisiblehand.core.autotrade.AutoTradeAgent>",
+        ) as AutoTradeAgent
+        assertFalse(oldAgent.usesLotLedger)
+        assertTrue(oldAgent.legacyCostOnAccount)
+        assertEquals(5000f, oldAgent.unsettledCost)
+
+        val oldReportLine = xs.fromXML(
+            "<theinvisiblehand.autotrade.TradeReportLine><fleetId>f</fleetId><sales>100.0</sales></theinvisiblehand.autotrade.TradeReportLine>",
+        ) as TradeReportLine
+        assertEquals(null, oldReportLine.groupId)
+        assertEquals(null, oldReportLine.carrierEpoch)
+        assertEquals(0f, oldReportLine.prepaidProfit)
+        assertEquals(0f, oldReportLine.absorbedLoss)
+        assertEquals(0f, oldReportLine.cargoLoss)
+        assertEquals(0f, oldReportLine.feesPaid)
+        assertEquals(0f, oldReportLine.legacyAccountNet)
+
+        val ledger = LotLedger()
+        ledger.add(listOf(LotBasis("ord_1", ledger.nextLegSerial(), "tx_1", "food", 100, 1_500L, fundingKind = FundingKind.PREPAID_MONTHLY, carrierEpoch = "g|f|1", fleetId = "f", groupId = "g")))
+        val copy = xs.fromXML(xs.toXML(ledger)) as LotLedger
+        assertEquals(1_500L, copy.openPrepaidCostFor("f"))
+        assertEquals(1, copy.allOpen().size)
+        assertEquals("ord_1", copy.allOpen().single().orderId)
+        assertEquals(FundingKind.PREPAID_MONTHLY, copy.allOpen().single().fundingKind)
     }
 
     @Test
