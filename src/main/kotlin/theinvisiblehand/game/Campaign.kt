@@ -119,11 +119,11 @@ object Fleets {
         return null
     }
 
-    private const val SAFETY_REASON = "tih_auto_trade_safety"
     private const val ORDER_DAYS = 999f
 
-    /** Sends [fleet] to [target], or only updates the text when it is already on its way there. */
+    /** Sends [fleet] to [target], or only updates the text when it is already on its way there. Never overrides fleeing or engaged fleets. */
     fun goTo(fleet: CampaignFleetAPI, target: SectorEntityToken, text: String) {
+        if (!FleetDutyPolicy.canModifyAssignments(fleet)) return
         val current = fleet.currentAssignment
         if (current != null && current.assignment == FleetAssignment.GO_TO_LOCATION && current.target === target) {
             current.actionText = text
@@ -137,26 +137,6 @@ object Fleets {
     fun arrived(fleet: CampaignFleetAPI, target: SectorEntityToken, distance: Float): Boolean =
         fleet.containingLocation === target.containingLocation &&
             Misc.getDistance(fleet.location, target.location) <= target.radius + distance
-
-    /**
-     * Keeps trade and dispatch fleets out of fights: they neither pursue nor get pursued.
-     * The same flags v1 set, under the same reason, so v1 fleets are cleaned up by [clearSafetyFlags].
-     */
-    fun applySafetyFlags(fleet: CampaignFleetAPI) {
-        val mem = fleet.memoryWithoutUpdate
-        Misc.setFlagWithReason(mem, MemFlags.MEMORY_KEY_MAKE_NON_HOSTILE, SAFETY_REASON, true, -1f)
-        Misc.setFlagWithReason(mem, MemFlags.FLEET_IGNORES_OTHER_FLEETS, SAFETY_REASON, true, -1f)
-        Misc.setFlagWithReason(mem, MemFlags.FLEET_IGNORED_BY_OTHER_FLEETS, SAFETY_REASON, true, -1f)
-        mem.set(MemFlags.FLEET_BUSY, true)
-    }
-
-    fun clearSafetyFlags(fleet: CampaignFleetAPI) {
-        val mem = fleet.memoryWithoutUpdate
-        Misc.setFlagWithReason(mem, MemFlags.MEMORY_KEY_MAKE_NON_HOSTILE, SAFETY_REASON, false, 0f)
-        Misc.setFlagWithReason(mem, MemFlags.FLEET_IGNORES_OTHER_FLEETS, SAFETY_REASON, false, 0f)
-        Misc.setFlagWithReason(mem, MemFlags.FLEET_IGNORED_BY_OTHER_FLEETS, SAFETY_REASON, false, 0f)
-        mem.unset(MemFlags.FLEET_BUSY)
-    }
 }
 
 object Markets {

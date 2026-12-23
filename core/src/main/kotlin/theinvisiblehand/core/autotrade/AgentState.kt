@@ -76,6 +76,9 @@ class PlannedLeg(
     /** Highest insured cargo value baseline locked for this leg (normal mode only). */
     var insuranceValueBase: Double = 0.0
 
+    /** True when this leg was contracted under Extended Mode without the three combat-avoidance flags. */
+    var unshieldedContract: Boolean = false
+
     /** The sum of the lots' [PlannedLot.buyCost]. */
     val buyCost: Float get() = lots.sumOf { it.buyCost.toDouble() }.toFloat()
 
@@ -89,6 +92,7 @@ class PlannedLeg(
         PlannedLeg(sourceId, destId, lots, expectedRevenue, expectedNetProfit, estimatedDays).also {
             it.insurancePaid = insurancePaid
             it.insuranceValueBase = insuranceValueBase
+            it.unshieldedContract = unshieldedContract
         }
 
     override fun toString(): String = "${lots.joinToString(", ")} $sourceId->$destId"

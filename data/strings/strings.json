@@ -1102,6 +1102,26 @@
     "notify.autoTradePausedTitle": "Auto-trade paused",
     "notify.autoTradePaused": "%1$s hit an external market reporting error and was paused to prevent duplicate trades. Check starsector.log.",
     "notify.autoTradePausedHoldTitle": "Auto-trade holding",
-    "notify.autoTradePausedHold": "%1$s paused because its hold is full or its destination cannot be reached with a legal buyer. It resumes automatically when conditions change."
+    "notify.autoTradePausedHold": "%1$s paused because its hold is full or its destination cannot be reached with a legal buyer. It resumes automatically when conditions change.",
+    "settings.dispatch.courierEscortFP.name": "Extended Courier Escort FP",
+    "settings.dispatch.courierEscortFP.desc": "Combat fleet points attached to hired couriers in Extended Mode. Normal mode always uses 0 escort points and charges no escort fee.",
+    "dispatch.carrier.courierEscortTerms": "Extended Mode: protection flags are lifted and %1$s combat FP of escorts accompany this courier. The escort hiring fee is paid up front, non-refundable after launch, and does not stack with normal-mode insurance.",
+    "dispatch.dialog.cannotAffordTripEscort": "Need %1$s up front (including non-refundable escort hire). Consider dispatching an armed task group instead.",
+    "dispatch.dialog.courierEscortFee": "Escort hire (%1$s FP, non-refundable): %2$s",
+    "dispatch.dialog.marketBlockaded": "%1$s is currently blockaded and cannot be dispatched to.",
+    "combat.activity.retreating": "Retreating to %1$s for repairs",
+    "combat.notify.retreatTitle": "Fleet retreating for repairs",
+    "combat.notify.retreat": "%1$s pulled back after combat (%2$s) and is heading to %3$s. It is paused until you take over, repair it, or release it.",
+    "combat.retreat.reason.INSUFFICIENT_CAPACITY": "remaining hold cannot carry cargo aboard",
+    "combat.retreat.reason.LOW_HULL": "average hull below 60 percent",
+    "combat.retreat.reason.LOW_CR": "combat readiness below 50 percent of maximum",
+    "combat.notify.missingExpiredTitle": "Fleet contact lost",
+    "combat.notify.missingExpired": "Contact with %1$s could not be restored within 2 days. Unbought commitments were released.",
+    "combat.notify.towedShipsLost": "%1$s towed ship(s) were permanently lost when the Extended Mode contract fleet was destroyed.",
+    "combat.warning.recentDefeat": "Warning: this fleet suffered a defeat in %1$s within the last 7 days.",
+    "combat.intel.pausedRetreat": "Paused after retreating to a safe port for repairs. Repair, take over, or resume when ready.",
+    "combat.intel.pausedRebuild": "Paused while Nexerelin handles an independent rebuild or resupply order.",
+    "combat.intel.pausedMissingGrace": "Contact lost; holding orders for up to 2 days before declaring the fleet missing.",
+    "combat.intel.button.resume": "Resume orders"
   }
 }

@@ -18,6 +18,7 @@ import theinvisiblehand.core.dispatch.DispatchEstimates
 import theinvisiblehand.core.dispatch.DispatchMode
 import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.Fleets
+import theinvisiblehand.game.GameMode
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.NexBridge
 import theinvisiblehand.game.StarsectorTradeMarkets
@@ -48,8 +49,13 @@ sealed class Carrier {
     /**
      * Freighters hired at [origin], the market nearest the pickup. [fleet] is assembled when the dialog
      * opens, so its holds are known, and joins the sector only when the trip is booked.
+     * In Extended Mode, [escortFP] combat points are attached and charged a non-refundable escort fee.
      */
-    class Courier(val origin: MarketAPI, override val fleet: CampaignFleetAPI) : Carrier() {
+    class Courier(
+        val origin: MarketAPI,
+        override val fleet: CampaignFleetAPI,
+        val escortFP: Int = 0,
+    ) : Carrier() {
         override val kind = CarrierKind.COURIER
         override val name: String get() = fleet.name
         override val feeRate: Float = ModSettings.current.dispatch.courierFeeRate
@@ -59,23 +65,32 @@ sealed class Carrier {
 
         override fun daysTo(pickup: SectorEntityToken): Float = TravelTime.days(fleet, origin.primaryEntity, pickup)
 
-        /** Fuel and supplies for both legs, origin to pickup to target, plus freight when storing. */
-        override fun tripCost(pickup: SectorEntityToken, target: SectorEntityToken, mode: DispatchMode, units: Float): Float {
+        /** Supplies and fuel burned across origin -> pickup -> target. */
+        fun burnCost(pickup: SectorEntityToken, target: SectorEntityToken): Float {
             val start = origin.primaryEntity
             val scale = TravelTime.scale(fleet)
             val days = (RouteLocationCalculator.getTravelDays(start, pickup) + RouteLocationCalculator.getTravelDays(pickup, target)) * scale
-            val deliveryLy = Misc.getDistanceLY(pickup, target)
-            val ly = Misc.getDistanceLY(start, pickup) + deliveryLy
+            val ly = Misc.getDistanceLY(start, pickup) + Misc.getDistanceLY(pickup, target)
             val costs = StarsectorTradeMarkets.forFaction(Global.getSector().playerFaction).unitCosts()
-            val burn = DispatchEstimates.tripCost(
+            return DispatchEstimates.tripCost(
                 days, ly, fleet.logistics.totalSuppliesPerDay, fleet.logistics.fuelCostPerLightYear, costs.supplies, costs.fuel,
             )
+        }
+
+        /** Non-refundable escort hiring fee in Extended Mode (`max(5000, burnCost * 0.25)`); always 0 in normal mode. */
+        fun escortFee(pickup: SectorEntityToken, target: SectorEntityToken): Float =
+            DispatchEstimates.courierEscortCost(GameMode.isExtended(), escortFP, burnCost(pickup, target))
+
+        /** Fuel and supplies for both legs, storage freight when storing, plus Extended escort hire fee. */
+        override fun tripCost(pickup: SectorEntityToken, target: SectorEntityToken, mode: DispatchMode, units: Float): Float {
+            val deliveryLy = Misc.getDistanceLY(pickup, target)
+            val burn = burnCost(pickup, target)
             val freight = if (mode == DispatchMode.STORE) {
                 DispatchEstimates.storeFee(units, deliveryLy, ModSettings.current.dispatch.courierStoreFeePerUnitLy)
             } else {
                 0f
             }
-            return burn + freight
+            return burn + freight + DispatchEstimates.courierEscortCost(GameMode.isExtended(), escortFP, burn)
         }
 
         /** Puts the freighters into the sector next to [origin]. */
@@ -124,16 +139,17 @@ sealed class Carrier {
         private fun courier(pickup: SectorEntityToken): Courier? {
             val origin = Markets.tradeable(Global.getSector().playerFaction)
                 .minByOrNull { RouteLocationCalculator.getTravelDays(it.primaryEntity, pickup) } ?: return null
-            val fleet = assembleCourier(origin) ?: return null
-            return Courier(origin, fleet)
+            val escortFP = if (GameMode.isExtended()) ModSettings.current.dispatch.courierEscortFP.coerceAtLeast(0) else 0
+            val fleet = assembleCourier(origin, escortFP) ?: return null
+            return Courier(origin, fleet, escortFP)
         }
 
         /** An empty-holds freighter group flying for the player, not yet in the sector. */
-        private fun assembleCourier(origin: MarketAPI): CampaignFleetAPI? {
+        private fun assembleCourier(origin: MarketAPI, escortFP: Int): CampaignFleetAPI? {
             val points = ModSettings.current.dispatch.courierFreighterPoints.toFloat()
             val params = FleetParamsV3(
                 origin.locationInHyperspace, Factions.INDEPENDENT, null, FleetTypes.TRADE_SMALL,
-                0f, points, points / 4f, 0f, 0f, 0f, 0f,
+                escortFP.toFloat(), points, points / 4f, 0f, 0f, 0f, 0f,
             )
             val fleet = FleetFactoryV3.createFleet(params) ?: return null
             if (fleet.fleetData.membersListCopy.isEmpty()) return null

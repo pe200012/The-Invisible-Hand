@@ -56,6 +56,9 @@ interface TradeFleet {
 
     /** Effective combat escort DP for normal-mode route insurance; excludes mothballed, civilian and non-deployable ships. */
     fun effectiveCombatDp(): Float = 0f
+
+    /** True when the underlying fleet is fleeing or engaged in battle; agents never overwrite orders then. */
+    fun isFleeingOrInBattle(): Boolean = false
 }
 
 /** Outcome of attempting to execute and report a market trade batch. */
@@ -103,6 +106,9 @@ interface TradeMarkets {
 
     /** True when [marketId] is disrupted or blockaded. */
     fun marketDisrupted(marketId: String): Boolean = snapshot().firstOrNull { it.id == marketId }?.disrupted == true
+
+    /** True when [marketId] is actively blockaded (hard pre-flight block). */
+    fun isBlockaded(marketId: String): Boolean = false
 
     /** True when [marketId] has known hostile threat (used only for normal-mode insurance pricing). */
     fun marketHostileThreat(marketId: String): Boolean = false

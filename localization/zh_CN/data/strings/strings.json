@@ -1102,6 +1102,26 @@
     "notify.autoTradePausedTitle": "自动贸易已暂停",
     "notify.autoTradePaused": "%1$s 在交易写入外部账目时发生异常，已暂停以避免重复买卖，请检查日志。",
     "notify.autoTradePausedHoldTitle": "自动贸易待命",
-    "notify.autoTradePausedHold": "%1$s 因满舱或缺乏合法可交易市场而暂停，条件变化后将自动重试。"
+    "notify.autoTradePausedHold": "%1$s 因满舱或缺乏合法可交易市场而暂停，条件变化后将自动重试。",
+    "settings.dispatch.courierEscortFP.name": "Extended 货运队护航点数",
+    "settings.dispatch.courierEscortFP.desc": "Extended 模式下为雇佣货运队附带的战斗舰队点数。普通模式始终为 0 点且不收护航费。",
+    "dispatch.carrier.courierEscortTerms": "Extended 模式：已解除避战保护，并附带 %1$s 战斗点数护航。护航雇金起航时实扣且出航后不退，不与普通保险叠加。",
+    "dispatch.dialog.cannotAffordTripEscort": "需预付 %1$s（含不可退护航雇金），可考虑改派自家武装特遣队。",
+    "dispatch.dialog.courierEscortFee": "护航雇金（%1$s 点，出航不退）：%2$s",
+    "dispatch.dialog.marketBlockaded": "%1$s 当前正处于封锁状态，无法派遣。",
+    "combat.activity.retreating": "撤往 %1$s 待修",
+    "combat.notify.retreatTitle": "舰队战后撤修",
+    "combat.notify.retreat": "%1$s 在战斗后暂停任务（%2$s），正在撤往 %3$s。请接管、整修或放行。",
+    "combat.retreat.reason.INSUFFICIENT_CAPACITY": "剩余运力不足以容纳在途货物",
+    "combat.retreat.reason.LOW_HULL": "平均船体低于百分之六十",
+    "combat.retreat.reason.LOW_CR": "主力战备低于上限的百分之五十",
+    "combat.notify.missingExpiredTitle": "舰队失联超期",
+    "combat.notify.missingExpired": "无法在 2 天内恢复与 %1$s 的联络，未购承诺已释放。",
+    "combat.notify.towedShipsLost": "Extended 合同舰队全灭，%1$s 艘独立托管的拖带舰船已永久损失。",
+    "combat.warning.recentDefeat": "警告：该舰队近 7 天内在 %1$s 发生过战败。",
+    "combat.intel.pausedRetreat": "战后已撤往安全友港暂停待修，请整修、接管或放行。",
+    "combat.intel.pausedRebuild": "Nexerelin 正在接管该队的独立重建或补给命令，商业航令已暂停。",
+    "combat.intel.pausedMissingGrace": "舰队暂时失联，正在挂起最多 2 天等待重连。",
+    "combat.intel.button.resume": "恢复航行"
   }
 }

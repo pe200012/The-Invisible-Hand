@@ -1,12 +1,12 @@
 # Classes the game writes into saves, as of the latest release. PersistenceContractTest explains each
 # rule when it fails. `+` marks fields that some saves lack (added after the class first reached a save).
-theinvisiblehand.core.autotrade.AutoTradeAgent: fleetId phase leg queued cargoCost +costOnAccount targetMarketId idleReason idleSince lastPlanned lastReroute +backhaulTargetId +recentTrades +legStartedAt lastIdleNotice recentRelocations startedAt totalProfit +blackMarketSales tradesCompleted bestTrade +madeFirstPurchase history +orderId +assignmentEpoch +carrierEpoch +nextTxId +pausedReason +usesLotLedger
+theinvisiblehand.core.autotrade.AutoTradeAgent: fleetId phase leg queued cargoCost +costOnAccount targetMarketId idleReason idleSince lastPlanned lastReroute +backhaulTargetId +recentTrades +legStartedAt lastIdleNotice recentRelocations startedAt totalProfit +blackMarketSales tradesCompleted bestTrade +madeFirstPurchase history +orderId +assignmentEpoch +carrierEpoch +nextTxId +pausedReason +usesLotLedger +unshieldedContract +retreatMarketId
 theinvisiblehand.core.autotrade.LotLedger: lots nextLegSerial
 theinvisiblehand.core.autotrade.LotBasis: orderId legSerial receiptId commodityId qtyOriginal costOriginal qtyOpen costOpen fundingKind carrierEpoch fleetId groupId
 theinvisiblehand.core.autotrade.FundingKind = PREPAID_MONTHLY LEGACY_ACCOUNT LEGACY_CASH
-theinvisiblehand.core.dispatch.DispatchRecord: id requestedAt stage +mode fleetId targetMarketId manifest lastPromptAt revenue unitsSold soldGoodsName soldMixedGoods +carrier +siteId +siteSince +expiryWarned +feeRate +bookedManifest +prepaid +feePaid +storedUnits +storedAtName +returnedUnits +assignmentEpoch +carrierEpoch +originMarketId +siteLy +pausedReason +insurancePaid
+theinvisiblehand.core.dispatch.DispatchRecord: id requestedAt stage +mode fleetId targetMarketId manifest lastPromptAt revenue unitsSold soldGoodsName soldMixedGoods +carrier +siteId +siteSince +expiryWarned +feeRate +bookedManifest +prepaid +feePaid +storedUnits +storedAtName +returnedUnits +assignmentEpoch +carrierEpoch +originMarketId +siteLy +pausedReason +insurancePaid +unshieldedContract +escortFP +escortFeePaid
 theinvisiblehand.core.autotrade.AgentPhase = STAGING OFFLOADING EVALUATING IDLE RELOCATING TO_SOURCE TO_DEST
-theinvisiblehand.core.autotrade.PlannedLeg: sourceId destId expectedRevenue expectedNetProfit estimatedDays +lots commodityId quantity expectedBuyCost +insurancePaid +insuranceValueBase
+theinvisiblehand.core.autotrade.PlannedLeg: sourceId destId expectedRevenue expectedNetProfit estimatedDays +lots commodityId quantity expectedBuyCost +insurancePaid +insuranceValueBase +unshieldedContract
 theinvisiblehand.core.autotrade.PlannedLot: commodityId quantity buyCost +blackMarketBuy +blackMarketSale
 theinvisiblehand.core.autotrade.IdleReason = NO_ROUTE CLAIMED_BY_OTHERS BUDGET_CLAIMED MARKET_CLAIMED NO_MARKETS
 theinvisiblehand.core.autotrade.RecentTrade: marketId commodityId quantity sale timestamp
@@ -17,7 +17,7 @@ theinvisiblehand.core.dispatch.CarrierKind = COURIER TASK_GROUP
 theinvisiblehand.core.dispatch.ManifestLine: kind id data quantity
 theinvisiblehand.core.dispatch.CargoKey: kind id data
 theinvisiblehand.core.dispatch.CargoKind = COMMODITY WEAPON FIGHTER SPECIAL
-theinvisiblehand.core.procurement.ProcurementOrder: id fleetId placedAt +allowBlackMarkets stage delivery storageMarketId lines stops manifest towedShipIds purchases spent towFuel towFeePaid lastHyperX lastHyperY trackingHyper handedUnits handedShips storedUnits storedShips storedAtName +hailed +assignmentEpoch +carrierEpoch +pausedReason +returnReassigned +insurancePaid
+theinvisiblehand.core.procurement.ProcurementOrder: id fleetId placedAt +allowBlackMarkets stage delivery storageMarketId lines stops manifest towedShipIds purchases spent towFuel towFeePaid lastHyperX lastHyperY trackingHyper handedUnits handedShips storedUnits storedShips storedAtName +hailed +assignmentEpoch +carrierEpoch +pausedReason +returnReassigned +insurancePaid +unshieldedContract +retreatMarketId
 theinvisiblehand.core.procurement.OrderStage = WAITING_FOR_GROUP BUYING DELIVERING WITH_PLAYER RETURNING
 theinvisiblehand.core.procurement.Delivery = STORAGE PLAYER
 theinvisiblehand.core.procurement.OrderLine: id kind data name wanted quotedUnitPrice itemId marketId fuelPerLy replacementName bought spent dropped shortfall
@@ -25,7 +25,7 @@ theinvisiblehand.core.procurement.Stop: marketId purchases
 theinvisiblehand.core.procurement.Purchase: timestamp marketName lineId quantity cost +blackMarket
 theinvisiblehand.core.procurement.Shortfall = SOLD_OUT TOO_EXPENSIVE UNAFFORDABLE NO_ROOM CANCELLED NOT_ALLOWED
 theinvisiblehand.core.procurement.PlannedPurchase: lineId submarketId quantity unitPrice +blackMarket +replacement
-theinvisiblehand.core.transfer.TransferOrder: id fleetId placedAt sourceMarketId stage destination destinationMarketId lines ships trips revenue unitsSold returnedUnits manifest towedShipIds towFuel towFeePaid lastHyperX lastHyperY trackingHyper handedUnits handedShips storedUnits storedShips storedAtName +hailed +standingId +extraSources +currentSourceId +topUpTargets +stopAfterDelivery +cargoBySource +returnedToNames +assignmentEpoch +carrierEpoch +pausedReason +returnReassigned +insurancePaid
+theinvisiblehand.core.transfer.TransferOrder: id fleetId placedAt sourceMarketId stage destination destinationMarketId lines ships trips revenue unitsSold returnedUnits manifest towedShipIds towFuel towFeePaid lastHyperX lastHyperY trackingHyper handedUnits handedShips storedUnits storedShips storedAtName +hailed +standingId +extraSources +currentSourceId +topUpTargets +stopAfterDelivery +cargoBySource +returnedToNames +assignmentEpoch +carrierEpoch +pausedReason +returnReassigned +insurancePaid +unshieldedContract +retreatMarketId
 theinvisiblehand.core.transfer.TransferStage = WAITING_FOR_GROUP PICKING_UP DELIVERING WITH_PLAYER RETURNING
 theinvisiblehand.core.transfer.TransferDestination = STORAGE PLAYER SELL STOCKPILE
 theinvisiblehand.core.transfer.TransferLine: kind id data name wanted taken dropped shortfall
@@ -38,3 +38,9 @@ theinvisiblehand.core.transfer.StandingLine: kind id data name amount
 theinvisiblehand.core.transfer.StandingSchedule = EVERY_14_DAYS EVERY_30_DAYS EVERY_90_DAYS WHEN_HALF_FULL AFTER_PRODUCTION
 theinvisiblehand.core.transfer.StandingPause = PLAYER GROUP_GONE SOURCE_GONE DESTINATION_GONE RUN_STOPPED
 theinvisiblehand.core.logistics.TowDisposition = TOWED STORED HANDED_OVER RETURNED LOST
+theinvisiblehand.core.combat.CombatIncidentLedger: pending appliedKeys lossReceipts defeatWarnings quarantinedByFleet nextSeq
+theinvisiblehand.core.combat.PendingCombatIncident: incidentId fleetId groupId carrierEpoch createdAt dirty battleReported despawnReported despawnKind shipLossObserved lostMemberIds expectedGoods preBattleCargo systemId missingSince resolved outcome
+theinvisiblehand.core.combat.DespawnKind = NONE DESTROYED_BY_BATTLE NO_MEMBERS REACHED_DESTINATION OTHER
+theinvisiblehand.core.combat.CombatOutcome = NONE IN_BATTLE NEX_DISBANDED NEX_REBUILD_TAKEN_OVER ENTITY_REPLACED SURVIVED_WITH_LOSS CONFIRMED_DESTROYED MISSING_GRACE MISSING_EXPIRED
+theinvisiblehand.core.combat.CombatLossReceipt: incidentId lotOrLineId orderId commodityOrShipId quantity cost timestamp isShip groupId carrierEpoch
+theinvisiblehand.core.combat.RecentDefeatWarning: systemId fleetId recordedAt

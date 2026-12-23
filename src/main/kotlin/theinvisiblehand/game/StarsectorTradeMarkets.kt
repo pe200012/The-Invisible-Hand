@@ -136,6 +136,9 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
     override fun marketHostileThreat(marketId: String): Boolean =
         FleetEscort.hasKnownHostileThreat(Markets.byId(marketId), faction)
 
+    override fun isBlockaded(marketId: String): Boolean =
+        Markets.byId(marketId)?.hasCondition(Conditions.BLOCKADED) == true
+
     override fun chargeInsurance(fleet: TradeFleet, amount: Long): Boolean {
         if (GameMode.isExtended() || amount <= 0L) return true
         val ok = PlayerTreasury.withdraw(amount.toFloat())
@@ -204,8 +207,8 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
         }
         val campaignFleet = (fleet as? StarsectorTradeFleet)?.fleet
         if (campaignFleet != null) {
-            if (campaignFleet.battle != null) {
-                log.warn("Trade rejected (fleet in battle) for ${fleet.name} [${fleet.id}] ${diagTag(marketId)}")
+            if (campaignFleet.battle != null || CombatReconciler.get().isFrozen(fleet.id)) {
+                log.warn("Trade rejected (fleet in battle or frozen pending reconciliation) for ${fleet.name} [${fleet.id}] ${diagTag(marketId)}")
                 return TradeSubmitResult.REJECTED
             }
             if (Logistics.isDispatched(fleet.id) || Logistics.holds(fleet.id)) {
@@ -369,7 +372,13 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
         refresh(marketId, loose.mapNotNull { it.commodityId }, allowBlackMarkets)
         for (stack in loose) {
             val id = stack.commodityId ?: continue
-            val quantity = stack.size
+            // Exclude quarantined post-battle enemy loot so auto-offload never washes it into free trade cash.
+            val quarantined = CombatReconciler.get().quarantinedQuantity(fleet.id, id)
+            val quantity = (stack.size - quarantined).coerceAtLeast(0f)
+            if (quantity <= 0f) {
+                if (quarantined > 0f) keptSummaries += "$id:${stack.size.toInt()}"
+                continue
+            }
             val black = market.isIllegal(id)
             val sub = if (black && !allowBlackMarkets) null else venue(market, black)
             val legalToSell = sub != null && try {

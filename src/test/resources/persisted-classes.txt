@@ -18,6 +18,9 @@ theinvisiblehand.autotrade.TradeReportLine: fleetId sales salesCost offloaded un
 theinvisiblehand.autotrade.TradeReportTooltip:
 theinvisiblehand.autotrade.NetworkOperatingFeeLine: periodId openingLoss profitBase taxableProfit feeApplied closingLoss shadowOnly
 theinvisiblehand.autotrade.NetworkOperatingFeeTooltip:
+theinvisiblehand.game.CombatReconciler: ledger tracked lastReconcileAt
+theinvisiblehand.game.TrackedFleetMeta: fleetId groupId carrierEpoch unshieldedContract lastKnownSystemId lastSeenCargo
+theinvisiblehand.game.TIHCombatListener: fleetId carrierEpoch retired
 theinvisiblehand.abilities.LootDispatchAbilityPlugin:
 theinvisiblehand.TIHTradeCoordinator:
 theinvisiblehand.TradeRecord: timestamp commodityId sourceMarketName destMarketName quantity profit

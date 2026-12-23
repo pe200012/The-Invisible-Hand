@@ -48,6 +48,7 @@
     "courierFeePercent": 15,
     "courierStoreFeePerUnitLy": 0.25,
     "courierFreighterPoints": 40,
+    "courierEscortFP": 20,
     "useTradingTaskGroups": true
   },
 

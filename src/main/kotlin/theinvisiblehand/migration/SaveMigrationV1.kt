@@ -11,7 +11,7 @@ import theinvisiblehand.core.autotrade.PlannedLeg
 import theinvisiblehand.core.autotrade.PlannedLot
 import theinvisiblehand.core.autotrade.TradeHistoryEntry
 import theinvisiblehand.game.CampaignClock
-import theinvisiblehand.game.Fleets
+import theinvisiblehand.game.FleetDutyPolicy
 import theinvisiblehand.game.NexBridge
 import theinvisiblehand.AutoTradeIntel as LegacyIntel
 
@@ -76,7 +76,7 @@ object SaveMigrationV1 {
                 adopted = true
             } else {
                 mem.unset(AutoTradeManager.MEM_TRADING)
-                Fleets.clearSafetyFlags(fleet)
+                FleetDutyPolicy.release(fleet, hasOurTaskOrLegacyOwnership = true)
             }
         }
         for (key in mem.keys.toList()) {

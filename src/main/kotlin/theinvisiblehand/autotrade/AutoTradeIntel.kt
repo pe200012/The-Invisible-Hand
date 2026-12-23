@@ -16,6 +16,7 @@ import theinvisiblehand.config.ModSettings
 import theinvisiblehand.core.autotrade.AgentPhase
 import theinvisiblehand.core.autotrade.AutoTradeAgent
 import theinvisiblehand.game.CampaignClock
+import theinvisiblehand.game.CombatReconciler
 import theinvisiblehand.game.Fleets
 import theinvisiblehand.game.IntelEnding
 import theinvisiblehand.game.NexBridge
@@ -92,6 +93,22 @@ class AutoTradeIntel(val fleetId: String, fleetName: String) : BaseIntelPlugin()
 
         heading(info, "intel.section.status")
         info.addPara(ActivityText.forAgent(a), opad)
+        val paused = a.pausedReason
+        if (paused != null) {
+            val statusKey = when {
+                paused.startsWith(AutoTradeAgent.PAUSE_RETREAT_PREFIX) -> "combat.intel.pausedRetreat"
+                paused == AutoTradeAgent.PAUSE_NEX_REBUILD -> "combat.intel.pausedRebuild"
+                paused == AutoTradeAgent.PAUSE_MISSING_GRACE -> "combat.intel.pausedMissingGrace"
+                else -> null
+            }
+            if (statusKey != null) {
+                info.addPara(Text.get(statusKey), Misc.getNegativeHighlightColor(), pad)
+                addGenericButton(info, width, Text.get("combat.intel.button.resume"), BUTTON_RESUME_PAUSE)
+            }
+        }
+        if (fleet?.starSystem != null && CombatReconciler.get().defeatWarningFor(fleet.id, fleet.starSystem.id)) {
+            Text.para(info, pad, "combat.warning.recentDefeat", fleet.starSystem.nameWithLowercaseTypeShort, color = Misc.getNegativeHighlightColor())
+        }
         if (a.phase == AgentPhase.IDLE) {
             a.lastDiagnostics?.takeIf { it.pairsChecked > 0 }?.let { diag ->
                 val topReasons = diag.rejections.entries
@@ -212,7 +229,12 @@ class AutoTradeIntel(val fleetId: String, fleetName: String) : BaseIntelPlugin()
     override fun doesButtonHaveConfirmDialog(buttonId: Any?) = false
 
     override fun buttonPressConfirmed(buttonId: Any?, ui: IntelUIAPI) {
-        if (buttonId != BUTTON_BLACK_MARKETS || stopReasonKey != null) return
+        if (stopReasonKey != null) return
+        if (buttonId == BUTTON_RESUME_PAUSE) {
+            CombatReconciler.get().resumeFromPause(fleetId)
+            return
+        }
+        if (buttonId != BUTTON_BLACK_MARKETS) return
         val fleet = Fleets.byId(fleetId) ?: return
         val manager = AutoTradeManager.get()
         manager.setBlackMarkets(fleet, !manager.allowsBlackMarkets(fleet))
@@ -254,6 +276,7 @@ class AutoTradeIntel(val fleetId: String, fleetName: String) : BaseIntelPlugin()
     companion object {
         private const val serialVersionUID = 1L
         private const val BUTTON_BLACK_MARKETS = "tih_auto_trade_black_markets"
+        private const val BUTTON_RESUME_PAUSE = "tih_auto_trade_resume_pause"
 
         /** Room a table cell needs beside its text. */
         private const val CELL_PADDING = 16f

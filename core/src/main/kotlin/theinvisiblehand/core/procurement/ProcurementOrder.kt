@@ -207,6 +207,12 @@ class ProcurementOrder(
     /** Highest normal-mode route insurance already paid for this order's loaded legs. */
     var insurancePaid: Long = 0L
 
+    /** True when this contract runs unshielded under Extended Mode (legacy/insured orders stay shielded). */
+    var unshieldedContract: Boolean = false
+
+    /** Safe friendly market chosen for post-battle retreat/repair when paused. */
+    var retreatMarketId: String? = null
+
     fun line(id: String): OrderLine? = lines.firstOrNull { it.id == id }
 
     fun hasOpenLines(): Boolean = lines.any { it.open > 0 }

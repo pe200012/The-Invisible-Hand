@@ -103,6 +103,9 @@ dispatch.courierStoreFeePerUnitLy  (default: 0.25)
 dispatch.courierFreighterPoints  (default: 40)
   Courier Fleet Size: Freighter fleet points of a chartered courier. Larger couriers carry more cargo but require more fuel and supplies, which you pay for up front.
 
+dispatch.courierEscortFP  (default: 20)
+  Extended Courier Escort FP: Combat fleet points attached to hired couriers in Extended Mode. Normal mode always uses 0 escort points and charges no escort fee.
+
 dispatch.useTradingTaskGroups  (default: true)
   Allow Auto-Trading Task Groups: Allow auto-trading task groups to carry loot dispatches. They pause trading while they carry one and resume once they deliver.
 

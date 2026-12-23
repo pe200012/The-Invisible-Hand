@@ -91,6 +91,8 @@ data class DispatchSettings(
     val courierFreighterPoints: Int,
     /** Task groups that are auto-trading may carry dispatches; they resume trading afterwards. */
     val useTradingTaskGroups: Boolean,
+    /** Combat escort fleet points attached to couriers in Extended Mode (0 in normal mode). */
+    val courierEscortFP: Int = 20,
 )
 
 data class BehaviorSettings(
@@ -208,6 +210,7 @@ data class TIHSettings(
                     courierStoreFeePerUnitLy = s[D.DISPATCH_COURIER_STORE_FEE].toFloat(),
                     courierFreighterPoints = s[D.DISPATCH_COURIER_FREIGHTER_POINTS],
                     useTradingTaskGroups = s[D.DISPATCH_USE_TRADING_GROUPS],
+                    courierEscortFP = s[D.DISPATCH_COURIER_ESCORT_FP],
                 ),
                 procurement = ProcurementSettings(
                     priceTolerance = (s[D.PROCUREMENT_PRICE_TOLERANCE_PERCENT] / 100.0).toFloat(),

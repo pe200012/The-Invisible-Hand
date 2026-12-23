@@ -495,6 +495,9 @@ class SaveCompatibilityTest {
         assertEquals(0, record.assignmentEpoch)
         assertEquals(null, record.carrierEpoch)
         assertEquals(null, record.pausedReason)
+        assertFalse(record.unshieldedContract)
+        assertEquals(0, record.escortFP)
+        assertEquals(0f, record.escortFeePaid, 1e-4f)
     }
 
     @Test
@@ -526,6 +529,8 @@ class SaveCompatibilityTest {
         assertFalse(oldAgent.usesLotLedger)
         assertTrue(oldAgent.legacyCostOnAccount)
         assertEquals(5000f, oldAgent.unsettledCost)
+        assertFalse(oldAgent.unshieldedContract)
+        assertEquals(null, oldAgent.retreatMarketId)
 
         val oldReportLine = xs.fromXML(
             "<theinvisiblehand.autotrade.TradeReportLine><fleetId>f</fleetId><sales>100.0</sales></theinvisiblehand.autotrade.TradeReportLine>",
@@ -551,6 +556,7 @@ class SaveCompatibilityTest {
         ) as theinvisiblehand.core.autotrade.PlannedLeg
         assertEquals(0L, oldLeg.insurancePaid)
         assertEquals(0.0, oldLeg.insuranceValueBase, 0.0)
+        assertFalse(oldLeg.unshieldedContract)
 
         val ledger = LotLedger()
         ledger.add(listOf(LotBasis("ord_1", ledger.nextLegSerial(), "tx_1", "food", 100, 1_500L, fundingKind = FundingKind.PREPAID_MONTHLY, carrierEpoch = "g|f|1", fleetId = "f", groupId = "g")))
@@ -576,6 +582,9 @@ class SaveCompatibilityTest {
                 // The month's income report, which the game saves, holds these.
                 TradeReportLine::class.java, TradeReportTooltip::class.java,
                 NetworkOperatingFeeLine::class.java, NetworkOperatingFeeTooltip::class.java,
+                // Combat reconciliation script, metadata and fleet-held listener.
+                theinvisiblehand.game.CombatReconciler::class.java,
+                theinvisiblehand.game.TIHCombatListener::class.java,
             ) + legacy,
             owns = { !it.name.startsWith("theinvisiblehand.core.") },
             snapshot = java.io.File(root, "src/test/resources/persisted-classes.txt"),

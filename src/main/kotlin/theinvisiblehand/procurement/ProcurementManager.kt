@@ -19,9 +19,14 @@ import com.fs.starfarer.api.util.IntervalUtil
 import com.fs.starfarer.api.util.Misc
 import theinvisiblehand.autotrade.AutoTradeManager
 import theinvisiblehand.config.ModSettings
+import theinvisiblehand.core.combat.CombatIncidentLedger
+import theinvisiblehand.core.combat.CombatLossReceipt
+import theinvisiblehand.core.combat.CombatResolutionRules
 import theinvisiblehand.core.dispatch.CargoKey
 import theinvisiblehand.core.dispatch.CargoRoom
 import theinvisiblehand.core.logistics.CarrierIdentity
+import theinvisiblehand.core.logistics.DutyMode
+import theinvisiblehand.core.logistics.TowDisposition
 import theinvisiblehand.core.procurement.Delivery
 import theinvisiblehand.core.procurement.OrderLine
 import theinvisiblehand.core.procurement.OrderStage
@@ -37,13 +42,17 @@ import theinvisiblehand.core.trade.TravelScale
 import theinvisiblehand.dispatch.DispatchPricing
 import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.CargoRules
+import theinvisiblehand.game.CombatReconciler
 import theinvisiblehand.game.Economy
+import theinvisiblehand.game.FleetDutyPolicy
 import theinvisiblehand.game.FleetEscort
 import theinvisiblehand.game.Fleets
+import theinvisiblehand.game.GameMode
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.NexBridge
 import theinvisiblehand.game.PlayerTreasury
 import theinvisiblehand.game.StarsectorTradeMarkets
+import theinvisiblehand.game.TIHCombatListener
 import theinvisiblehand.game.TradeBooks
 import theinvisiblehand.game.TradeOrigin
 import theinvisiblehand.game.TravelCache
@@ -80,6 +89,11 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
     fun order(id: String?): ProcurementOrder? = id?.let { orders[it] }
 
     fun orderOf(fleetId: String): ProcurementOrder? = orders.values.firstOrNull { it.fleetId == fleetId }
+
+    fun allOrders(): Collection<ProcurementOrder> = orders.values
+
+    private fun dutyModeOf(order: ProcurementOrder): DutyMode =
+        if (order.unshieldedContract && order.insurancePaid == 0L) DutyMode.UNSHIELDED else DutyMode.SHIELDED
 
     /** True while [fleetId] works on an order instead of auto-trading; a group still selling its trade cargo does not. */
     fun holds(fleetId: String): Boolean = orderOf(fleetId)?.let { it.stage != OrderStage.WAITING_FOR_GROUP } == true
@@ -149,6 +163,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
      */
     fun cancel(orderId: String) {
         val order = orders[orderId] ?: return
+        if (CombatReconciler.get().isFrozen(order.fleetId)) return
         order.closeAll(Shortfall.CANCELLED)
         val fleet = Fleets.byId(order.fleetId)
         when {
@@ -184,6 +199,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
     /** Sends what is still aboard to the storage at [market] instead of the player. */
     fun deliverToStorage(orderId: String, market: MarketAPI) {
         val order = orders[orderId] ?: return
+        if (CombatReconciler.get().isFrozen(order.fleetId)) return
         order.delivery = Delivery.STORAGE
         order.storageMarketId = market.id
         if (order.stage == OrderStage.WITH_PLAYER) order.stage = OrderStage.DELIVERING
@@ -200,6 +216,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
 
         override fun takeGoods(items: Map<CargoKey, Float>): Int {
             val order = haul() as? ProcurementOrder ?: return 0
+            if (CombatReconciler.get().isFrozen(order.fleetId)) return 0
             val fleet = fleet() ?: return 0
             val units = Hauls.handOverGoods(order, fleet, items)
             finishIfEmpty(order, fleet)
@@ -208,6 +225,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
 
         override fun takeShips(members: List<FleetMemberAPI>): Int {
             val order = haul() as? ProcurementOrder ?: return 0
+            if (CombatReconciler.get().isFrozen(order.fleetId)) return 0
             val fleet = fleet() ?: return 0
             val joined = Hauls.handOverShips(order, members, readyShips = true)
             finishIfEmpty(order, fleet)
@@ -220,6 +238,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
     /** Lets a group with nothing left aboard go. */
     fun dismiss(orderId: String) {
         val order = orders[orderId]?.takeIf { !it.hasGoodsAboard() } ?: return
+        if (CombatReconciler.get().isFrozen(order.fleetId)) return
         Fleets.byId(order.fleetId)?.let { release(order, it) }
         end(order, END_DELIVERED)
     }
@@ -227,6 +246,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
     // --- the order's run -----------------------------------------------------------------------
 
     override fun advance(amount: Float) {
+        CombatReconciler.get().reconcileNow()
         if (Economy.busy()) return
         val tick = interval ?: IntervalUtil(TICK_MIN_DAYS, TICK_MAX_DAYS).also { interval = it }
         tick.advance(Misc.getDays(amount))
@@ -247,7 +267,11 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
 
     private fun step(order: ProcurementOrder) {
         if (order.pausedReason != null) return
-        val fleet = Fleets.byId(order.fleetId) ?: return groupGone(order)
+        val fleet = Fleets.byId(order.fleetId) ?: run {
+            CombatReconciler.get().handleMissingFleet(order.fleetId, order.carrierEpoch?.substringBefore('|'), order.carrierEpoch)
+            return
+        }
+        if (CombatReconciler.get().isFrozen(fleet.id)) return
         if (order.stage == OrderStage.WAITING_FOR_GROUP) {
             when {
                 Logistics.sellingTradeCargo(fleet) -> Unit
@@ -260,12 +284,13 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
             }
             return
         }
+        if (!FleetDutyPolicy.canModifyAssignments(fleet)) return
         if (!CarrierIdentity.matchesFleet(order.carrierEpoch, fleet.id) ||
             !NexBridge.holdsProcurementTask(fleet, order.id, order.assignmentEpoch.takeIf { it > 0 })
         ) {
             return reassigned(order, fleet)
         }
-        Fleets.applySafetyFlags(fleet)
+        FleetDutyPolicy.reconcile(fleet, dutyModeOf(order), holdsOurTask = true)
         trackTow(order, fleet)
         when (order.stage) {
             OrderStage.WAITING_FOR_GROUP -> Unit
@@ -287,8 +312,10 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         }
         order.assignmentEpoch = epoch
         order.carrierEpoch = NexBridge.carrierEpoch(fleet, epoch)
-        Fleets.applySafetyFlags(fleet)
-        fleet.clearAssignments()
+        order.unshieldedContract = GameMode.isExtended() && order.insurancePaid == 0L
+        FleetDutyPolicy.reconcile(fleet, dutyModeOf(order), holdsOurTask = true)
+        CombatReconciler.get().trackFleet(fleet, NexBridge.groupId(fleet), order.carrierEpoch, order.unshieldedContract)
+        if (FleetDutyPolicy.canModifyAssignments(fleet)) fleet.clearAssignments()
         order.stage = OrderStage.BUYING
         if (route == null) replan(order, fleet) else order.stops = ArrayList(route.stops)
         if (order.stops.isEmpty()) toDelivery(order, fleet)
@@ -428,8 +455,10 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         if (Fleets.arrived(fleet, player, FOLLOW_DISTANCE)) {
             val current = fleet.currentAssignment
             if (current == null || current.assignment != FleetAssignment.ORBIT_PASSIVE || current.target !== player) {
-                fleet.clearAssignments()
-                fleet.addAssignment(FleetAssignment.ORBIT_PASSIVE, player, FOLLOW_DAYS, text)
+                if (FleetDutyPolicy.canModifyAssignments(fleet)) {
+                    fleet.clearAssignments()
+                    fleet.addAssignment(FleetAssignment.ORBIT_PASSIVE, player, FOLLOW_DAYS, text)
+                }
             }
             NexBridge.showActivity(fleet, text, null, player, taskTimeLimit())
         } else {
@@ -673,15 +702,15 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
                 order.delivery = Delivery.STORAGE
                 order.storageMarketId = target.id
                 order.stage = OrderStage.RETURNING
-                Fleets.applySafetyFlags(fleet)
-                fleet.clearAssignments()
+                FleetDutyPolicy.reconcile(fleet, dutyModeOf(order), holdsOurTask = true)
+                if (FleetDutyPolicy.canModifyAssignments(fleet)) fleet.clearAssignments()
                 notify(order, "proc.notify.reassignedTitle") {
                     Text.line(this, "proc.notify.returningReassigned", listOf(fleet.name to hl()))
                 }
                 return
             }
         }
-        Fleets.clearSafetyFlags(fleet)
+        FleetDutyPolicy.release(fleet, hasOurTaskOrLegacyOwnership = true)
         val put = if (Hauls.canFly(fleet)) null else Hauls.putAway(order, fleet, readyShips = true)
         notify(order, "proc.notify.reassignedTitle") {
             Text.line(this, "proc.notify.reassigned", listOf(fleet.name to hl()))
@@ -749,11 +778,156 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
 
     /** The group's work is done: it resumes auto-trading, or its previous order, or waits at a market. */
     private fun release(order: ProcurementOrder, fleet: CampaignFleetAPI) {
-        if (!NexBridge.holdsProcurementTask(fleet, order.id, order.assignmentEpoch.takeIf { it > 0 })) return Fleets.clearSafetyFlags(fleet)
-        fleet.clearAssignments()
+        if (!NexBridge.holdsProcurementTask(fleet, order.id, order.assignmentEpoch.takeIf { it > 0 })) {
+            return FleetDutyPolicy.release(fleet, hasOurTaskOrLegacyOwnership = true)
+        }
+        if (FleetDutyPolicy.canModifyAssignments(fleet)) fleet.clearAssignments()
         if (AutoTradeManager.get().resume(fleet)) return
-        Fleets.clearSafetyFlags(fleet)
+        FleetDutyPolicy.release(fleet, hasOurTaskOrLegacyOwnership = true)
+        TIHCombatListener.retireAll(fleet)
         NexBridge.endHaul(fleet, (AutoTradeManager.get().idleMarket(fleet) ?: Markets.nearest(fleet))?.primaryEntity)
+    }
+
+    // --- combat reconciliation hooks -----------------------------------------------------------
+
+    fun pauseForRebuild(fleetId: String) {
+        orderOf(fleetId)?.let { if (it.pausedReason == null) it.pausedReason = "nex_rebuild_paused" }
+    }
+
+    fun resumeFromRebuild(fleetId: String) {
+        orderOf(fleetId)?.let { if (it.pausedReason == "nex_rebuild_paused") it.pausedReason = null }
+    }
+
+    fun pauseForMissingGrace(fleetId: String) {
+        orderOf(fleetId)?.let { if (it.pausedReason == null) it.pausedReason = "missing_grace" }
+    }
+
+    fun resumeFromMissingGrace(fleetId: String) {
+        orderOf(fleetId)?.let { if (it.pausedReason == "missing_grace") it.pausedReason = null }
+    }
+
+    fun pauseForRetreat(fleetId: String, reasonCode: String, portId: String) {
+        orderOf(fleetId)?.let {
+            it.pausedReason = reasonCode
+            it.retreatMarketId = portId
+        }
+    }
+
+    fun resumeFromPause(fleetId: String) {
+        orderOf(fleetId)?.let {
+            it.pausedReason = null
+            it.retreatMarketId = null
+        }
+    }
+
+    /** Writes off only the net shortfall of purchased manifest cargo after surviving combat. */
+    fun applySurvivingLoss(fleet: CampaignFleetAPI, incidentId: String, combatLedger: CombatIncidentLedger): Boolean {
+        val order = orderOf(fleet.id) ?: return false
+        val cargo = Fleets.cargo(fleet)
+        var anyLoss = false
+        for (line in order.manifest.toList()) {
+            val lineKey = "proc:${order.id}:${line.kind}:${line.id}:${line.data.orEmpty()}"
+            val current = CargoRules.quantity(cargo, line.key)
+            val shortfall = CombatResolutionRules.netShortfall(line.quantity, current)
+            if (shortfall <= 0.01f) continue
+            if (!combatLedger.claimWriteOff(incidentId, lineKey)) continue
+            line.quantity = (line.quantity - shortfall).coerceAtLeast(0f)
+            anyLoss = true
+            combatLedger.recordReceipt(
+                CombatLossReceipt(
+                    incidentId = incidentId,
+                    lotOrLineId = lineKey,
+                    orderId = order.id,
+                    commodityOrShipId = line.id,
+                    quantity = shortfall,
+                    cost = 0L,
+                    timestamp = CampaignClock.now(),
+                    isShip = false,
+                    groupId = order.carrierEpoch?.substringBefore('|'),
+                    carrierEpoch = order.carrierEpoch,
+                ),
+            )
+        }
+        order.manifest.removeAll { it.quantity <= 0.01f }
+        return anyLoss
+    }
+
+    /**
+     * Confirmed destruction: closes unbought lines, writes off cargo aboard, and under Extended new contracts
+     * permanently removes towed ships from [TowedShips] with entity-free loss vouchers.
+     * Normal / legacy contracts still route towed ships through [Hauls.putAway].
+     */
+    fun settleConfirmedDestroyed(fleetId: String, incidentId: String, combatLedger: CombatIncidentLedger) {
+        val order = orderOf(fleetId) ?: return
+        order.closeAll(Shortfall.CANCELLED)
+        for (line in order.manifest) {
+            val lineKey = "proc:${order.id}:${line.kind}:${line.id}:${line.data.orEmpty()}"
+            if (!combatLedger.claimWriteOff(incidentId, lineKey)) continue
+            combatLedger.recordReceipt(
+                CombatLossReceipt(
+                    incidentId = incidentId,
+                    lotOrLineId = lineKey,
+                    orderId = order.id,
+                    commodityOrShipId = line.id,
+                    quantity = line.quantity,
+                    cost = 0L,
+                    timestamp = CampaignClock.now(),
+                    isShip = false,
+                    groupId = order.carrierEpoch?.substringBefore('|'),
+                    carrierEpoch = order.carrierEpoch,
+                ),
+            )
+        }
+        if (order.unshieldedContract) {
+            val ships = Hauls.ships(order)
+            for (member in ships) {
+                val shipKey = "proc:${order.id}:ship:${member.id}"
+                if (!combatLedger.claimWriteOff(incidentId, shipKey)) continue
+                if (TowedShips.get().remove(order.id, member, TowDisposition.LOST)) {
+                    order.towedShipIds.remove(member.id)
+                    combatLedger.recordReceipt(
+                        CombatLossReceipt(
+                            incidentId = incidentId,
+                            lotOrLineId = shipKey,
+                            orderId = order.id,
+                            commodityOrShipId = member.id,
+                            quantity = 1f,
+                            cost = 0L,
+                            timestamp = CampaignClock.now(),
+                            isShip = true,
+                            groupId = order.carrierEpoch?.substringBefore('|'),
+                            carrierEpoch = order.carrierEpoch,
+                        ),
+                    )
+                }
+            }
+            notify(order, "proc.notify.groupGoneTitle") {
+                Text.line(this, "combat.notify.towedShipsLost", listOf(ships.size to Misc.getNegativeHighlightColor()))
+            }
+            end(order, END_GROUP_GONE)
+        } else {
+            groupGone(order)
+        }
+    }
+
+    /** Nex `disband()` already copied cargo to the player; keep towed ships safely put away without duplicating cargo. */
+    fun settleNexDisbanded(fleetId: String) {
+        val order = orderOf(fleetId) ?: return
+        order.closeAll(Shortfall.CANCELLED)
+        groupGone(order)
+    }
+
+    fun settleEntityReplaced(fleetId: String, incidentId: String, combatLedger: CombatIncidentLedger) {
+        val order = orderOf(fleetId) ?: return
+        order.closeAll(Shortfall.CANCELLED)
+        groupGone(order)
+    }
+
+    fun settleMissingExpired(fleetId: String, incidentId: String, combatLedger: CombatIncidentLedger) {
+        val order = orderOf(fleetId) ?: return
+        order.closeAll(Shortfall.CANCELLED)
+        log.warn("Procurement order ${order.id} fleet $fleetId remained missing past grace window (incident=$incidentId).")
+        groupGone(order)
     }
 
     // --- helpers -------------------------------------------------------------------------------

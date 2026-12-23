@@ -65,6 +65,37 @@ object NexBridge {
     /** Stable Nexerelin task group id, or null when [fleet] is not a player special task group. */
     fun groupId(fleet: CampaignFleetAPI): String? = (intel(fleet) as? PlayerSpecialForcesIntel)?.id
 
+    /** Finds the live active fleet currently attached to Nexerelin group [groupId], if any. */
+    fun findActiveFleetByGroupId(groupId: String?): CampaignFleetAPI? {
+        if (groupId.isNullOrEmpty()) return null
+        val intel = PlayerSpecialForcesIntel.getActiveIntelList().firstOrNull { it.id == groupId } ?: return null
+        return intel.route?.activeFleet?.takeIf { it.isAlive }
+    }
+
+    /** True while Nexerelin holds [fleet] on an independent-mode rebuild or resupply/repair task. */
+    fun isRebuildOrRepairOrder(fleet: CampaignFleetAPI): Boolean {
+        val type = currentTask(fleet)?.type ?: return false
+        return type == TaskType.REBUILD || type == TaskType.RESUPPLY
+    }
+
+    /** True when the group's current task is explicitly [TaskType.DISBAND]. */
+    fun isDisbandingTask(fleet: CampaignFleetAPI): Boolean = currentTask(fleet)?.type == TaskType.DISBAND
+
+    /**
+     * Recognizes Nexerelin's `PlayerSpecialForcesIntel.disband()` path, which copies cargo onto the
+     * player fleet, calls `endAfterDelay()`, and despawns the old fleet with `REACHED_DESTINATION`.
+     */
+    fun isGroupDisbanded(groupId: String?, fleetId: String): Boolean {
+        if (groupId.isNullOrEmpty()) return false
+        val intel = Global.getSector().intelManager.getIntel(PlayerSpecialForcesIntel::class.java)
+            .filterIsInstance<PlayerSpecialForcesIntel>()
+            .firstOrNull { it.id == groupId } ?: return false
+        val taskDisband = intel.routeAI?.currentTask?.type == TaskType.DISBAND
+        val activeFleet = intel.route?.activeFleet
+        val isMatchingFleet = activeFleet == null || activeFleet.id == fleetId
+        return isMatchingFleet && (intel.isEnding || intel.isEnded || taskDisband)
+    }
+
     /** Builds a generation token (`groupId|fleetId|epoch`) tying an order to this specific fleet entity. */
     fun carrierEpoch(fleet: CampaignFleetAPI, epoch: Int): String =
         CarrierIdentity.format(groupId(fleet) ?: fleet.id, fleet.id, epoch)

@@ -69,6 +69,8 @@ class StarsectorTradeFleet(val fleet: CampaignFleetAPI) : TradeFleet {
 
     override fun effectiveCombatDp(): Float = FleetEscort.effectiveCombatDP(fleet)
 
+    override fun isFleeingOrInBattle(): Boolean = !FleetDutyPolicy.canModifyAssignments(fleet)
+
     override fun hyperspacePositionLy(): Pair<Float, Float> {
         val loc = fleet.locationInHyperspace
         val perLy = Misc.getUnitsPerLightYear()
@@ -85,8 +87,9 @@ class StarsectorTradeFleet(val fleet: CampaignFleetAPI) : TradeFleet {
         order(FleetAssignment.ORBIT_PASSIVE, target, activity)
     }
 
-    /** Re-issues the order only when it changed, so the fleet does not stutter between ticks. */
+    /** Re-issues the order only when it changed, and never overrides fleeing or engaged fleets. */
     private fun order(type: FleetAssignment, target: SectorEntityToken, activity: Activity) {
+        if (!FleetDutyPolicy.canModifyAssignments(fleet)) return
         val text = ActivityText.of(activity)
         val current = fleet.currentAssignment
         if (current != null && current.assignment == type && current.target === target) {

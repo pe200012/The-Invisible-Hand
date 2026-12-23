@@ -10,6 +10,7 @@ import com.fs.starfarer.api.campaign.SectorEntityToken
 import com.fs.starfarer.api.campaign.econ.MarketAPI
 import com.fs.starfarer.api.campaign.rules.MemoryAPI
 import com.fs.starfarer.api.combat.EngagementResultAPI
+import com.fs.starfarer.api.impl.campaign.ids.Conditions
 import com.fs.starfarer.api.ui.Alignment
 import com.fs.starfarer.api.ui.TooltipMakerAPI
 import com.fs.starfarer.api.util.Misc
@@ -29,6 +30,7 @@ import theinvisiblehand.core.dispatch.DispatchRules
 import theinvisiblehand.core.dispatch.MarketChoice
 import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.CargoRules
+import theinvisiblehand.game.CombatReconciler
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.PlayerTreasury
 import theinvisiblehand.game.TravelTime
@@ -208,7 +210,10 @@ class LootDispatchDialog(
     private fun carrierTerms(c: Carrier): String {
         val room = Text.format("dispatch.carrier.room", DispatchText.room(c.room()))
         val terms = when (c) {
-            is Carrier.Courier -> Text.format("dispatch.carrier.courierTerms", percent(c.feeRate))
+            is Carrier.Courier -> {
+                val base = Text.format("dispatch.carrier.courierTerms", percent(c.feeRate))
+                if (c.escortFP > 0) base + "\n" + Text.format("dispatch.carrier.courierEscortTerms", c.escortFP) else base
+            }
             is Carrier.TaskGroup -> {
                 if (c.carryingTradeCargo) {
                     Text.get("dispatch.carrier.carryingTradeTerms")
@@ -426,7 +431,13 @@ class LootDispatchDialog(
         }
         if (selection != null && market != null) {
             val cost = tripCost(c, market.primaryEntity, state.mode)
-            if (PlayerTreasury.credits() < cost) out += Text.format("dispatch.dialog.cannotAffordTrip", Text.credits(cost))
+            if (PlayerTreasury.credits() < cost) {
+                val key = if (c is Carrier.Courier && c.escortFP > 0) "dispatch.dialog.cannotAffordTripEscort" else "dispatch.dialog.cannotAffordTrip"
+                out += Text.format(key, Text.credits(cost))
+            }
+        }
+        if (market != null && market.hasCondition(Conditions.BLOCKADED)) {
+            out += Text.format("dispatch.dialog.marketBlockaded", market.name)
         }
         return out
     }
@@ -452,12 +463,23 @@ class LootDispatchDialog(
         val c = carrier
         val market = Markets.byId(state.targetMarketId)
         val selection = state.selection?.takeUnless { it.isEmpty() }
-        if (c != null) tooLate(c)?.let { warnings += it }
+        if (c != null) {
+            tooLate(c)?.let { warnings += it }
+            if (market?.starSystem != null && CombatReconciler.get().defeatWarningFor(c.fleet.id, market.starSystem.id)) {
+                warnings += Text.format("combat.warning.recentDefeat", market.starSystem.nameWithLowercaseTypeShort)
+            }
+        }
         if (c != null && market != null) {
             val key = if (state.mode == DispatchMode.STORE) "dispatch.receipt.store" else "dispatch.receipt.sell"
             Text.para(info, PARAGRAPH, key, market.name, Text.days(tripDays(c, market.primaryEntity)))
             if (selection != null) {
                 Text.para(info, LINE, "dispatch.dialog.tripCost", Text.credits(tripCost(c, market.primaryEntity, state.mode)))
+                if (c is Carrier.Courier && c.escortFP > 0) {
+                    val escortFee = c.escortFee(pickup, market.primaryEntity)
+                    if (escortFee > 0f) {
+                        Text.para(info, LINE, "dispatch.dialog.courierEscortFee", c.escortFP, Text.credits(escortFee))
+                    }
+                }
                 val choice = saleEstimate(market)
                 if (choice != null) {
                     if (choice.fee > 0f) Text.para(info, LINE, "dispatch.dialog.estimatedFee", Text.credits(choice.fee))

@@ -170,6 +170,12 @@ class AutoTradeAgent(
     /** Non-null once an external plugin/write failure leaves outcome unknown; stops auto-retrying. */
     var pausedReason: String? = null
 
+    /** True when this fleet's active auto-trade contract runs unshielded under Extended Mode. */
+    var unshieldedContract: Boolean = false
+
+    /** Safe friendly market chosen for post-battle retreat/repair when paused. */
+    var retreatMarketId: String? = null
+
     @Transient
     private var inFlightTxIds: MutableSet<Long>? = null
 
@@ -229,12 +235,15 @@ class AutoTradeAgent(
     }
 
     fun tick(fleet: TradeFleet, ctx: AgentContext) {
+        if (fleet.isFleeingOrInBattle()) return
         val paused = pausedReason
         if (paused != null) {
             if (isAutoRecoverablePause(paused) && canResumeFromPause(paused, fleet, ctx)) {
                 pausedReason = null
             } else {
-                fleet.hold(ctx.markets.nearestAccessible(fleet), Activity.WaitingToPlan)
+                if (!shouldSuppressHold(paused)) {
+                    fleet.hold(ctx.markets.nearestAccessible(fleet), Activity.WaitingToPlan)
+                }
                 return
             }
         }
@@ -248,10 +257,23 @@ class AutoTradeAgent(
         }
     }
 
-    /** Clears an external-unknown or stuck-hold pause after player review. */
+    /** Clears an external-unknown, retreat/repair or stuck-hold pause after player review. */
     fun clearPause() {
         pausedReason = null
+        retreatMarketId = null
     }
+
+    /** Sets a combat/rebuild/retreat pause managed by the game layer's CombatReconciler. */
+    fun setManagedPause(reason: String, retreatMarket: String? = null) {
+        pausedReason = reason
+        retreatMarketId = retreatMarket
+    }
+
+    private fun shouldSuppressHold(reason: String): Boolean =
+        reason.startsWith(PAUSE_RETREAT_PREFIX) ||
+            reason == PAUSE_NEX_REBUILD ||
+            reason == PAUSE_MISSING_GRACE ||
+            reason == PAUSE_IN_BATTLE
 
     private fun isAutoRecoverablePause(reason: String): Boolean =
         reason == PAUSE_NO_MARKET_FULL_HOLD ||
@@ -489,6 +511,7 @@ class AutoTradeAgent(
         val l = leg ?: return enter(AgentPhase.EVALUATING, target = null)
         val m = ctx.markets
         if (!m.isAccessible(l.sourceId) || !m.isAccessible(l.destId)) return replan(fleet, ctx, "market became inaccessible")
+        if (m.isBlockaded(l.sourceId) || m.isBlockaded(l.destId)) return replan(fleet, ctx, "market blockaded")
         val arrived = fleet.isAt(l.sourceId)
         if (arrived) m.refresh(l.sourceId, l.commodities(), ctx.allowBlackMarkets)
         val offered = l.lots.mapNotNull { stillOffered(ctx, l, it, arrived) }
@@ -599,7 +622,9 @@ class AutoTradeAgent(
                 val current = l.withLots(bought, expectedRevenue = expectedRevenue).also {
                     it.insurancePaid = premium
                     it.insuranceValueBase = totalCostLong.toDouble()
+                    it.unshieldedContract = ctx.markets.isExtendedMode()
                 }
+                unshieldedContract = current.unshieldedContract
                 if (lotBook != null) {
                     val serial = lotBook.nextLegSerial()
                     val stableOrderId = orderId ?: "trade_$fleetId"
@@ -1392,6 +1417,10 @@ class AutoTradeAgent(
         internal const val PAUSE_NO_MARKET_FULL_HOLD = "no_accessible_market_full_hold"
         internal const val PAUSE_UNSELLABLE_FULL_HOLD_PREFIX = "unsellable_cargo_full_hold:"
         internal const val PAUSE_NO_ACCESSIBLE_DEST_PREFIX = "no_accessible_dest:"
+        const val PAUSE_RETREAT_PREFIX = "retreat_repair:"
+        const val PAUSE_NEX_REBUILD = "nex_rebuild_paused"
+        const val PAUSE_MISSING_GRACE = "missing_grace"
+        const val PAUSE_IN_BATTLE = "in_battle"
     }
 }
 

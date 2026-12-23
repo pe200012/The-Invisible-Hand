@@ -123,6 +123,15 @@ class DispatchRecord(
     /** Highest normal-mode route insurance already paid for this task-group dispatch (never charged to couriers). */
     var insurancePaid: Long = 0L
 
+    /** True when this contract runs unshielded under Extended Mode (legacy/insured contracts stay shielded). */
+    var unshieldedContract: Boolean = false
+
+    /** Combat fleet points hired as escort for an Extended Mode courier (0 in normal mode). */
+    var escortFP: Int = 0
+
+    /** Non-refundable escort hiring fee paid up front for an Extended Mode courier (0 in normal mode). */
+    var escortFeePaid: Float = 0f
+
     fun manifestUnits(): Int = manifest.sumOf { it.quantity.toDouble() }.toInt()
 
     /** Adds one sale; the goods name becomes "mixed" once two different names were sold. */
@@ -146,6 +155,8 @@ class DispatchRecord(
         if (carrier == null) carrier = CarrierKind.COURIER // v2.0.0 only had couriers
         if (bookedManifest == null) bookedManifest = ArrayList()
         if (insurancePaid < 0L) insurancePaid = 0L
+        if (escortFP < 0) escortFP = 0
+        if (!escortFeePaid.isFinite() || escortFeePaid < 0f) escortFeePaid = 0f
         return this
     }
 
@@ -173,6 +184,16 @@ object DispatchEstimates {
 
     /** A courier's freight charge for taking [units] of cargo [ly] light-years to a storage. */
     fun storeFee(units: Float, ly: Float, ratePerUnitLy: Float): Float = units * ly * ratePerUnitLy
+
+    /**
+     * Non-refundable escort hiring fee for an Extended Mode courier (`max(5000, burnCost * 0.25)`).
+     * Always 0 in normal mode or when [escortFP] is 0; never stacks with normal-mode route insurance.
+     */
+    fun courierEscortCost(extendedMode: Boolean, escortFP: Int, burnCost: Float): Float {
+        if (!extendedMode || escortFP <= 0) return 0f
+        val safeBurn = if (burnCost.isFinite() && burnCost > 0f) burnCost else 0f
+        return maxOf(5_000f, safeBurn * 0.25f)
+    }
 
     /**
      * Additional courier charge when redirecting from [currentMode] to [newMode].

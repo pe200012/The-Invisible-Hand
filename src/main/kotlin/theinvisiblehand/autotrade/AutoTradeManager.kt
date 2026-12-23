@@ -19,16 +19,25 @@ import theinvisiblehand.core.autotrade.LotLedger
 import theinvisiblehand.core.autotrade.NetworkOperatingFee
 import theinvisiblehand.core.autotrade.TradeCoordinator
 import theinvisiblehand.core.autotrade.TradeSummary
+import theinvisiblehand.core.combat.CombatIncidentLedger
+import theinvisiblehand.core.combat.CombatLossReceipt
+import theinvisiblehand.core.combat.CombatResolutionRules
 import theinvisiblehand.core.logistics.CarrierIdentity
+import theinvisiblehand.core.logistics.DutyMode
+import theinvisiblehand.core.logistics.FleetDutyRules
 import theinvisiblehand.core.time.NEVER
 import theinvisiblehand.dispatch.LootDispatchManager
 import theinvisiblehand.game.CampaignClock
+import theinvisiblehand.game.CombatReconciler
 import theinvisiblehand.game.Economy
+import theinvisiblehand.game.FleetDutyPolicy
 import theinvisiblehand.game.Fleets
+import theinvisiblehand.game.GameMode
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.NexBridge
 import theinvisiblehand.game.StarsectorTradeFleet
 import theinvisiblehand.game.StarsectorTradeMarkets
+import theinvisiblehand.game.TIHCombatListener
 import theinvisiblehand.logistics.Logistics
 import theinvisiblehand.text.Text
 import java.io.Serializable
@@ -212,7 +221,20 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
 
     fun agent(fleetId: String): AutoTradeAgent? = agents[fleetId]
 
+    fun allAgents(): Collection<AutoTradeAgent> = agents.values
+
     fun isTrading(fleetId: String): Boolean = fleetId in agents
+
+    private fun dutyModeFor(agent: AutoTradeAgent): DutyMode {
+        val protectedLeg = agent.phase == AgentPhase.TO_DEST && agent.leg != null && !agent.unshieldedContract
+        val unshielded = FleetDutyRules.contractUnshielded(
+            extendedMode = GameMode.isExtended(),
+            insurancePaid = agent.leg?.insurancePaid ?: 0L,
+            existingUnshielded = agent.unshieldedContract,
+            hasActiveProtectedLeg = protectedLeg,
+        )
+        return if (unshielded) DutyMode.UNSHIELDED else DutyMode.SHIELDED
+    }
 
     fun start(fleet: CampaignFleetAPI, stagingMarketId: String?): StartResult {
         if (isTrading(fleet.id)) return StartResult.ALREADY_TRADING
@@ -231,6 +253,7 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
         agent.orderId = orderId
         agent.assignmentEpoch = epoch
         agent.carrierEpoch = NexBridge.carrierEpoch(fleet, epoch)
+        agent.unshieldedContract = GameMode.isExtended()
         agent.markLotLedgerMigrated()
         adopt(fleet, agent, intel = null)
         // Lock a fresh reserve snapshot when auto-trade begins a run.
@@ -242,7 +265,10 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
     fun adopt(fleet: CampaignFleetAPI, agent: AutoTradeAgent, intel: AutoTradeIntel?) {
         agents[fleet.id] = agent
         fleet.memoryWithoutUpdate.set(MEM_TRADING, true)
-        Fleets.applySafetyFlags(fleet)
+        val mode = dutyModeFor(agent)
+        agent.unshieldedContract = mode == DutyMode.UNSHIELDED
+        FleetDutyPolicy.reconcile(fleet, mode, holdsOurTask = true)
+        CombatReconciler.get().trackFleet(fleet, NexBridge.groupId(fleet), agent.carrierEpoch, agent.unshieldedContract)
         val entry = intel ?: AutoTradeIntel(fleet.id, fleet.name)
         intels[fleet.id] = entry
         val manager = Global.getSector().intelManager
@@ -262,7 +288,10 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
         if (!NexBridge.assignAutoTradeTask(fleet, ModSettings.current.behavior.taskTimeLimitDays, status, orderId, epoch)) return false
         agent.assignmentEpoch = epoch
         agent.carrierEpoch = NexBridge.carrierEpoch(fleet, epoch)
-        Fleets.applySafetyFlags(fleet)
+        val mode = dutyModeFor(agent)
+        agent.unshieldedContract = mode == DutyMode.UNSHIELDED
+        FleetDutyPolicy.reconcile(fleet, mode, holdsOurTask = true)
+        CombatReconciler.get().trackFleet(fleet, NexBridge.groupId(fleet), agent.carrierEpoch, agent.unshieldedContract)
         return true
     }
 
@@ -291,8 +320,14 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
             // A group away carrying a loot dispatch or buying keeps that task and its safety; the dispatch or
             // order releases it afterwards.
             val busy = LootDispatchManager.get().isCarrying(fleet.id) || Logistics.holds(fleet.id)
-            if (!busy) Fleets.clearSafetyFlags(fleet)
-            if (reason.playerOrdered && NexBridge.holdsAutoTradeTask(fleet, agent.orderId, agent.assignmentEpoch.takeIf { it > 0 })) {
+            if (!busy) {
+                FleetDutyPolicy.release(fleet, hasOurTaskOrLegacyOwnership = true)
+                TIHCombatListener.retireAll(fleet)
+            }
+            if (reason.playerOrdered &&
+                FleetDutyPolicy.canModifyAssignments(fleet) &&
+                NexBridge.holdsAutoTradeTask(fleet, agent.orderId, agent.assignmentEpoch.takeIf { it > 0 })
+            ) {
                 fleet.clearAssignments()
                 // A procurement or transfer waiting for the group's holds sets off now instead.
                 if (!Logistics.takeOverWaiting(fleet)) {
@@ -305,6 +340,8 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
     }
 
     override fun advance(amount: Float) {
+        // Freeze checks, listener cleanup, duty leases and local combat write-offs run outside Economy.busy().
+        CombatReconciler.get().reconcileNow()
         if (Economy.busy()) return
         migrateLegacyLotsIfNeeded()
         val rt = runtime()
@@ -315,11 +352,20 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
         for (agent in rt.coordinator.inPlanningOrder()) {
             val fleet = Fleets.byId(agent.fleetId)
             if (fleet == null) {
-                stop(agent.fleetId, StopReason.FLEET_LOST)
+                CombatReconciler.get().handleMissingFleet(agent.fleetId, agent.carrierEpoch?.substringBefore('|'), agent.carrierEpoch)
                 continue
             }
+            if (CombatReconciler.get().isFrozen(fleet.id)) continue
             // Away carrying a loot dispatch or on a procurement or transfer order, which hands the group back through resume().
             if (LootDispatchManager.get().isCarrying(fleet.id) || Logistics.holds(fleet.id)) continue
+            if (!FleetDutyPolicy.canModifyAssignments(fleet)) continue
+            if (agent.pausedReason == AutoTradeAgent.PAUSE_NEX_REBUILD ||
+                agent.pausedReason == AutoTradeAgent.PAUSE_MISSING_GRACE ||
+                agent.pausedReason == AutoTradeAgent.PAUSE_IN_BATTLE ||
+                agent.pausedReason?.startsWith(AutoTradeAgent.PAUSE_RETREAT_PREFIX) == true
+            ) {
+                continue
+            }
             if (!CarrierIdentity.matchesFleet(agent.carrierEpoch, fleet.id) ||
                 !NexBridge.holdsAutoTradeTask(fleet, agent.orderId, agent.assignmentEpoch.takeIf { it > 0 })
             ) {
@@ -327,7 +373,9 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
                 continue
             }
             if (agent.pausedReason?.startsWith("external_unknown:") == true) continue
-            Fleets.applySafetyFlags(fleet)
+            val mode = dutyModeFor(agent)
+            agent.unshieldedContract = mode == DutyMode.UNSHIELDED
+            FleetDutyPolicy.reconcile(fleet, mode, holdsOurTask = true)
             val context = AgentContext(
                 clock = CampaignClock,
                 settings = settings,
@@ -352,6 +400,167 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
             }
         }
         reportIfDue(settings.notifications.summaryDays)
+    }
+
+    // --- combat reconciliation hooks -----------------------------------------------------------
+
+    fun pauseForRebuild(fleetId: String) {
+        val agent = agents[fleetId] ?: return
+        if (agent.pausedReason == AutoTradeAgent.PAUSE_NEX_REBUILD) return
+        agent.setManagedPause(AutoTradeAgent.PAUSE_NEX_REBUILD)
+        log.info("Auto-trade paused for Nex rebuild/resupply on $fleetId")
+    }
+
+    fun resumeFromRebuild(fleetId: String) {
+        val agent = agents[fleetId] ?: return
+        if (agent.pausedReason == AutoTradeAgent.PAUSE_NEX_REBUILD) agent.clearPause()
+    }
+
+    fun pauseForMissingGrace(fleetId: String) {
+        val agent = agents[fleetId] ?: return
+        if (agent.pausedReason == AutoTradeAgent.PAUSE_MISSING_GRACE) return
+        agent.setManagedPause(AutoTradeAgent.PAUSE_MISSING_GRACE)
+    }
+
+    fun resumeFromMissingGrace(fleetId: String) {
+        val agent = agents[fleetId] ?: return
+        if (agent.pausedReason == AutoTradeAgent.PAUSE_MISSING_GRACE) agent.clearPause()
+    }
+
+    fun pauseForRetreat(fleetId: String, reasonCode: String, portId: String) {
+        val agent = agents[fleetId] ?: return
+        agent.setManagedPause(reasonCode, portId)
+    }
+
+    fun resumeFromPause(fleetId: String) {
+        agents[fleetId]?.clearPause()
+    }
+
+    /** Writes off only the provable net cargo shortfall after surviving combat, idempotently per incident and lot. */
+    fun applySurvivingLoss(fleet: CampaignFleetAPI, incidentId: String, combatLedger: CombatIncidentLedger): Boolean {
+        val agent = agents[fleet.id] ?: return false
+        val openLots = lotLedger.openFor(fleet.id)
+        if (openLots.isEmpty()) return false
+        val cargo = Fleets.cargo(fleet)
+        var anyLoss = false
+        val byCommodity = openLots.groupBy { it.commodityId }
+        for ((commodityId, lots) in byCommodity) {
+            val expected = lots.sumOf { it.qtyOpen }.toFloat()
+            val remaining = cargo.getCommodityQuantity(commodityId)
+            val shortfall = CombatResolutionRules.netShortfall(expected, remaining).toInt()
+            if (shortfall <= 0) continue
+            var toWriteOff = shortfall
+            for (lot in lots.sortedBy { it.legSerial }) {
+                if (toWriteOff <= 0) break
+                val lotKey = "${lot.orderId}:${lot.legSerial}:${lot.commodityId}"
+                if (!combatLedger.claimWriteOff(incidentId, lotKey)) continue
+                val slice = lot.consume(minOf(toWriteOff, lot.qtyOpen))
+                if (slice.quantity <= 0) continue
+                toWriteOff -= slice.quantity
+                anyLoss = true
+                when (lot.fundingKind) {
+                    FundingKind.PREPAID_MONTHLY -> runtime().ledger.recordPrepaidLoss(fleet.id, slice.cost)
+                    FundingKind.LEGACY_ACCOUNT -> runtime().ledger.recordLegacyAccountLoss(fleet.id, slice.cost)
+                    FundingKind.LEGACY_CASH -> Unit
+                }
+                combatLedger.recordReceipt(
+                    CombatLossReceipt(
+                        incidentId = incidentId,
+                        lotOrLineId = lotKey,
+                        orderId = lot.orderId,
+                        commodityOrShipId = lot.commodityId,
+                        quantity = slice.quantity.toFloat(),
+                        cost = slice.cost,
+                        timestamp = CampaignClock.now(),
+                        isShip = false,
+                        groupId = lot.groupId,
+                        carrierEpoch = lot.carrierEpoch,
+                    ),
+                )
+            }
+        }
+        return anyLoss
+    }
+
+    /** Confirms total destruction: idempotently writes off all open lots once and stops the agent. */
+    fun settleConfirmedDestroyed(fleetId: String, incidentId: String, combatLedger: CombatIncidentLedger) {
+        val agent = agents[fleetId] ?: return
+        val openLots = lotLedger.openFor(fleetId)
+        for (lot in openLots) {
+            val lotKey = "${lot.orderId}:${lot.legSerial}:${lot.commodityId}"
+            if (!combatLedger.claimWriteOff(incidentId, lotKey)) continue
+            val slice = lot.consume(lot.qtyOpen)
+            if (slice.quantity <= 0) continue
+            when (lot.fundingKind) {
+                FundingKind.PREPAID_MONTHLY -> runtime().ledger.recordPrepaidLoss(fleetId, slice.cost)
+                FundingKind.LEGACY_ACCOUNT -> runtime().ledger.recordLegacyAccountLoss(fleetId, slice.cost)
+                FundingKind.LEGACY_CASH -> Unit
+            }
+            combatLedger.recordReceipt(
+                CombatLossReceipt(
+                    incidentId = incidentId,
+                    lotOrLineId = lotKey,
+                    orderId = lot.orderId,
+                    commodityOrShipId = lot.commodityId,
+                    quantity = slice.quantity.toFloat(),
+                    cost = slice.cost,
+                    timestamp = CampaignClock.now(),
+                    isShip = false,
+                    groupId = lot.groupId,
+                    carrierEpoch = lot.carrierEpoch,
+                ),
+            )
+        }
+        lotLedger.closeByKind(fleetId, FundingKind.PREPAID_MONTHLY)
+        lotLedger.closeByKind(fleetId, FundingKind.LEGACY_ACCOUNT)
+        lotLedger.closeByKind(fleetId, FundingKind.LEGACY_CASH)
+        stop(fleetId, StopReason.FLEET_LOST)
+    }
+
+    /**
+     * Nexerelin `disband()` already copied cargo to the player fleet: never book a total loss or duplicate cargo.
+     * Prepaid lots leave automatic accounting as an asset transfer to the player; legacy account lots settle owed principal.
+     */
+    fun settleNexDisbanded(fleetId: String) {
+        val agent = agents[fleetId] ?: return
+        for (lot in lotLedger.closeByKind(fleetId, FundingKind.PREPAID_MONTHLY)) {
+            log.info("Nex disband transferred prepaid lot ${lot.orderId} ${lot.commodityId} x${lot.qtyOpen} to player (no loss booked).")
+        }
+        val legacyOwed = lotLedger.closeByKind(fleetId, FundingKind.LEGACY_ACCOUNT).sumOf { it.costOpen }
+        if (legacyOwed > 0L) runtime().ledger.recordLegacyAccountLoss(fleetId, legacyOwed)
+        lotLedger.closeByKind(fleetId, FundingKind.LEGACY_CASH)
+        if (!agent.usesLotLedger && agent.legacyCostOnAccount && agent.cargoCost > 0f) {
+            runtime().ledger.recordLegacyAccountLoss(fleetId, Math.round(agent.cargoCost).toLong())
+        }
+        stop(fleetId, StopReason.TASK_REPLACED)
+    }
+
+    /** Same group id rebuilt a brand-new entity: stop the old agent without reviving old lots onto the new fleet. */
+    fun settleEntityReplaced(fleetId: String, incidentId: String, combatLedger: CombatIncidentLedger) {
+        if (!agents.containsKey(fleetId)) return
+        settleConfirmedDestroyed(fleetId, incidentId, combatLedger)
+    }
+
+    /** Unknown disappearance outlasted the 2-day grace window: release commitments and stop the agent cleanly. */
+    fun settleMissingExpired(fleetId: String, incidentId: String, combatLedger: CombatIncidentLedger) {
+        if (!agents.containsKey(fleetId)) return
+        val agent = agents[fleetId]!!
+        log.warn("Auto-trade fleet $fleetId remained missing past grace window (incident=$incidentId); stopping without duplicate write-off.")
+        val message = MessageIntel(Text.get("combat.notify.missingExpiredTitle"), Misc.getNegativeHighlightColor())
+        Text.line(message, "combat.notify.missingExpired", listOf((intels[fleetId]?.fleetName ?: fleetId) to Misc.getHighlightColor()))
+        message.icon = TradeNotifications.ICON
+        message.sound = "ui_intel_log_update"
+        Text.notify(message, null)
+        // Legacy account balances still settle once when the fleet is gone.
+        if (agent.usesLotLedger) {
+            for (lot in lotLedger.closeByKind(fleetId, FundingKind.LEGACY_ACCOUNT)) {
+                if (combatLedger.claimWriteOff(incidentId, "${lot.orderId}:${lot.legSerial}:expired")) {
+                    runtime().ledger.recordLegacyAccountLoss(fleetId, lot.costOpen)
+                }
+            }
+            lotLedger.closeByKind(fleetId, FundingKind.LEGACY_CASH)
+        }
+        stop(fleetId, StopReason.FLEET_LOST)
     }
 
     private fun notifyPaused(fleetName: String, reason: String) {

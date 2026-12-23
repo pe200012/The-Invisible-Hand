@@ -11,6 +11,7 @@ import theinvisiblehand.config.ModSettings
 import theinvisiblehand.dispatch.LootDispatchCampaignPlugin
 import theinvisiblehand.dispatch.LootDispatchIntel
 import theinvisiblehand.dispatch.LootDispatchManager
+import theinvisiblehand.game.CombatReconciler
 import theinvisiblehand.game.Economy
 import theinvisiblehand.game.IntelEnding
 import theinvisiblehand.game.StarsectorTradeMarkets
@@ -39,6 +40,7 @@ class InvisibleHandModPlugin : BaseModPlugin() {
         LootDispatchManager.install()
         ProcurementManager.install()
         TransferManager.install()
+        CombatReconciler.install()
         Global.getSector().registerPlugin(LootDispatchCampaignPlugin())
         IntelEnding.resume(AutoTradeIntel::class.java)
         IntelEnding.resume(LootDispatchIntel::class.java)
@@ -48,6 +50,7 @@ class InvisibleHandModPlugin : BaseModPlugin() {
         AutoTradeManager.get().migrateLegacyLotsIfNeeded()
         AutoTradeManager.get().ensureOperatingFeeStartPeriod(newGame)
         TradeReport.recomputeOperatingFee()
+        CombatReconciler.get().ensureListenersOnLoad()
         grantLootDispatchAbility()
     }
 
