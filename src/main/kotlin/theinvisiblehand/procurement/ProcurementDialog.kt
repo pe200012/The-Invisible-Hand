@@ -20,6 +20,8 @@ import theinvisiblehand.core.procurement.Delivery
 import theinvisiblehand.core.procurement.OrderLine
 import theinvisiblehand.core.procurement.OrderStage
 import theinvisiblehand.core.procurement.PlannedRoute
+import theinvisiblehand.core.procurement.WishQueryBudget
+import theinvisiblehand.core.procurement.WishState
 import theinvisiblehand.dispatch.DispatchPricing
 import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.CargoRules
@@ -44,7 +46,10 @@ class ProcurementDialog(
     private val done: () -> Unit = back,
 ) : InteractionDialogPlugin {
 
-    private enum class Option { GOODS, DESTINATION, CONFIRM, BACK, MENU, TO_PLAYER, TO_NEAREST, TO_PICK, CANCEL_ORDER, HANDOVER }
+    private enum class Option {
+        GOODS, DESTINATION, CONFIRM, BACK, MENU, TO_PLAYER, TO_NEAREST, TO_PICK, CANCEL_ORDER, HANDOVER,
+        WISHES, WISH_CREATE_FROM_CART,
+    }
 
     private lateinit var dialog: InteractionDialogAPI
     private val manager get() = ProcurementManager.get()
@@ -107,6 +112,8 @@ class ProcurementDialog(
                 dialog.plugin = handover
                 handover.init(dialog)
             }
+            Option.WISHES -> showWishes()
+            Option.WISH_CREATE_FROM_CART -> createWishesFromCart()
             Option.BACK -> {
                 // An order put together and left waits for the player's return.
                 if (manager.orderOf(fleet.id) == null) {
@@ -114,6 +121,16 @@ class ProcurementDialog(
                     manager.keepDraft(fleet.id, draft)
                 }
                 back()
+            }
+            else -> {
+                val key = optionData as? String
+                if (key != null && key.startsWith(WISH_CANCEL_DATA_PREFIX)) {
+                    val wishId = key.removePrefix(WISH_CANCEL_DATA_PREFIX)
+                    if (manager.cancelWish(wishId)) {
+                        dialog.textPanel.addPara(Text.get("proc.wish.cancelled"))
+                    }
+                    showWishes()
+                }
             }
         }
     }
@@ -137,6 +154,10 @@ class ProcurementDialog(
         options.addOptionTooltipAppender(Option.CONFIRM) { info, _ -> receipt(info, problems) }
         if (problems.isNotEmpty()) options.setEnabled(Option.CONFIRM, false)
         options.setShortcut(Option.CONFIRM, Keyboard.KEY_RETURN, false, false, false, false)
+
+        val activeCount = manager.activeWishes().size
+        val wishLabel = if (activeCount > 0) Text.format("proc.wish.option.openCount", activeCount) else Text.get("proc.wish.option.open")
+        options.addOption(wishLabel, Option.WISHES, Text.get("proc.wish.option.openTip"))
 
         options.addOption(Text.get("proc.dialog.option.back"), Option.BACK)
         options.setShortcut(Option.BACK, Keyboard.KEY_ESCAPE, false, false, false, true)
@@ -174,7 +195,7 @@ class ProcurementDialog(
         val info = dialog.textPanel.beginTooltip()
         info.addPara(Text.get("proc.dialog.cartTitle"), Misc.getHighlightColor(), 0f)
         for ((lineId, quantity) in lines.take(CART_LINES)) {
-            val name = stock.goods[lineId]?.name ?: stock.ships[lineId]?.let { Stock.shipName(it.member) } ?: continue
+            val name = stock.goods[lineId]?.name ?: stock.ships[lineId]?.name ?: continue
             Text.para(info, 2f, "proc.dialog.cartLine", name, Misc.getWithDGS(quantity.toFloat()))
         }
         if (lines.size > CART_LINES) Text.para(info, 2f, "proc.dialog.cartMore", lines.size - CART_LINES)
@@ -198,8 +219,8 @@ class ProcurementDialog(
             when {
                 goods != null -> OrderLine(lineId, goods.key.kind, goods.key.id, goods.key.data, goods.name, quantity, quote, null, 0f)
                 ship != null -> OrderLine(
-                    lineId, null, ship.member.id, ship.member.hullSpec.baseHullId, Stock.shipName(ship.member), 1, quote, ship.marketId,
-                    ship.member.fuelUse,
+                    lineId, null, ship.memberId, ship.baseHullId, ship.name, 1, quote, ship.marketId,
+                    ship.fuelPerLy,
                 )
                 else -> null
             }
@@ -428,8 +449,90 @@ class ProcurementDialog(
                 Option.CANCEL_ORDER, Text.get("proc.intel.cancelConfirm"), Text.get("proc.dialog.option.cancelYes"), Text.get("proc.dialog.option.back"),
             )
         }
+        options.addOption(Text.get("proc.wish.option.open"), Option.WISHES, Text.get("proc.wish.option.openTip"))
         options.addOption(Text.get("proc.dialog.option.back"), Option.BACK)
         options.setShortcut(Option.BACK, Keyboard.KEY_ESCAPE, false, false, false, true)
+    }
+
+    private fun showWishes() {
+        val text = dialog.textPanel
+        val options = dialog.optionPanel
+        options.clearOptions()
+        val now = CampaignClock.now()
+        val interval = ModSettings.current.procurement.wishIntervalDays
+        val waitDays = manager.wishBudget().remainingDays(now, interval)
+        if (waitDays > 0f) {
+            Text.para(text, "proc.wish.pollIn", Counts.days(waitDays))
+        } else {
+            text.addPara(Text.get("proc.wish.pollReady"), Misc.getGrayColor())
+        }
+        val list = manager.wishes()
+        if (list.isEmpty()) {
+            text.addPara(Text.get("proc.wish.none"), Misc.getGrayColor())
+        } else {
+            for (w in list.take(CART_LINES)) {
+                val stateText = Text.get("proc.wish.state.${w.state.name}")
+                val priceText = if (w.maxAllInPrice > 0f) Text.credits(w.maxAllInPrice) else Text.get("proc.wish.noCap")
+                val expDays = ((w.expiresAt - now).coerceAtLeast(0L).toDouble() / WishQueryBudget.MS_PER_DAY).toFloat()
+                Text.para(text, "proc.wish.line", w.displayName, w.boughtOrCommitted, w.quantity, priceText, stateText, Counts.days(expDays))
+                if (w.state == WishState.ACTIVE) {
+                    options.addOption(Text.format("proc.wish.option.cancel", w.displayName), WISH_CANCEL_DATA_PREFIX + w.id)
+                }
+            }
+        }
+        if (!cart.isEmpty()) {
+            options.addOption(Text.get("proc.wish.option.createFromCart"), Option.WISH_CREATE_FROM_CART, Text.get("proc.wish.option.createFromCartTip"))
+        }
+        options.addOption(Text.get("proc.dialog.option.back"), Option.MENU)
+        options.setShortcut(Option.MENU, Keyboard.KEY_ESCAPE, false, false, false, true)
+    }
+
+    private fun createWishesFromCart() {
+        val stock = listing?.catalog(allowBlackMarkets) ?: return showWishes()
+        val tolerance = ModSettings.current.procurement.priceTolerance
+        var created = 0
+        for ((lineId, qty) in cart.lines()) {
+            val goods = stock.goods[lineId]
+            val ship = stock.ships[lineId]
+            val unitPrice = stock.entries.firstOrNull { it.lineId == lineId }?.unitPrice ?: 0f
+            val cap = if (unitPrice > 0f) unitPrice * (1f + tolerance) else 0f
+            when {
+                goods != null -> {
+                    manager.addWish(
+                        fleetId = fleet.id,
+                        kind = goods.key.kind,
+                        specIdOrBaseHull = goods.key.id,
+                        data = goods.key.data,
+                        displayName = goods.name,
+                        maxDMods = -1,
+                        quantity = qty,
+                        maxAllInPrice = cap,
+                        allowBlackMarkets = allowBlackMarkets,
+                        delivery = delivery,
+                        storageMarketId = storageMarketId,
+                    )
+                    created++
+                }
+                ship != null -> {
+                    manager.addWish(
+                        fleetId = fleet.id,
+                        kind = null,
+                        specIdOrBaseHull = ship.baseHullId,
+                        data = null,
+                        displayName = ship.name,
+                        maxDMods = ship.dMods,
+                        quantity = 1,
+                        maxAllInPrice = cap,
+                        allowBlackMarkets = allowBlackMarkets,
+                        delivery = delivery,
+                        storageMarketId = storageMarketId,
+                    )
+                    created++
+                }
+            }
+        }
+        if (created > 0) Text.para(dialog.textPanel, "proc.wish.created", created)
+        showWishes()
     }
 
     private fun showBackOnly() {
@@ -452,5 +555,6 @@ class ProcurementDialog(
     private companion object {
         const val CART_LINES = 12
         const val STOPS_SHOWN = 8
+        const val WISH_CANCEL_DATA_PREFIX = "tih_wish_cancel:"
     }
 }

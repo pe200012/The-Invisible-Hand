@@ -22,7 +22,9 @@ import theinvisiblehand.core.procurement.Catalog
 import theinvisiblehand.core.procurement.CatalogEntry
 import theinvisiblehand.core.procurement.CatalogSort
 import theinvisiblehand.core.procurement.CatalogTab
+import theinvisiblehand.core.procurement.ChannelSnapshot
 import theinvisiblehand.dispatch.DispatchText
+import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.PlayerTreasury
 import theinvisiblehand.text.Text
@@ -248,7 +250,7 @@ class ProcurementWindow(
 
         val icon = row.createUIElement(ICON_SIZE, ROW_HEIGHT, false)
         icon.setForceProcessInput(true) // or the game's own hover card never shows
-        if (ship != null) {
+        if (ship != null && ship.member != null) {
             icon.addShipList(1, 1, ICON_SIZE, Misc.getBasePlayerColor(), listOf(ship.member), 0f)
         } else if (goods != null) {
             val stack = goods.sample.stacksCopy.firstOrNull()
@@ -279,7 +281,16 @@ class ProcurementWindow(
             goods != null && goods.offers.all { it.blackMarket } -> Text.format("proc.window.blackOnly", detail)
             else -> detail
         }
-        text.addPara(source, Misc.getGrayColor(), 2f)
+        val intelSeenAt = ship?.seenAt ?: goods?.seenAt ?: -1L
+        val intelStale = ship?.stale ?: goods?.stale ?: false
+        val lineText = if (intelSeenAt >= 0L) {
+            val age = Counts.days(((CampaignClock.now() - intelSeenAt).coerceAtLeast(0L).toDouble() / ChannelSnapshot.MS_PER_DAY).toFloat())
+            val tag = if (intelStale) Text.format("proc.intel.stale", age) else Text.format("proc.intel.seenAgo", age)
+            Text.format("proc.window.intelSuffix", source, tag)
+        } else {
+            source
+        }
+        text.addPara(lineText, Misc.getGrayColor(), 2f)
         row.addUIElement(text).inTL(ICON_SIZE + GAP + TEXT_INDENT, 0f)
 
         val actions = row.createUIElement(actionsWidth, ROW_HEIGHT, false)

@@ -61,7 +61,10 @@
   # --- Procurement ---
   "procurement": {
     "priceTolerancePercent": 10,
-    "detourCostPerDay": 1000
+    "detourCostPerDay": 1000,
+    "intelFreshDays": 7,
+    "wishIntervalDays": 3,
+    "wishExpiryDays": 30
   },
 
   # --- Route search ---

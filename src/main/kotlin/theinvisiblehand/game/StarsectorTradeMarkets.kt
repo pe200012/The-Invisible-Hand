@@ -333,6 +333,10 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
             var unknown = false
             receipts.forEach { receipt ->
                 val result = TradeBooks.report(receipt, origin)
+                if (GameMode.isExtended() && result != TradeBooks.ReportResult.PLUGIN_FAILED) {
+                    // Only capture the exact submarket this fleet physically traded at; never unlock military/black markets.
+                    runCatching { theinvisiblehand.procurement.ProcurementManager.get().recordFleetDock(market, receipt.submarket) }
+                }
                 val venueName = if (receipt.submarket.plugin is BlackMarketPlugin) "black" else "open"
                 val net = Math.round(receipt.creditValue)
                 if (result == TradeBooks.ReportResult.PLUGIN_FAILED) {

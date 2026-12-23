@@ -64,6 +64,12 @@ data class ProcurementSettings(
     val priceTolerance: Float,
     /** Credits a day of travel counts as when the planner weighs a cheaper market against a nearer one. */
     val detourCostPerDay: Float,
+    /** Days a rare-item channel snapshot stays marked fresh in Extended Mode. */
+    val intelFreshDays: Float = 7f,
+    /** Days between player-wide rotating wishlist contact polls (up to 5 channels per poll). */
+    val wishIntervalDays: Float = 3f,
+    /** Default expiration window (days) for newly created procurement wishes. */
+    val wishExpiryDays: Float = 30f,
 )
 
 data class DispatchSettings(
@@ -233,6 +239,9 @@ data class TIHSettings(
                 procurement = ProcurementSettings(
                     priceTolerance = (s[D.PROCUREMENT_PRICE_TOLERANCE_PERCENT] / 100.0).toFloat(),
                     detourCostPerDay = s[D.PROCUREMENT_DETOUR_COST_PER_DAY].toFloat(),
+                    intelFreshDays = s[D.PROCUREMENT_INTEL_FRESH_DAYS].toFloat(),
+                    wishIntervalDays = s[D.PROCUREMENT_WISH_INTERVAL_DAYS].toFloat(),
+                    wishExpiryDays = s[D.PROCUREMENT_WISH_EXPIRY_DAYS].toFloat(),
                 ),
                 behavior = BehaviorSettings(
                     payTariffs = s[D.PAY_TARIFFS],

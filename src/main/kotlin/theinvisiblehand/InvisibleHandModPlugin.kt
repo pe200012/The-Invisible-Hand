@@ -16,6 +16,7 @@ import theinvisiblehand.game.Economy
 import theinvisiblehand.game.IntelEnding
 import theinvisiblehand.game.StarsectorTradeMarkets
 import theinvisiblehand.migration.SaveMigrationV1
+import theinvisiblehand.procurement.PortVisitListener
 import theinvisiblehand.procurement.ProcurementIntel
 import theinvisiblehand.procurement.ProcurementManager
 import theinvisiblehand.transfer.TransferIntel
@@ -51,6 +52,9 @@ class InvisibleHandModPlugin : BaseModPlugin() {
         AutoTradeManager.get().ensureOperatingFeeStartPeriod(newGame)
         TradeReport.recomputeOperatingFee()
         CombatReconciler.get().ensureListenersOnLoad()
+        if (!Global.getSector().listenerManager.hasListenerOfClass(PortVisitListener::class.java)) {
+            Global.getSector().listenerManager.addListener(PortVisitListener())
+        }
         grantLootDispatchAbility()
     }
 

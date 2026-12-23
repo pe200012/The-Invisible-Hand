@@ -6,7 +6,8 @@ theinvisiblehand.autotrade.AutoTradeIntel: fleetId fleetName stopReasonKey
 theinvisiblehand.AutoTradeTask: tradeActionText +orderId +assignmentEpoch
 theinvisiblehand.dispatch.LootHaulTask: actionText previousTask +orderId +assignmentEpoch
 theinvisiblehand.dispatch.LootDispatchIntel: recordId endKey destination +result
-theinvisiblehand.procurement.ProcurementManager: orders
+theinvisiblehand.procurement.ProcurementManager: orders +portIntel +wishes +wishBudget
+theinvisiblehand.procurement.PortVisitListener:
 theinvisiblehand.procurement.ProcurementTask: actionText previousTask +orderId +assignmentEpoch
 theinvisiblehand.procurement.ProcurementIntel: orderId fleetName endKey result
 theinvisiblehand.procurement.TowedShips: holds +records

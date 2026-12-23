@@ -7,7 +7,12 @@ import theinvisiblehand.core.autotrade.LotLedger
 import theinvisiblehand.core.combat.CombatIncidentLedger
 import theinvisiblehand.core.dispatch.DispatchRecord
 import theinvisiblehand.core.logistics.TowDisposition
+import theinvisiblehand.core.procurement.IntelSource
+import theinvisiblehand.core.procurement.PortIntelStore
 import theinvisiblehand.core.procurement.ProcurementOrder
+import theinvisiblehand.core.procurement.ProcurementWish
+import theinvisiblehand.core.procurement.WishQueryBudget
+import theinvisiblehand.core.procurement.WishState
 import theinvisiblehand.core.transfer.StandingTransfer
 import theinvisiblehand.core.transfer.TransferOrder
 import theinvisiblehand.testing.PersistenceContract
@@ -19,9 +24,23 @@ class PersistenceContractTest {
     @Test
     fun `core classes stored in saves match persisted-classes txt`() {
         val contract = PersistenceContract(
-            // The game layer stores these (AutoTradeManager.agents, LootDispatchManager.records, ProcurementManager.orders,
+            // The game layer stores these (AutoTradeManager.agents, LootDispatchManager.records, ProcurementManager.orders/portIntel/wishes/wishBudget,
             // TransferManager.orders).
-            roots = listOf(AutoTradeAgent::class.java, LotLedger::class.java, CombatIncidentLedger::class.java, DispatchRecord::class.java, ProcurementOrder::class.java, TransferOrder::class.java, StandingTransfer::class.java, TowDisposition::class.java),
+            roots = listOf(
+                AutoTradeAgent::class.java,
+                LotLedger::class.java,
+                CombatIncidentLedger::class.java,
+                DispatchRecord::class.java,
+                ProcurementOrder::class.java,
+                PortIntelStore::class.java,
+                IntelSource::class.java,
+                ProcurementWish::class.java,
+                WishState::class.java,
+                WishQueryBudget::class.java,
+                TransferOrder::class.java,
+                StandingTransfer::class.java,
+                TowDisposition::class.java,
+            ),
             owns = { it.name.startsWith("theinvisiblehand.core.") },
             snapshot = File(root, "core/src/test/resources/persisted-classes.txt"),
         )

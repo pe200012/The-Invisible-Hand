@@ -31,17 +31,25 @@ import theinvisiblehand.core.logistics.HandoverRules
 import theinvisiblehand.core.logistics.PendingIntentKind
 import theinvisiblehand.core.logistics.TowDisposition
 import theinvisiblehand.core.time.NEVER
+import theinvisiblehand.core.procurement.ChannelSnapshot
 import theinvisiblehand.core.procurement.Delivery
+import theinvisiblehand.core.procurement.IntelSource
 import theinvisiblehand.core.procurement.OrderLine
 import theinvisiblehand.core.procurement.OrderStage
 import theinvisiblehand.core.procurement.PlannedPurchase
 import theinvisiblehand.core.procurement.PlannedRoute
+import theinvisiblehand.core.procurement.PortIntelStore
 import theinvisiblehand.core.procurement.ProcurementOrder
+import theinvisiblehand.core.procurement.ProcurementWish
 import theinvisiblehand.core.procurement.PurchasePlanner
+import theinvisiblehand.core.procurement.RareQuote
 import theinvisiblehand.core.procurement.Shortfall
 import theinvisiblehand.core.procurement.Stop
 import theinvisiblehand.core.procurement.TravelTimes
 import theinvisiblehand.core.procurement.Want
+import theinvisiblehand.core.procurement.WishQueryBudget
+import theinvisiblehand.core.procurement.WishState
+import theinvisiblehand.core.procurement.WishlistRules
 import theinvisiblehand.core.trade.TravelScale
 import theinvisiblehand.dispatch.DispatchPricing
 import theinvisiblehand.game.CampaignClock
@@ -77,6 +85,15 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
 
     private var orders: LinkedHashMap<String, ProcurementOrder> = LinkedHashMap()
 
+    /** Rare-item channel snapshots captured from real visits, fleet docks, and wishlist polls. */
+    private var portIntel: PortIntelStore = PortIntelStore()
+
+    /** Finite-quantity procurement wishes managed under the player-wide [wishBudget]. */
+    private var wishes: LinkedHashMap<String, ProcurementWish> = LinkedHashMap()
+
+    /** Player-wide rotating query budget shared across all wishes, fleets and black-market toggles. */
+    private var wishBudget: WishQueryBudget = WishQueryBudget()
+
     @Transient
     private var interval: IntervalUtil? = null
 
@@ -96,6 +113,183 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
     fun orderOf(fleetId: String): ProcurementOrder? = orders.values.firstOrNull { it.fleetId == fleetId }
 
     fun allOrders(): Collection<ProcurementOrder> = orders.values
+
+    fun portIntel(): PortIntelStore = portIntel
+
+    fun wishes(): List<ProcurementWish> = wishes.values.toList()
+
+    fun activeWishes(): List<ProcurementWish> = wishes.values.filter { it.state == WishState.ACTIVE }
+
+    fun wish(id: String?): ProcurementWish? = id?.let { wishes[it] }
+
+    fun wishBudget(): WishQueryBudget = wishBudget
+
+    /** Records rare-item snapshots for every currently accessible submarket on a real player dock visit. */
+    fun recordPlayerVisit(market: MarketAPI) {
+        if (!GameMode.isExtended()) return
+        if (!Markets.isTradeable(market, Global.getSector().playerFaction)) {
+            portIntel.invalidateMarket(market.id)
+            return
+        }
+        val now = CampaignClock.now()
+        for (sub in market.submarketsCopy) {
+            val snap = Stock.captureChannelSnapshot(market, sub, IntelSource.PLAYER_VISIT, now)
+            if (snap != null) {
+                portIntel.record(snap)
+            } else {
+                portIntel.invalidate(market.id, sub.specId)
+            }
+        }
+    }
+
+    /** Records a rare-item snapshot only for the specific submarket a player STG physically docked/traded at. */
+    fun recordFleetDock(market: MarketAPI, sub: SubmarketAPI) {
+        if (!GameMode.isExtended()) return
+        val snap = Stock.captureChannelSnapshot(market, sub, IntelSource.FLEET_DOCK, CampaignClock.now())
+        if (snap != null) {
+            portIntel.record(snap)
+        } else {
+            portIntel.invalidate(market.id, sub.specId)
+        }
+    }
+
+    /** Creates a finite-quantity procurement wish expiring after `procurement.wishExpiryDays`. */
+    fun addWish(
+        fleetId: String,
+        kind: theinvisiblehand.core.dispatch.CargoKind?,
+        specIdOrBaseHull: String,
+        data: String?,
+        displayName: String,
+        maxDMods: Int,
+        quantity: Int,
+        maxAllInPrice: Float,
+        allowBlackMarkets: Boolean,
+        delivery: Delivery,
+        storageMarketId: String?,
+    ): ProcurementWish {
+        val now = CampaignClock.now()
+        val expiryDays = ModSettings.current.procurement.wishExpiryDays
+        val expiresAt = now + (expiryDays.toDouble() * WishQueryBudget.MS_PER_DAY).toLong()
+        val wish = ProcurementWish(
+            id = "tih_wish_${Misc.genUID()}",
+            fleetId = fleetId,
+            kind = kind,
+            specIdOrBaseHull = specIdOrBaseHull,
+            data = data,
+            displayName = displayName,
+            maxDMods = maxDMods,
+            quantity = quantity.coerceAtLeast(1),
+            maxAllInPrice = maxAllInPrice.coerceAtLeast(0f),
+            allowBlackMarkets = allowBlackMarkets,
+            delivery = delivery,
+            storageMarketId = storageMarketId,
+            createdAt = now,
+            expiresAt = expiresAt,
+        )
+        wishes[wish.id] = wish
+        return wish
+    }
+
+    /**
+     * Cancels an unfulfilled wish. Intentionally does NOT cancel any in-flight procurement order
+     * that may already have purchased items for this wish.
+     */
+    fun cancelWish(wishId: String): Boolean = wishes[wishId]?.cancel() == true
+
+    /** Collects ship member IDs already locked by active orders or towed-ship ownership. */
+    fun lockedShipMemberIds(): Set<String> {
+        val locked = HashSet<String>()
+        for (order in orders.values) {
+            for (line in order.lines) if (line.isShip && line.open > 0) locked += line.itemId
+            locked += order.towedShipIds
+        }
+        val towed = TowedShips.get()
+        for (orderId in towed.heldOrderIds()) {
+            for (member in towed.ships(orderId)) locked += member.id
+        }
+        return locked
+    }
+
+    /**
+     * Polls up to 5 eligible channels per `procurement.wishIntervalDays` using the global rotating
+     * [wishBudget] cursor. Selects channels BEFORE inspecting any shelves, refreshes only due polled
+     * channels, updates [portIntel], and spawns finite sub-orders for matching wishes.
+     */
+    fun pollWishesIfDue() {
+        val now = CampaignClock.now()
+        for (w in wishes.values) w.markExpiredIfDue(now)
+        val active = wishes.values.filter { it.state == WishState.ACTIVE }
+        if (active.isEmpty()) return
+        val intervalDays = ModSettings.current.procurement.wishIntervalDays
+        if (!wishBudget.isDue(now, intervalDays)) return
+        val allowAnyBlack = active.any { it.allowBlackMarkets }
+        val eligible = Stock.eligibleWishChannels(allowAnyBlack)
+        val batch = wishBudget.selectNextBatch(eligible, now, intervalDays, WishQueryBudget.DEFAULT_BATCH_SIZE)
+        if (batch.isEmpty()) return
+        val freshQuotes = ArrayList<Pair<ChannelSnapshot, RareQuote>>()
+        for ((marketId, submarketId) in batch) {
+            val market = Markets.byId(marketId) ?: continue
+            val sub = market.getSubmarket(submarketId) ?: continue
+            Stock.refreshIfDue(sub)
+            val snap = Stock.captureChannelSnapshot(market, sub, IntelSource.WISH_CONTACT, now)
+            if (snap != null) {
+                portIntel.record(snap)
+                for (q in snap.quotes) freshQuotes += snap to q
+            } else {
+                portIntel.invalidate(marketId, submarketId)
+            }
+        }
+        if (freshQuotes.isEmpty()) return
+        val locked = lockedShipMemberIds().toMutableSet()
+        for (wish in active) {
+            val fleet = Fleets.byId(wish.fleetId) ?: continue
+            if (!WishlistRules.canSpawnOrder(wish, now, Logistics.isFree(fleet))) continue
+            val candidates = freshQuotes
+                .filter { (snap, q) ->
+                    val market = Markets.byId(snap.marketId) ?: return@filter false
+                    val sub = market.getSubmarket(snap.submarketId) ?: return@filter false
+                    Stock.validSnapshot(market, sub, portIntel) != null && (!q.blackMarket || wish.allowBlackMarkets)
+                }
+                .map { it.second }
+            val hit = WishlistRules.pickBestMatch(wish, candidates, locked) ?: continue
+            if (hit.isShip && !WishlistRules.claimMemberId(hit.itemId, locked)) continue
+            val targetQty = if (wish.isShip) 1 else minOf(wish.remaining, hit.quantity)
+            if (targetQty <= 0) continue
+            val estTotal = hit.unitPrice * targetQty
+            val fee = if (wish.delivery == Delivery.PLAYER) CommLinks.handoverQuote(fleet).fee else 0L
+            if (PlayerTreasury.credits() < estTotal + fee.toFloat()) {
+                if (hit.isShip) locked.remove(hit.itemId)
+                continue
+            }
+            val line = if (wish.isShip) {
+                OrderLine(hit.lineId, null, hit.itemId, hit.data, hit.name, 1, hit.unitPrice, freshQuotes.first { it.second === hit }.first.marketId, hit.fuelPerLy)
+            } else {
+                OrderLine(hit.lineId, hit.kind, hit.itemId, hit.data, hit.name, targetQty, hit.unitPrice, null, 0f)
+            }
+            val route = plan(fleet, listOf(line), wish.delivery, wish.storageMarketId, wish.allowBlackMarkets)
+            if (route.isEmpty) {
+                if (hit.isShip) locked.remove(hit.itemId)
+                continue
+            }
+            val order = place(fleet, listOf(line), route, wish.delivery, wish.storageMarketId, wish.allowBlackMarkets, handoverFee = fee)
+            if (order == null) {
+                if (hit.isShip) locked.remove(hit.itemId)
+                continue
+            }
+            val plannedQty = route.stops.flatMap { it.purchases }.sumOf { it.quantity }.coerceAtMost(targetQty)
+            wish.commit(plannedQty, order.id)
+        }
+    }
+
+    private fun settleWishForEndedOrder(order: ProcurementOrder) {
+        val now = CampaignClock.now()
+        for (wish in wishes.values) {
+            if (wish.activeOrderId != order.id) continue
+            val bought = order.lines.sumOf { it.bought }
+            val reserved = order.lines.sumOf { it.wanted }
+            wish.settleSubOrder(order.id, bought, reserved, now)
+        }
+    }
 
     private fun dutyModeOf(order: ProcurementOrder): DutyMode =
         if (order.unshieldedContract && order.insurancePaid == 0L) DutyMode.UNSHIELDED else DutyMode.SHIELDED
@@ -312,6 +506,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         val tick = interval ?: IntervalUtil(TICK_MIN_DAYS, TICK_MAX_DAYS).also { interval = it }
         tick.advance(Misc.getDays(amount))
         if (!tick.intervalElapsed()) return
+        runCatching { pollWishesIfDue() }.onFailure { log.error("Wishlist poll failed", it) }
         for (order in orders.values.toList()) {
             try {
                 step(order)
@@ -643,7 +838,12 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         }
         var reportFailed = false
         for (receipt in receipts.values) {
-            if (report(market, receipt) == TradeBooks.ReportResult.PLUGIN_FAILED) reportFailed = true
+            val res = report(market, receipt)
+            if (res == TradeBooks.ReportResult.PLUGIN_FAILED) {
+                reportFailed = true
+            } else if (GameMode.isExtended()) {
+                recordFleetDock(market, receipt.sub)
+            }
         }
         if (reportFailed) {
             order.pausedReason = "external_unknown:buy:${market.id}"
@@ -769,7 +969,9 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         val pick = if (listedWhy == null) {
             listedHere
         } else if (listedWhy == Shortfall.SOLD_OUT) {
-            val picked = order.lines.filter { it.isShip && it !== line }.map { it.itemId }.toSet()
+            val picked = order.lines.filter { it.isShip && it !== line }.map { it.itemId }.toSet() +
+            orders.values.filter { it.id != order.id }.flatMap { o -> o.lines.filter { it.isShip && it.open > 0 }.map { it.itemId } + o.towedShipIds } +
+            TowedShips.get().heldOrderIds().flatMap { oid -> TowedShips.get().ships(oid).map { it.id } }
             // Only a replan can establish that no legal replacement is available elsewhere.
             sellers.filter { !it.blackMarket || (purchase.replacement && purchase.blackMarket) }
                 .mapNotNull { sub -> Stock.replacement(sub, line, picked)?.let { (member, price) -> Triple(sub, member, price) } }
@@ -914,6 +1116,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
 
     private fun end(order: ProcurementOrder, key: String) {
         orders.remove(order.id)
+        settleWishForEndedOrder(order)
         Hauls.markForPlayer(Fleets.byId(order.fleetId), false)
         ProcurementIntel.end(order, key)
     }
@@ -1133,6 +1336,9 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
     @Suppress("SENSELESS_COMPARISON")
     private fun readResolve(): Any {
         if (orders == null) orders = LinkedHashMap()
+        if (portIntel == null) portIntel = PortIntelStore()
+        if (wishes == null) wishes = LinkedHashMap()
+        if (wishBudget == null) wishBudget = WishQueryBudget()
         return this
     }
 

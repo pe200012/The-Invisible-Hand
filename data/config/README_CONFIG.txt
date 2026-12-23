@@ -133,6 +133,15 @@ procurement.priceTolerancePercent  (default: 10)
 procurement.detourCostPerDay  (default: 1000)
   Detour Cost per Day: A task group buys at a cheaper market farther away only if that saves at least this many credits for each day it adds to the trip. Lower it to save credits, raise it for faster deliveries.
 
+procurement.intelFreshDays  (default: 7)
+  Rare Intel Freshness (days): Days a rare-item channel snapshot stays marked fresh in Extended Mode before showing as an outdated lead.
+
+procurement.wishIntervalDays  (default: 3)
+  Wishlist Contact Interval (days): Days between player-wide rotating wishlist contact polls (up to 5 eligible channels per poll).
+
+procurement.wishExpiryDays  (default: 30)
+  Wishlist Expiry (days): Default lifetime in days for newly created finite-quantity procurement wishes.
+
 cacheRefreshDays  (default: 1)
   Market Data Refresh (days): How often to estimate stock and check prices, supply and demand for planning. Shorter intervals use more CPU.
 

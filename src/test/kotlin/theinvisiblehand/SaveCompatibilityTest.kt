@@ -577,6 +577,7 @@ class SaveCompatibilityTest {
                 AutoTradeTask::class.java, LootDispatchAbilityPlugin::class.java,
                 LootHaulTask::class.java, LootDispatchIntel::class.java,
                 ProcurementManager::class.java, ProcurementTask::class.java, ProcurementIntel::class.java, TowedShips::class.java,
+                theinvisiblehand.procurement.PortVisitListener::class.java,
                 TransferManager::class.java, TransferTask::class.java, TransferIntel::class.java, StandingTransferIntel::class.java,
                 TIHTradeCoordinator::class.java, TradeRecord::class.java,
                 // The month's income report, which the game saves, holds these.

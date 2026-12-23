@@ -46,3 +46,10 @@ theinvisiblehand.core.combat.CombatLossReceipt: incidentId lotOrLineId orderId c
 theinvisiblehand.core.combat.RecentDefeatWarning: systemId fleetId recordedAt
 theinvisiblehand.core.logistics.PendingOrderIntent: kind version createdAt deliverAt targetMarketId modeName carrierKindName carrierFleetId carrierOriginMarketId priceLimit escortFP escortFee expectedTripCost
 theinvisiblehand.core.logistics.PendingIntentKind = DISPATCH_LAUNCH DISPATCH_REDIRECT DISPATCH_CANCEL ORDER_CANCEL ORDER_REDIRECT_STORAGE
+theinvisiblehand.core.procurement.PortIntelStore: snapshots version
+theinvisiblehand.core.procurement.ChannelSnapshot: marketId submarketId seenAt source factionId requiresCommission blackMarket quotes
+theinvisiblehand.core.procurement.RareQuote: lineId kind itemId data name searchText quantity unitPrice dMods fuelPerLy blackMarket marketName tabName cargoSpace fuelSpace personnelSpace
+theinvisiblehand.core.procurement.IntelSource = PLAYER_VISIT FLEET_DOCK WISH_CONTACT
+theinvisiblehand.core.procurement.ProcurementWish: id fleetId kind specIdOrBaseHull data displayName maxDMods quantity maxAllInPrice allowBlackMarkets delivery storageMarketId createdAt expiresAt boughtOrCommitted activeOrderId state
+theinvisiblehand.core.procurement.WishState = ACTIVE COMPLETED EXPIRED CANCELLED
+theinvisiblehand.core.procurement.WishQueryBudget: lastQueryAt cursorIndex
