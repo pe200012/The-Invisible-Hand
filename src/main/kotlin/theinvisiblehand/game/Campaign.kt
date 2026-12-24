@@ -7,11 +7,15 @@ import com.fs.starfarer.api.campaign.FactionAPI
 import com.fs.starfarer.api.campaign.FleetAssignment
 import com.fs.starfarer.api.campaign.SectorEntityToken
 import com.fs.starfarer.api.campaign.econ.MarketAPI
+import com.fs.starfarer.api.impl.campaign.ids.Conditions
 import com.fs.starfarer.api.impl.campaign.ids.MemFlags
 import com.fs.starfarer.api.impl.campaign.ids.Submarkets
 import com.fs.starfarer.api.impl.campaign.intel.BaseIntelPlugin
 import com.fs.starfarer.api.util.Misc
+import theinvisiblehand.autotrade.AutoTradeManager
 import theinvisiblehand.core.time.GameClock
+import kotlin.math.abs
+import kotlin.math.roundToLong
 
 /** The campaign clock. */
 object CampaignClock : GameClock {
@@ -44,19 +48,55 @@ object IntelEnding {
     }
 }
 
-/** The player fleet's credits. */
+/**
+ * The player fleet's credits, backed by a signed whole-credit [roundingRemainder] stored on
+ * [AutoTradeManager] so Starsector's `float` wallet never under-charges, swallows small refunds,
+ * or rejects affordable payments at balances near/above 2^24 or 100,000,000.
+ */
 object PlayerTreasury {
     private fun wallet() = Global.getSector().playerFleet.cargo.credits
 
-    fun credits(): Float = wallet().get()
+    private fun readRemainder(): Long = runCatching { AutoTradeManager.get().walletRoundingRemainder }.getOrDefault(0L)
+
+    private fun writeRemainder(value: Long) {
+        runCatching { AutoTradeManager.get().walletRoundingRemainder = value }
+    }
+
+    /** Exact logical player balance in whole credits (`round(rawWallet) + roundingRemainder`). */
+    fun creditsLong(): Long {
+        val raw = wallet().get()
+        if (!raw.isFinite()) return 0L
+        return raw.toDouble().roundToLong() + readRemainder()
+    }
+
+    fun credits(): Float = creditsLong().toFloat()
 
     /**
-     * Returns false, and leaves the balance unchanged, when [amount] is non-finite, negative, exceeds
-     * available credits, or fails to produce an actual wallet deduction (e.g. Float precision loss).
+     * Optional withdrawal (forbids overdraft below 0 logical credits). Carries sub-ULP float rounding
+     * deltas into the persistent whole-credit remainder instead of silently under-charging or rejecting.
      */
     fun withdraw(amount: Float): Boolean {
+        if (!amount.isFinite() || amount < 0f) return false
+        if (amount == 0f) return true
+        return withdrawCredits(amount.toDouble().roundToLong())
+    }
+
+    fun withdrawCredits(amount: Long): Boolean {
+        if (amount < 0L) return false
+        if (amount == 0L) return true
         val wallet = wallet()
-        return withdrawFrom(amount, read = { wallet.get() }, subtract = { wallet.subtract(it) }, add = { wallet.add(it) })
+        var rem = readRemainder()
+        val ok = applyWithRemainder(
+            signedDelta = -amount,
+            allowOverdraft = false,
+            read = { wallet.get() },
+            subtract = { wallet.subtract(it) },
+            add = { wallet.add(it) },
+            getRemainder = { rem },
+            setRemainder = { rem = it },
+        )
+        if (ok) writeRemainder(rem)
+        return ok
     }
 
     internal fun withdrawFrom(
@@ -76,22 +116,99 @@ object PlayerTreasury {
         }
         val paid = before - after
         val tol = maxOf(0.5f, amount * 1e-4f)
-        if (paid <= 0f || kotlin.math.abs(paid - amount) > tol) {
+        if (paid <= 0f || abs(paid - amount) > tol) {
             if (paid > 0f) add(paid)
             return false
         }
         return true
     }
 
+    /**
+     * Applies an exact whole-credit [signedDelta] against a `float` wallet while carrying float32
+     * quantization error inside `[getRemainder]/[setRemainder]`. Distinguishes real IEEE-754 rounding
+     * (`<= max(1f, 1.5 * ulp(before))`) from ignored/broken wallet mutations.
+     */
+    internal fun applyWithRemainder(
+        signedDelta: Long,
+        allowOverdraft: Boolean,
+        read: () -> Float,
+        subtract: (Float) -> Unit,
+        add: (Float) -> Unit,
+        getRemainder: () -> Long,
+        setRemainder: (Long) -> Unit,
+    ): Boolean {
+        if (signedDelta == 0L) return true
+        val before = read()
+        if (!before.isFinite()) return false
+        val oldRem = getRemainder()
+        val logicalBefore = before.toDouble().roundToLong() + oldRem
+        if (!allowOverdraft && signedDelta < 0L && logicalBefore + signedDelta < 0L) {
+            return false
+        }
+        val targetNet = signedDelta + oldRem
+        val appliedFloat = targetNet.toFloat()
+        if (!appliedFloat.isFinite()) return false
+        when {
+            targetNet > 0L -> add(appliedFloat)
+            targetNet < 0L -> subtract(-appliedFloat)
+        }
+        val after = read()
+        if (!after.isFinite()) return false
+        val actualRawDelta = (after.toDouble() - before.toDouble()).roundToLong()
+        val expectedRawDelta = appliedFloat.toDouble().roundToLong()
+        val ulp = maxOf(Math.ulp(before), Math.ulp(after))
+        val tol = maxOf(1.0, ulp.toDouble() * 1.5)
+        if (abs((actualRawDelta - expectedRawDelta).toDouble()) > tol) {
+            // Undo unexpected non-rounding delta (e.g., stub rejected mutation).
+            if (actualRawDelta > 0L) subtract(actualRawDelta.toFloat())
+            else if (actualRawDelta < 0L) add((-actualRawDelta).toFloat())
+            return false
+        }
+        setRemainder(targetNet - actualRawDelta)
+        return true
+    }
+
     fun deposit(amount: Float) {
         if (!amount.isFinite() || amount <= 0f) return
-        wallet().add(amount)
+        depositCredits(amount.toDouble().roundToLong())
+    }
+
+    fun depositCredits(amount: Long) {
+        if (amount <= 0L) return
+        val wallet = wallet()
+        var rem = readRemainder()
+        val ok = applyWithRemainder(
+            signedDelta = amount,
+            allowOverdraft = true,
+            read = { wallet.get() },
+            subtract = { wallet.subtract(it) },
+            add = { wallet.add(it) },
+            getRemainder = { rem },
+            setRemainder = { rem = it },
+        )
+        if (ok) writeRemainder(rem)
     }
 
     /** Takes [amount] even when the player has less; the rest becomes debt, as with the monthly upkeep. */
     fun charge(amount: Float) {
         if (!amount.isFinite() || amount <= 0f) return
-        wallet().subtract(amount)
+        chargeCredits(amount.toDouble().roundToLong())
+    }
+
+    fun chargeCredits(amount: Long) {
+        if (amount <= 0L) return
+        val wallet = wallet()
+        var rem = readRemainder()
+        val ok = applyWithRemainder(
+            signedDelta = -amount,
+            allowOverdraft = true,
+            read = { wallet.get() },
+            subtract = { wallet.subtract(it) },
+            add = { wallet.add(it) },
+            getRemainder = { rem },
+            setRemainder = { rem = it },
+        )
+        if (ok) writeRemainder(rem)
     }
 }
 
@@ -149,6 +266,7 @@ object Markets {
             !market.isHidden &&
             market.primaryEntity != null &&
             market.hasSubmarket(Submarkets.SUBMARKET_OPEN) &&
+            !market.hasCondition(Conditions.BLOCKADED) &&
             !faction.isHostileTo(market.faction)
 
     fun byId(id: String?): MarketAPI? = id?.let { Global.getSector().economy.getMarket(it) }

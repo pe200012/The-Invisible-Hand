@@ -74,8 +74,9 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
     fun daysSinceLastBooking(): Float = CampaignClock.daysSinceOrInfinity(lastBookedAt)
 
     /** True while [fleetId] is a task group on its way to a site or with cargo aboard. */
-    fun isCarrying(fleetId: String): Boolean = records.values.any {
-        it.carrier == CarrierKind.TASK_GROUP && it.fleetId == fleetId &&
+    fun isCarrying(fleetId: String, excludeOrderId: String? = null): Boolean = records.values.any {
+        it.id != excludeOrderId &&
+            it.carrier == CarrierKind.TASK_GROUP && it.fleetId == fleetId &&
             (it.stage == DispatchStage.TO_SITE || it.stage == DispatchStage.TRAVELING || it.stage == DispatchStage.DROPPING)
     }
 
@@ -412,8 +413,28 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
      * Switching SELL -> STORE charges full storage freight over the entire trip from pickup to destination
      * (offsetting only already-paid storage freight), preventing near-port mode switches from dodging fees.
      */
+    /**
+     * What it costs to redirect [record] to [market] in [mode].
+     * - Couriers charge burn/storage freight differential (never normal-mode insurance — M05).
+     * - Task groups charge normal-mode route-insurance positive delta when redirecting loaded cargo farther.
+     */
     fun redirectCost(record: DispatchRecord, mode: DispatchMode, market: MarketAPI): Float {
-        if (record.carrier != CarrierKind.COURIER) return 0f
+        if (record.carrier == CarrierKind.TASK_GROUP) {
+            if (!hasCargoAboard(record) || GameMode.isExtended() || record.manifest.isEmpty()) return 0f
+            val fleet = Fleets.byId(record.fleetId) ?: return 0f
+            val load = CargoRules.load(record.manifest)
+            val space = load.cargo + load.fuel + load.personnel
+            val insuredValue = FleetEscort.estimateManifestValue(record.manifest)
+            return FleetEscort.quoteIncremental(
+                fleet = fleet,
+                destEntity = market.primaryEntity,
+                disrupted = FleetEscort.isDisrupted(market),
+                knownHostileThreat = FleetEscort.hasKnownHostileThreat(market, fleet.faction),
+                insuredValue = insuredValue,
+                cargoSpace = space,
+                alreadyPaid = record.insurancePaid,
+            ).toFloat()
+        }
         val fleet = Fleets.byId(record.fleetId) ?: return 0f
         val from = cargoLocation(record) ?: return 0f
         val currentTarget = Markets.byId(record.targetMarketId)?.primaryEntity
@@ -484,13 +505,18 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
             return 0f
         }
         val cost = redirectCost(record, mode, market)
-        if (!PlayerTreasury.withdraw(cost)) return null
-        if (mode == DispatchMode.STORE) {
-            val from = cargoLocation(record)
-            val dist = from?.let { Misc.getDistanceLY(it, market.primaryEntity) } ?: 0f
-            record.siteLy = maxOf(record.siteLy, dist)
+        val costLong = Math.round(cost.toDouble())
+        if (!PlayerTreasury.withdrawCredits(costLong)) return null
+        if (record.carrier == CarrierKind.TASK_GROUP) {
+            record.insurancePaid += costLong
+        } else {
+            if (mode == DispatchMode.STORE) {
+                val from = cargoLocation(record)
+                val dist = from?.let { Misc.getDistanceLY(it, market.primaryEntity) } ?: 0f
+                record.siteLy = maxOf(record.siteLy, dist)
+            }
+            record.prepaid += cost
         }
-        record.prepaid += cost
         record.mode = mode
         record.targetMarketId = market.id
         return cost
@@ -934,8 +960,18 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
     }
 
     private fun sell(record: DispatchRecord, fleet: CampaignFleetAPI) {
-        val market = Markets.byId(record.targetMarketId)?.takeIf { Markets.isTradeable(it, Global.getSector().playerFaction) }
-            ?: return reroute(record, fleet, afterSale = false)
+        val candidate = Markets.byId(record.targetMarketId)
+        val block = theinvisiblehand.core.logistics.FleetDutyRules.preFlightBlock(
+            tradeable = candidate != null && Markets.isTradeable(candidate, Global.getSector().playerFaction),
+            blockaded = candidate?.hasCondition(com.fs.starfarer.api.impl.campaign.ids.Conditions.BLOCKADED) == true,
+            inBattle = fleet.battle != null,
+            isFleeing = !FleetDutyPolicy.canModifyAssignments(fleet),
+            canFit = true,
+        )
+        if (block == theinvisiblehand.core.logistics.PreFlightBlock.IN_BATTLE ||
+            block == theinvisiblehand.core.logistics.PreFlightBlock.FLEEING
+        ) return
+        val market = if (block == null && candidate != null) candidate else return reroute(record, fleet, afterSale = false)
         val entity = market.primaryEntity
         go(record, fleet, entity, Text.format("dispatch.activity.traveling", market.name))
         if (!arrived(fleet, entity)) return
@@ -1166,7 +1202,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
             CarrierKind.TASK_GROUP -> {
                 if (!NexBridge.holdsHaulTask(fleet, record.id, record.assignmentEpoch.takeIf { it > 0 })) return abandon(record, fleet)
                 if (FleetDutyPolicy.canModifyAssignments(fleet)) fleet.clearAssignments()
-                if (AutoTradeManager.get().resume(fleet)) return
+                if (AutoTradeManager.get().resume(fleet, releasingOrderId = record.id, releasingEpoch = record.carrierEpoch)) return
                 FleetDutyPolicy.release(fleet, hasOurTaskOrLegacyOwnership = true)
                 NexBridge.endHaul(fleet, Markets.nearest(fleet)?.primaryEntity)
             }

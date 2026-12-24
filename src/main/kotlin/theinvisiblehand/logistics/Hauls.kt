@@ -67,14 +67,14 @@ object Hauls {
         haul.trackTow(fleet.isInHyperspace, fleet.location.x / unitsPerLy, fleet.location.y / unitsPerLy)
     }
 
-    /** Charges the towing fuel used so far at the player's fuel price; returns the charge. */
+    /** Charges the towing fuel used so far at the player's fuel price using whole-credit remainder accounting; returns the charge. */
     fun chargeTow(haul: Haul): Float {
-        val fee = haul.towFuel * StarsectorTradeMarkets.forFaction(Global.getSector().playerFaction).unitCosts().fuel
+        val fee = Math.round(haul.towFuel * StarsectorTradeMarkets.forFaction(Global.getSector().playerFaction).unitCosts().fuel).toLong()
         haul.towFuel = 0f
-        if (fee <= 0f) return 0f
-        PlayerTreasury.charge(fee)
-        haul.towFeePaid += fee
-        return fee
+        if (fee <= 0L) return 0f
+        PlayerTreasury.chargeCredits(fee)
+        haul.towFeePaid += fee.toFloat()
+        return fee.toFloat()
     }
 
     /** Goods that left the group's holds some other way are no longer the order's to deliver. */
@@ -193,7 +193,7 @@ object Hauls {
             if (goods) freight = DispatchPricing.burnCost(fleet, fleet, there)
         }
         val fee = chargeTow(haul) + freight
-        if (freight > 0f) PlayerTreasury.charge(freight)
+        if (freight > 0f) PlayerTreasury.chargeCredits(Math.round(freight.toDouble()))
         if (market != null) {
             val stored = if (fleet != null) {
                 unload(haul, fleet, market, readyShips, TowDisposition.STORED, onShip)

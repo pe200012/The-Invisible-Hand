@@ -78,9 +78,11 @@ class TradePlanner(private val settings: PlanningSettings) {
                     val legDays = max(leg.days, 1f)
                     val legCost = leg.buyCost
                     val legRevenue = leg.sellRevenue
-                    val directFuel = max(0f, leg.margin - leg.netProfit)
+                    // RouteSearch deducts fuel and normal-mode insurance inside netProfit, so (margin - netProfit)
+                    // equals total direct trip outlay without double-counting insurance.
+                    val directOutlay = max(0f, leg.margin - leg.netProfit)
                     // Unpaid monthly profits are unavailable until the 1st; only prepaid principal up to real revenue returns.
-                    val cashAfter = max(0f, partial.credits - legCost + minOf(legCost, legRevenue) - directFuel)
+                    val cashAfter = max(0f, partial.credits - legCost + minOf(legCost, legRevenue) - directOutlay)
                     val extended = Partial(
                         legs = partial.legs + candidate,
                         credits = cashAfter,

@@ -64,7 +64,7 @@ object CargoRules {
 
     fun hasLooseCargo(cargo: CargoAPI): Boolean = cargo.stacksCopy.any { isLooseCommodity(it) || isItem(it) }
 
-    /** Moves weapons, fighter LPCs and special items from [from] to [to], crediting only what was actually removed. */
+    /** Moves weapons, fighter LPCs and special items from [from] to [to], verifying both removal and insertion. */
     fun moveItems(from: CargoAPI, to: CargoAPI) {
         for (stack in from.stacksCopy) {
             if (!isItem(stack)) continue
@@ -73,7 +73,17 @@ object CargoRules {
             if (requested <= 0f) continue
             from.removeItems(stack.type, stack.data, requested)
             val removed = (before - from.getQuantity(stack.type, stack.data)).coerceAtLeast(0f)
-            if (removed > 0f) to.addItems(stack.type, stack.data, removed)
+            if (removed <= 0f) continue
+            val added = try {
+                addRawActual(to, stack.type, stack.data, removed)
+            } catch (t: Throwable) {
+                from.addItems(stack.type, stack.data, removed)
+                throw t
+            }
+            val short = removed - added
+            if (short > MOVE_EPSILON) {
+                from.addItems(stack.type, stack.data, short)
+            }
         }
     }
 
@@ -109,13 +119,42 @@ object CargoRules {
         return (before - after).coerceAtLeast(0f)
     }
 
-    /** Moves up to [quantity] of [key], verifying actual removal from [from]; returns how much moved. */
+    /** Adds [quantity] of raw `(type, data)` and returns the actual positive increase measured on [cargo]. */
+    fun addRawActual(cargo: CargoAPI, type: CargoAPI.CargoItemType, data: Any, quantity: Float): Float {
+        if (!quantity.isFinite() || quantity <= 0f) return 0f
+        val before = cargo.getQuantity(type, data)
+        cargo.addItems(type, data, quantity)
+        val after = cargo.getQuantity(type, data)
+        return (after - before).coerceAtLeast(0f)
+    }
+
+    /** Adds [quantity] of [key] and returns the actual positive increase measured on [cargo]. */
+    fun addActual(cargo: CargoAPI, key: CargoKey, quantity: Float): Float =
+        addRawActual(cargo, itemType(key.kind), itemData(key), quantity)
+
+    /**
+     * Moves up to [quantity] of [key], verifying both source removal and destination insertion.
+     * Any shortfall or exception on destination insertion restores the unmoved portion back to [from].
+     */
     fun move(from: CargoAPI, to: CargoAPI, key: CargoKey, quantity: Float): Float {
         val removed = removeActual(from, key, quantity)
         if (removed <= 0f) return 0f
-        to.addItems(itemType(key.kind), itemData(key), removed)
-        return removed
+        val type = itemType(key.kind)
+        val data = itemData(key)
+        val added = try {
+            addRawActual(to, type, data, removed)
+        } catch (t: Throwable) {
+            from.addItems(type, data, removed)
+            throw t
+        }
+        val short = removed - added
+        if (short > MOVE_EPSILON) {
+            from.addItems(type, data, short)
+        }
+        return minOf(added, removed)
     }
+
+    private const val MOVE_EPSILON = 1e-3f
 
     fun moveManifest(manifest: Collection<ManifestLine>, from: CargoAPI, to: CargoAPI) {
         for (line in manifest) {

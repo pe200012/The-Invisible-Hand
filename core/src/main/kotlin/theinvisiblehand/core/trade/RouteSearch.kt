@@ -21,9 +21,11 @@ data class TradeLeg(
     val sourceId: String,
     val destId: String,
     val lots: List<Lot>,
-    /** Trade margin minus the fuel Nexerelin charges for the trip. */
+    /** Trade margin minus fuel and estimated normal-mode route insurance for the trip. */
     val netProfit: Float,
     val days: Float,
+    /** Normal-mode route insurance estimated at planning time (always 0 in Extended Mode). */
+    val estimatedInsurance: Long = 0L,
 ) {
     init {
         require(lots.isNotEmpty())
@@ -107,7 +109,9 @@ class RouteSearch(
     private val settings: SearchSettings,
     private val allowBlackMarkets: Boolean = false,
     private val budgetShadowPricePerDay: Float = 0f,
+    private val insuranceCost: ((destId: String, buyCost: Float, cargoSpace: Float, ly: Float) -> Long)? = null,
 ) {
+    private val commodityById: Map<String, CommodityInfo> = commodities.associateBy { it.id }
     private val prices: PriceModel = if (prices is CachingPriceModel) prices else CachingPriceModel(prices)
     private val markets: List<MarketView> = markets.filter { it.id !in settings.marketBlacklist }
     private val marketsById: Map<String, MarketView> = this.markets.associateBy { it.id }
@@ -189,15 +193,17 @@ class RouteSearch(
                 for (lots in packLotCandidates(trip, budget, flow, capitalRate = 0f)) {
                     val margin = lots.sumOf { it.margin.toDouble() }.toFloat()
                     val cost = lots.sumOf { it.buyCost.toDouble() }.toFloat()
+                    val insurance = estimateInsurance(dest.id, cost, lots, travel.ly(source.id, dest.id))
+                    if (cost + insurance.toFloat() > budget) continue
                     val tripFuel = travelCost(trip.ly)
-                    val incrementalNet = margin - (tripFuel - directFuel)
+                    val incrementalNet = margin - insurance.toFloat() - (tripFuel - directFuel)
                     if (incrementalNet <= 0f) continue
                     if (margin < cost * settings.minMarginPerDay * trip.days * BACKHAUL_MARGIN_FACTOR) continue
                     if (incrementalNet > bestGain) {
                         bestGain = incrementalNet
-                        val net = margin - tripFuel
+                        val net = margin - tripFuel - insurance.toFloat()
                         best = LegCandidate(
-                            leg = TradeLeg(source.id, dest.id, lots, net, trip.days),
+                            leg = TradeLeg(source.id, dest.id, lots, net, trip.days, estimatedInsurance = insurance),
                             adjustedProfitPerDay = incrementalNet / max(trip.days, 1f),
                             riskScorePerDay = incrementalNet,
                         )
@@ -397,9 +403,19 @@ class RouteSearch(
         var best: LegCandidate? = null
         var bestObjective = Float.NEGATIVE_INFINITY
         var firstRejection: String? = null
+        var overBudgetInsurance = 0L
+        var overBudgetCost = 0f
         for (lots in candidates) {
-            val candidate = buildLegCandidate(trip, lots, flow) { reason ->
+            val candidate = buildLegCandidate(trip, lots, budget, flow) { reason ->
                 if (firstRejection == null) firstRejection = reason
+            } ?: run {
+                val c = lots.sumOf { it.buyCost.toDouble() }.toFloat()
+                val ins = estimateInsurance(trip.dest.id, c, lots, travel.ly(trip.source.id, trip.dest.id))
+                if (ins > 0L && c + ins.toFloat() > budget) {
+                    overBudgetCost = c
+                    overBudgetInsurance = ins
+                }
+                null
             } ?: continue
             val objective = lotObjective(lots, capitalRate)
             if (best == null ||
@@ -410,6 +426,23 @@ class RouteSearch(
                 bestObjective = objective
             }
         }
+        // When a near-limit leg only missed budget because of normal-mode insurance, retry with scaled cash.
+        if (best == null && overBudgetInsurance > 0L && overBudgetCost > 0f) {
+            val scaledBudget = (budget * (budget / (overBudgetCost + overBudgetInsurance.toFloat()))).coerceAtLeast(0f)
+            if (scaledBudget in 1f..<budget) {
+                for (lots in packLotCandidates(trip, scaledBudget, flow, capitalRate)) {
+                    val candidate = buildLegCandidate(trip, lots, budget, flow) {} ?: continue
+                    val objective = lotObjective(lots, capitalRate)
+                    if (best == null ||
+                        candidate.riskScorePerDay > best.riskScorePerDay ||
+                        (candidate.riskScorePerDay == best.riskScorePerDay && objective > bestObjective)
+                    ) {
+                        best = candidate
+                        bestObjective = objective
+                    }
+                }
+            }
+        }
         if (best == null) firstRejection?.let { diagnostics?.reject(it) }
         return best
     }
@@ -417,17 +450,23 @@ class RouteSearch(
     private fun buildLegCandidate(
         trip: Trip,
         lots: List<Lot>,
+        budget: Float,
         flow: FlowUsage,
         reject: (String) -> Unit,
     ): LegCandidate? {
         val margin = lots.sumOf { it.margin.toDouble() }.toFloat()
-        val net = margin - travelCost(trip.ly)
+        val cost = lots.sumOf { it.buyCost.toDouble() }.toFloat()
+        val insurance = estimateInsurance(trip.dest.id, cost, lots, travel.ly(trip.source.id, trip.dest.id))
+        if (cost + insurance.toFloat() > budget) {
+            reject("over_budget")
+            return null
+        }
+        val net = margin - travelCost(trip.ly) - insurance.toFloat()
         if (net <= 0f) {
             reject("negative_net_profit")
             return null
         }
         // Prices drift while the cargo is under way: a thin margin on a long trip often ends in a loss.
-        val cost = lots.sumOf { it.buyCost.toDouble() }.toFloat()
         if (net < cost * settings.minMarginPerDay * trip.days) {
             reject("thin_for_trip_length")
             return null
@@ -456,10 +495,21 @@ class RouteSearch(
 
         val risk = riskMultiplier(trip.days, trip.source.disrupted || trip.dest.disrupted)
         return LegCandidate(
-            leg = TradeLeg(trip.source.id, trip.dest.id, lots, net, trip.days),
+            leg = TradeLeg(trip.source.id, trip.dest.id, lots, net, trip.days, estimatedInsurance = insurance),
             adjustedProfitPerDay = adjustedPerDay,
             riskScorePerDay = effectivePerDay * risk,
         )
+    }
+
+    private fun estimateInsurance(destId: String, buyCost: Float, lots: List<Lot>, legLy: Float): Long {
+        val fn = insuranceCost ?: return 0L
+        if (buyCost <= 0f) return 0L
+        var space = 0f
+        for (lot in lots) {
+            val info = commodityById[lot.commodityId]
+            space += if (info?.storedAsFuel == true) lot.quantity.toFloat() else lot.quantity * (info?.cargoSpacePerUnit ?: 1f)
+        }
+        return fn(destId, buyCost, space, legLy).coerceAtLeast(0L)
     }
 
     /** Returns both the greedy and Lagrangian lot mixes so callers validate whole-trip constraints before choosing. */

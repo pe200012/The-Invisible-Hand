@@ -30,6 +30,8 @@ enum class TradeOrigin {
 internal object TradeBooks {
     private val log = Global.getLogger(TradeBooks::class.java)
     private var isolationDepth = 0
+    private var activeReportDepth = 0
+    private var nestedActivityEpoch = 0L
     private var warnedReentrantOrReplaced = false
 
     enum class ReportResult {
@@ -90,67 +92,85 @@ internal object TradeBooks {
         updateShelf: () -> Unit,
         applyMissing: (Float) -> Unit,
         onPluginError: (Throwable) -> Unit,
-        onSectorError: (RuntimeException) -> Unit,
+        onSectorError: (Throwable) -> Unit,
         isolateXp: Boolean = false,
         resourceCommodityIds: Collection<String> = emptyList(),
         xpPool: XpPoolAccess? = null,
         onIsolationSkipped: ((String) -> Unit)? = null,
     ): ReportResult {
-        // Recording consumes the recent trades that offset this one.
-        val missing = if (!hasTracker || transponderOn) 0f else computeMissing()
-        val runIsolation = isolateXp && xpPool != null
-        val reentrant = runIsolation && isolationDepth > 0
-        var beforeToken: Any? = null
-        var savedXp = 0L
-        var savedCommodities: List<CommodityXpSnapshot> = emptyList()
-        if (runIsolation && !reentrant) {
-            beforeToken = xpPool!!.token()
-            savedXp = xpPool.readAccruedXp()
-            savedCommodities = resourceCommodityIds.distinct().map { id ->
-                val (qty, total) = xpPool.readCommodity(id)
-                CommodityXpSnapshot(id, qty, total)
-            }
-            isolationDepth++
-        } else if (reentrant) {
-            onIsolationSkipped?.invoke("reentrant_xp_isolation")
-        }
+        // Any synchronous nested report inside an active plugin call taints the shared XP pool (m01).
+        if (activeReportDepth > 0) nestedActivityEpoch += 1L
+        activeReportDepth++
         try {
-            try {
-                reportPlugin()
-            } catch (e: LinkageError) {
-                onPluginError(e)
-                return ReportResult.PLUGIN_FAILED
-            } catch (e: RuntimeException) {
-                onPluginError(e)
-                return ReportResult.PLUGIN_FAILED
-            }
-        } finally {
+            // Recording consumes the recent trades that offset this one.
+            val missing = if (!hasTracker || transponderOn) 0f else computeMissing()
+            val runIsolation = isolateXp && xpPool != null
+            val reentrant = runIsolation && isolationDepth > 0
+            var beforeToken: Any? = null
+            var entryNestedEpoch = nestedActivityEpoch
+            var savedXp = 0L
+            var savedCommodities: List<CommodityXpSnapshot> = emptyList()
             if (runIsolation && !reentrant) {
+                beforeToken = xpPool!!.token()
+                entryNestedEpoch = nestedActivityEpoch
+                savedXp = xpPool.readAccruedXp()
+                savedCommodities = resourceCommodityIds.distinct().map { id ->
+                    val (qty, total) = xpPool.readCommodity(id)
+                    CommodityXpSnapshot(id, qty, total)
+                }
+                isolationDepth++
+            } else if (reentrant) {
+                onIsolationSkipped?.invoke("reentrant_xp_isolation")
+            }
+            try {
                 try {
-                    val afterToken = xpPool!!.token()
-                    if (afterToken === beforeToken) {
-                        xpPool.writeAccruedXp(savedXp)
-                        for (snap in savedCommodities) {
-                            xpPool.writeCommodity(snap.id, snap.quantity, snap.totalPrice)
+                    reportPlugin()
+                } catch (e: LinkageError) {
+                    onPluginError(e)
+                    return ReportResult.PLUGIN_FAILED
+                } catch (e: RuntimeException) {
+                    onPluginError(e)
+                    return ReportResult.PLUGIN_FAILED
+                }
+            } finally {
+                if (runIsolation && !reentrant) {
+                    try {
+                        val afterToken = xpPool!!.token()
+                        when {
+                            nestedActivityEpoch != entryNestedEpoch ->
+                                onIsolationSkipped?.invoke("nested_transaction_detected")
+                            afterToken !== beforeToken ->
+                                onIsolationSkipped?.invoke("tracker_replaced_during_plugin")
+                            else -> {
+                                xpPool.writeAccruedXp(savedXp)
+                                for (snap in savedCommodities) {
+                                    xpPool.writeCommodity(snap.id, snap.quantity, snap.totalPrice)
+                                }
+                            }
                         }
-                    } else {
-                        onIsolationSkipped?.invoke("tracker_replaced_during_plugin")
+                    } finally {
+                        isolationDepth--
                     }
-                } finally {
-                    isolationDepth--
                 }
             }
+            var listenerFailed = false
+            try {
+                reportSector()
+            } catch (e: LinkageError) {
+                listenerFailed = true
+                onSectorError(e)
+            } catch (e: RuntimeException) {
+                listenerFailed = true
+                onSectorError(e)
+            }
+            runCatching { updateShelf() }.onFailure { onSectorError(it) }
+            if (hasTracker && missing != 0f) {
+                runCatching { applyMissing(missing) }.onFailure { onSectorError(it) }
+            }
+            return if (listenerFailed) ReportResult.LISTENER_FAILED else ReportResult.REPORTED
+        } finally {
+            activeReportDepth--
         }
-        var listenerFailed = false
-        try {
-            reportSector()
-        } catch (e: RuntimeException) {
-            listenerFailed = true
-            onSectorError(e)
-        }
-        updateShelf()
-        if (hasTracker && missing != 0f) applyMissing(missing)
-        return if (listenerFailed) ReportResult.LISTENER_FAILED else ReportResult.REPORTED
     }
 
     /** The vanilla tracker reads the player's transponder even though the task group's is always on. */
@@ -204,6 +224,9 @@ internal object TradeBooks {
 
     internal fun resetWarnings() {
         warnedReentrantOrReplaced = false
+        isolationDepth = 0
+        activeReportDepth = 0
+        nestedActivityEpoch = 0L
     }
 
     private class StarsectorXpPoolAccess(private val initial: PlayerTradeProfitabilityData) : XpPoolAccess {

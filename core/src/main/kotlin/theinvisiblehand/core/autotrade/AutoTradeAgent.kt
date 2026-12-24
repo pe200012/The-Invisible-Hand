@@ -179,6 +179,9 @@ class AutoTradeAgent(
     @Transient
     private var inFlightTxIds: MutableSet<Long>? = null
 
+    @Transient
+    private var rejectedDests: MutableMap<String, Long>? = null
+
     val isPaused: Boolean get() = pausedReason != null
 
     val tradeHistory: List<TradeHistoryEntry> get() = history
@@ -231,7 +234,8 @@ class AutoTradeAgent(
         val l = leg ?: return null
         if (phase != AgentPhase.TO_SOURCE && phase != AgentPhase.TO_DEST) return null
         val paid = if (phase == AgentPhase.TO_DEST || cargoCost > 0f) max(cargoCost, 0f) else 0f
-        return Commitment(fleetId, l.sourceId, l.destId, l.goods(), l.buyCost, paid)
+        val planned = max(l.buyCost + l.estimatedInsurance.toFloat(), 0f)
+        return Commitment(fleetId, l.sourceId, l.destId, l.goods(), planned, paid)
     }
 
     fun tick(fleet: TradeFleet, ctx: AgentContext) {
@@ -278,27 +282,30 @@ class AutoTradeAgent(
     private fun isAutoRecoverablePause(reason: String): Boolean =
         reason == PAUSE_NO_MARKET_FULL_HOLD ||
             reason.startsWith(PAUSE_UNSELLABLE_FULL_HOLD_PREFIX) ||
-            reason.startsWith(PAUSE_NO_ACCESSIBLE_DEST_PREFIX)
+            reason.startsWith(PAUSE_NO_ACCESSIBLE_DEST_PREFIX) ||
+            reason.startsWith(PAUSE_DEST_REJECTED_PREFIX)
 
     private fun canResumeFromPause(reason: String, fleet: TradeFleet, ctx: AgentContext): Boolean = when {
         reason == PAUSE_NO_MARKET_FULL_HOLD ->
-            !fleet.cargoFull() || !fleet.hasCargoToOffload() || ctx.markets.nearestAccessible(fleet) != null
+            !fleet.cargoFull() || !hasOffloadableOrTrackedFuel(fleet, ctx) || ctx.markets.nearestAccessible(fleet) != null
         reason.startsWith(PAUSE_UNSELLABLE_FULL_HOLD_PREFIX) -> {
             val pausedMarket = reason.removePrefix(PAUSE_UNSELLABLE_FULL_HOLD_PREFIX).substringBefore('|')
             val pausedBlack = reason.substringAfter("|bm=", missingDelimiterValue = "") == "1"
             !fleet.cargoFull() ||
-                !fleet.hasCargoToOffload() ||
+                !hasOffloadableOrTrackedFuel(fleet, ctx) ||
                 ctx.allowBlackMarkets != pausedBlack ||
                 ctx.markets.nearestAccessible(fleet).let { it != null && it != pausedMarket }
         }
-        reason.startsWith(PAUSE_NO_ACCESSIBLE_DEST_PREFIX) -> {
-            val rest = reason.removePrefix(PAUSE_NO_ACCESSIBLE_DEST_PREFIX)
+        reason.startsWith(PAUSE_NO_ACCESSIBLE_DEST_PREFIX) || reason.startsWith(PAUSE_DEST_REJECTED_PREFIX) -> {
+            val prefix = if (reason.startsWith(PAUSE_DEST_REJECTED_PREFIX)) PAUSE_DEST_REJECTED_PREFIX else PAUSE_NO_ACCESSIBLE_DEST_PREFIX
+            val rest = reason.removePrefix(prefix)
             val destId = rest.substringBefore('|')
             val pausedBlack = rest.substringAfter("|bm=", missingDelimiterValue = "") == "1"
             val pausedCount = rest.substringAfter("|n=", missingDelimiterValue = "-1").toIntOrNull() ?: -1
-            ctx.markets.isAccessible(destId) ||
+            (prefix == PAUSE_NO_ACCESSIBLE_DEST_PREFIX && ctx.markets.isAccessible(destId) && !ctx.markets.isBlockaded(destId)) ||
                 ctx.allowBlackMarkets != pausedBlack ||
-                (pausedCount >= 0 && ctx.markets.snapshot().size != pausedCount)
+                (pausedCount >= 0 && ctx.markets.snapshot().size != pausedCount) ||
+                (prefix == PAUSE_DEST_REJECTED_PREFIX && activeRejectedDests(ctx.clock).none { it == destId })
         }
         else -> false
     }
@@ -307,6 +314,45 @@ class AutoTradeAgent(
         nextTxId += 1L
         return nextTxId
     }
+
+    /** Order-, entity-generation- and sequence-scoped deduplication key (M03). */
+    private fun formatTxKey(txId: Long): String {
+        val oid = orderId ?: "trade_$fleetId"
+        val epoch = carrierEpoch ?: fleetId
+        return "$oid|$epoch|$txId"
+    }
+
+    private fun activeRejectedDests(clock: GameClock): Set<String> {
+        val map = rejectedDests ?: return emptySet()
+        map.entries.removeAll { clock.daysSinceOrInfinity(it.value) >= REJECTED_DEST_COOLDOWN_DAYS }
+        return map.keys.toSet()
+    }
+
+    private fun markDestRejected(marketId: String, clock: GameClock) {
+        val map = rejectedDests ?: HashMap<String, Long>().also { rejectedDests = it }
+        map[marketId] = clock.now()
+    }
+
+    private fun trackedFuelLots(fleet: TradeFleet, ctx: AgentContext): Map<String, Int> {
+        val lotBook = ctx.ledger.lotLedger() ?: return emptyMap()
+        val openLots = lotBook.openFor(fleetId)
+        if (openLots.isEmpty()) return emptyMap()
+        val fuelIds = ctx.markets.commodities().filter { it.storedAsFuel }.map { it.id }.toSet()
+        if (fuelIds.isEmpty()) return emptyMap()
+        val out = LinkedHashMap<String, Int>()
+        for (lot in openLots) {
+            if (lot.commodityId !in fuelIds) continue
+            val aboard = fleet.quantityOf(lot.commodityId).toInt().coerceAtLeast(0)
+            if (aboard <= 0) continue
+            val used = out[lot.commodityId] ?: 0
+            val take = min(lot.qtyOpen, (aboard - used).coerceAtLeast(0))
+            if (take > 0) out[lot.commodityId] = used + take
+        }
+        return out
+    }
+
+    private fun hasOffloadableOrTrackedFuel(fleet: TradeFleet, ctx: AgentContext): Boolean =
+        fleet.hasCargoToOffload() || trackedFuelLots(fleet, ctx).isNotEmpty()
 
     private fun activeTxIds(): MutableSet<Long> = inFlightTxIds ?: LinkedHashSet<Long>().also { inFlightTxIds = it }
 
@@ -333,11 +379,13 @@ class AutoTradeAgent(
     }
 
     private fun offload(fleet: TradeFleet, ctx: AgentContext) {
-        if (!fleet.hasCargoToOffload()) {
+        val fuelLots = trackedFuelLots(fleet, ctx)
+        if (!fleet.hasCargoToOffload() && fuelLots.isEmpty()) {
             enter(AgentPhase.EVALUATING, target = null)
             return
         }
-        val market = targetMarketId?.takeIf { ctx.markets.isAccessible(it) } ?: ctx.markets.nearestAccessible(fleet)
+        val market = targetMarketId?.takeIf { ctx.markets.isAccessible(it) && !ctx.markets.isBlockaded(it) }
+            ?: ctx.markets.nearestAccessible(fleet)?.takeIf { !ctx.markets.isBlockaded(it) }
         if (market == null) {
             if (fleet.cargoFull()) {
                 pause(fleet, ctx, PAUSE_NO_MARKET_FULL_HOLD)
@@ -352,64 +400,106 @@ class AutoTradeAgent(
             return
         }
         val txId = allocateTxId()
-        val result = ctx.markets.offloadResult(fleet, market, ctx.allowBlackMarkets, txId)
-        val sales = result.sales
-        if (sales.isNotEmpty()) {
-            val periodId = ctx.ledger.currentPeriodId()
-            val lotBook = ctx.ledger.lotLedger()
-            var unmatchedRev = 0L
-            var unmatchedBlack = 0L
-            val grouped = LinkedHashMap<LotGroupKey, Pair<Long, Long>>()
-            val blackGrouped = HashMap<LotGroupKey, Long>()
-            for (sale in sales) {
-                val saleRev = Math.round(sale.credits).toLong().coerceAtLeast(0L)
-                val qtyInt = Math.round(sale.quantity).coerceAtLeast(0)
-                if (lotBook != null && qtyInt > 0 && lotBook.hasOpenFor(fleetId)) {
-                    val slices = lotBook.consume(fleetId, sale.commodityId, qtyInt)
-                    val matchedQty = slices.sumOf { it.quantity }
-                    if (matchedQty > 0) {
-                        val matchedRev = if (matchedQty >= qtyInt) saleRev else Math.round(saleRev.toDouble() * matchedQty / qtyInt).coerceIn(0L, saleRev)
-                        val weights = slices.map { it.quantity.toDouble() }
-                        val revShares = LotBasis.allocateCosts(weights, matchedRev)
-                        slices.forEachIndexed { idx, slice ->
-                            val key = LotGroupKey(slice.basis.orderId, slice.basis.fundingKind, sale.blackMarket, periodId)
-                            val prev = grouped[key] ?: (0L to 0L)
-                            grouped[key] = (prev.first + slice.cost) to (prev.second + revShares[idx])
-                            if (sale.blackMarket) blackGrouped.merge(key, revShares[idx]) { a, b -> a + b }
+        val txKey = formatTxKey(txId)
+        val periodId = ctx.ledger.currentPeriodId()
+        val lotBook = ctx.ledger.lotLedger()
+        var committed = false
+        var committedSales: List<CommodityTrade> = emptyList()
+        val result = ctx.markets.offloadResultWithKey(
+            fleet = fleet,
+            marketId = market,
+            allowBlackMarkets = ctx.allowBlackMarkets,
+            txId = txId,
+            txKey = txKey,
+            trackedFuelLots = fuelLots,
+        ) { offloaded ->
+            val lotSnap = lotBook?.snapshotOpenState()
+            val prevBlack = blackMarketSales
+            val prevPhase = phase
+            val prevTarget = targetMarketId
+            val prevPause = pausedReason
+            try {
+                val sales = offloaded.sales
+                if (sales.isNotEmpty()) {
+                    var unmatchedRev = 0L
+                    var unmatchedBlack = 0L
+                    val grouped = LinkedHashMap<LotGroupKey, Pair<Long, Long>>()
+                    val blackGrouped = HashMap<LotGroupKey, Long>()
+                    for (sale in sales) {
+                        val saleRev = Math.round(sale.credits).toLong().coerceAtLeast(0L)
+                        val qtyInt = Math.round(sale.quantity).toAtLeastZero()
+                        if (lotBook != null && qtyInt > 0 && lotBook.hasOpenFor(fleetId)) {
+                            val slices = lotBook.consume(fleetId, sale.commodityId, qtyInt)
+                            val matchedQty = slices.sumOf { it.quantity }
+                            if (matchedQty > 0) {
+                                val matchedRev = if (matchedQty >= qtyInt) saleRev else Math.round(saleRev.toDouble() * matchedQty / qtyInt).coerceIn(0L, saleRev)
+                                val revShares = LotBasis.allocateCosts(slices.map { it.quantity.toDouble() }, matchedRev)
+                                slices.forEachIndexed { idx, slice ->
+                                    val key = LotGroupKey(slice.basis.orderId, slice.basis.fundingKind, sale.blackMarket, periodId)
+                                    val prev = grouped[key] ?: (0L to 0L)
+                                    grouped[key] = (prev.first + slice.cost) to (prev.second + revShares[idx])
+                                    if (sale.blackMarket) blackGrouped.merge(key, revShares[idx]) { a, b -> a + b }
+                                }
+                                val extraRev = saleRev - matchedRev
+                                if (extraRev > 0L) {
+                                    unmatchedRev += extraRev
+                                    if (sale.blackMarket) unmatchedBlack += extraRev
+                                }
+                                continue
+                            }
                         }
-                        val extraRev = saleRev - matchedRev
-                        if (extraRev > 0L) {
-                            unmatchedRev += extraRev
-                            if (sale.blackMarket) unmatchedBlack += extraRev
-                        }
-                        continue
+                        unmatchedRev += saleRev
+                        if (sale.blackMarket) unmatchedBlack += saleRev
+                    }
+                    for ((key, totals) in grouped) {
+                        ctx.ledger.settleSaleGroup(fleetId, key, totals.first, totals.second, blackGrouped[key] ?: 0L)
+                    }
+                    if (unmatchedRev > 0L) {
+                        ctx.ledger.bookOffload(fleetId, unmatchedRev.toFloat(), unmatchedBlack.toFloat())
+                    }
+                    blackMarketSales += sales.filter { it.blackMarket }.sumOf { Math.round(it.credits).toLong() }.toFloat()
+                    committedSales = sales
+                }
+                // Cargo transferred into authorized local storage exits auto-trade accounting (M02).
+                for ((commodityId, qty) in offloaded.stored) {
+                    val qtyInt = Math.round(qty).toAtLeastZero()
+                    if (qtyInt > 0 && lotBook != null && lotBook.hasOpenFor(fleetId)) {
+                        ctx.ledger.transferCargoOut(fleetId, commodityId, qtyInt)
                     }
                 }
-                unmatchedRev += saleRev
-                if (sale.blackMarket) unmatchedBlack += saleRev
+                if (offloaded.submitResult == TradeSubmitResult.EXTERNAL_UNKNOWN) {
+                    pausedReason = "external_unknown:offload:tx=$txKey:market=$market"
+                } else if (offloaded.submitResult == TradeSubmitResult.REJECTED) {
+                    // Keep phase in OFFLOADING when sales failed (stored cargo already exited LotLedger).
+                } else if (sales.isEmpty() && offloaded.stored.isEmpty() && fleet.cargoFull() && hasOffloadableOrTrackedFuel(fleet, ctx)) {
+                    pausedReason = "$PAUSE_UNSELLABLE_FULL_HOLD_PREFIX$market|bm=${if (ctx.allowBlackMarkets) 1 else 0}"
+                } else {
+                    enter(AgentPhase.EVALUATING, target = null)
+                }
+                committed = true
+            } catch (t: Throwable) {
+                if (lotSnap != null) lotBook.restoreOpenState(lotSnap)
+                blackMarketSales = prevBlack
+                phase = prevPhase
+                targetMarketId = prevTarget
+                pausedReason = prevPause
+                throw t
             }
-            for ((key, totals) in grouped) {
-                ctx.ledger.settleSaleGroup(fleetId, key, totals.first, totals.second, blackGrouped[key] ?: 0L)
-            }
-            if (unmatchedRev > 0L) {
-                ctx.ledger.bookOffload(fleetId, unmatchedRev.toFloat(), unmatchedBlack.toFloat())
-            }
-            val black = sales.filter { it.blackMarket }
-            val blackSales = black.sumOf { Math.round(it.credits).toLong() }.toFloat()
-            val revenue = sales.sumOf { Math.round(it.credits).toLong() }.toFloat()
-            blackMarketSales += blackSales
+        }
+        if (!committed) return
+        if (committedSales.isNotEmpty()) {
+            val black = committedSales.filter { it.blackMarket }
+            val revenue = committedSales.sumOf { Math.round(it.credits).toLong() }.toFloat()
             runCatching { ctx.events.emit(fleet, AgentEvent.Offloaded(market, revenue, black.map { it.commodityId })) }
         }
         if (result.submitResult == TradeSubmitResult.EXTERNAL_UNKNOWN) {
-            pause(fleet, ctx, "external_unknown:offload:tx=$txId:market=$market")
-            return
+            runCatching { ctx.events.emit(fleet, AgentEvent.Paused("external_unknown:offload:tx=$txKey:market=$market")) }
+        } else if (pausedReason?.startsWith(PAUSE_UNSELLABLE_FULL_HOLD_PREFIX) == true) {
+            runCatching { ctx.events.emit(fleet, AgentEvent.Paused(pausedReason!!)) }
         }
-        if (sales.isEmpty() && fleet.cargoFull() && fleet.hasCargoToOffload()) {
-            pause(fleet, ctx, "$PAUSE_UNSELLABLE_FULL_HOLD_PREFIX$market|bm=${if (ctx.allowBlackMarkets) 1 else 0}")
-            return
-        }
-        enter(AgentPhase.EVALUATING, target = null)
     }
+
+    private fun Int.toAtLeastZero(): Int = if (this < 0) 0 else this
 
     private fun evaluate(fleet: TradeFleet, ctx: AgentContext) {
         if (fleet.cargoFull() && fleet.hasCargoToOffload()) {
@@ -510,8 +600,26 @@ class AutoTradeAgent(
     private fun toSource(fleet: TradeFleet, ctx: AgentContext) {
         val l = leg ?: return enter(AgentPhase.EVALUATING, target = null)
         val m = ctx.markets
-        if (!m.isAccessible(l.sourceId) || !m.isAccessible(l.destId)) return replan(fleet, ctx, "market became inaccessible")
-        if (m.isBlockaded(l.sourceId) || m.isBlockaded(l.destId)) return replan(fleet, ctx, "market blockaded")
+        val sourceBlock = theinvisiblehand.core.logistics.FleetDutyRules.preFlightBlock(
+            tradeable = m.isAccessible(l.sourceId),
+            blockaded = m.isBlockaded(l.sourceId),
+            inBattle = false,
+            isFleeing = false,
+            canFit = true,
+        )
+        val destBlock = theinvisiblehand.core.logistics.FleetDutyRules.preFlightBlock(
+            tradeable = m.isAccessible(l.destId),
+            blockaded = m.isBlockaded(l.destId),
+            inBattle = false,
+            isFleeing = false,
+            canFit = true,
+        )
+        if (sourceBlock != null || destBlock != null) {
+            val why = if (sourceBlock == theinvisiblehand.core.logistics.PreFlightBlock.BLOCKADED ||
+                destBlock == theinvisiblehand.core.logistics.PreFlightBlock.BLOCKADED
+            ) "market blockaded" else "market became inaccessible"
+            return replan(fleet, ctx, why)
+        }
         val arrived = fleet.isAt(l.sourceId)
         if (arrived) m.refresh(l.sourceId, l.commodities(), ctx.allowBlackMarkets)
         val offered = l.lots.mapNotNull { stillOffered(ctx, l, it, arrived) }
@@ -589,6 +697,7 @@ class AutoTradeAgent(
         }
         val now = ctx.clock.now()
         val txId = allocateTxId()
+        val txKey = formatTxKey(txId)
         val active = activeTxIds()
         if (!active.add(txId)) return
         val rawTotal = purchases.sumOf { it.second.toDouble() }
@@ -610,59 +719,89 @@ class AutoTradeAgent(
         var committedGoods: List<Goods> = emptyList()
         var firstOfRun = false
         val result = try {
-            ctx.markets.tradeResult(fleet, trades, txId, prepayAmount = prepayTotal) {
-                val bought = purchases.mapIndexed { idx, (lot, _) ->
-                    remember(ctx, RecentTrade(l.sourceId, lot.commodityId, lot.quantity, sale = false, timestamp = now))
-                    lot.copy(buyCost = allocatedLongs[idx].toFloat())
+            ctx.markets.tradeResultWithKey(fleet, trades, txId, txKey, prepayAmount = prepayTotal) {
+                val prevUnshielded = unshieldedContract
+                val prevUsesLots = usesLotLedger
+                val prevCostOnAccount = costOnAccount
+                val prevLeg = leg
+                val prevCargoCost = cargoCost
+                val prevLastIdleNotice = lastIdleNotice
+                val prevOppChecked = opportunityDropChecked
+                val prevMadeFirst = madeFirstPurchase
+                val prevBackhaul = backhaulTargetId
+                val prevPhase = phase
+                val prevRecent = ArrayList(recentTrades)
+                val lotSnap = lotBook?.snapshotOpenState()
+                try {
+                    val bought = purchases.mapIndexed { idx, (lot, _) ->
+                        remember(ctx, RecentTrade(l.sourceId, lot.commodityId, lot.quantity, sale = false, timestamp = now))
+                        lot.copy(buyCost = allocatedLongs[idx].toFloat())
+                    }
+                    val expectedRevenue = runCatching {
+                        val prices = ctx.markets.prices()
+                        bought.sumOf { prices.sellTotal(l.destId, it.commodityId, it.quantity).toDouble() }.toFloat()
+                    }.getOrDefault(l.expectedRevenue)
+                    val current = l.withLots(bought, expectedRevenue = expectedRevenue).also {
+                        it.insurancePaid = premium
+                        it.estimatedInsurance = 0L
+                        it.insuranceValueBase = totalCostLong.toDouble()
+                        it.unshieldedContract = ctx.markets.isExtendedMode()
+                    }
+                    unshieldedContract = current.unshieldedContract
+                    if (lotBook != null) {
+                        val serial = lotBook.nextLegSerial()
+                        val stableOrderId = orderId ?: "trade_$fleetId"
+                        val stableGroupId = carrierEpoch?.substringBefore('|')
+                        val receiptId = "tx_$txKey"
+                        lotBook.add(
+                            bought.mapIndexed { idx, lot ->
+                                LotBasis(
+                                    orderId = stableOrderId,
+                                    legSerial = serial,
+                                    receiptId = receiptId,
+                                    commodityId = lot.commodityId,
+                                    qtyOriginal = lot.quantity,
+                                    costOriginal = allocatedLongs[idx],
+                                    fundingKind = FundingKind.PREPAID_MONTHLY,
+                                    carrierEpoch = carrierEpoch,
+                                    fleetId = fleetId,
+                                    groupId = stableGroupId,
+                                )
+                            },
+                        )
+                        usesLotLedger = true
+                        costOnAccount = false
+                    } else {
+                        costOnAccount = true
+                    }
+                    if (premium > 0L) ctx.ledger.recordFeePaid(fleetId, premium)
+                    leg = current
+                    cargoCost = totalCostLong.toFloat()
+                    lastIdleNotice = NEVER
+                    opportunityDropChecked = false
+                    firstOfRun = !madeFirstPurchase
+                    madeFirstPurchase = true
+                    backhaulTargetId = null
+                    phase = AgentPhase.TO_DEST
+                    committedCurrent = current
+                    committedCost = totalCostLong.toFloat()
+                    committedGoods = bought.map { Goods(it.commodityId, it.quantity, it.blackMarketBuy) }
+                } catch (t: Throwable) {
+                    if (lotSnap != null) lotBook.restoreOpenState(lotSnap)
+                    unshieldedContract = prevUnshielded
+                    usesLotLedger = prevUsesLots
+                    costOnAccount = prevCostOnAccount
+                    leg = prevLeg
+                    cargoCost = prevCargoCost
+                    lastIdleNotice = prevLastIdleNotice
+                    opportunityDropChecked = prevOppChecked
+                    madeFirstPurchase = prevMadeFirst
+                    backhaulTargetId = prevBackhaul
+                    phase = prevPhase
+                    recentTrades = prevRecent
+                    committedCurrent = null
+                    throw t
                 }
-                val expectedRevenue = runCatching {
-                    val prices = ctx.markets.prices()
-                    bought.sumOf { prices.sellTotal(l.destId, it.commodityId, it.quantity).toDouble() }.toFloat()
-                }.getOrDefault(l.expectedRevenue)
-                val current = l.withLots(bought, expectedRevenue = expectedRevenue).also {
-                    it.insurancePaid = premium
-                    it.insuranceValueBase = totalCostLong.toDouble()
-                    it.unshieldedContract = ctx.markets.isExtendedMode()
-                }
-                unshieldedContract = current.unshieldedContract
-                if (lotBook != null) {
-                    val serial = lotBook.nextLegSerial()
-                    val stableOrderId = orderId ?: "trade_$fleetId"
-                    val stableGroupId = carrierEpoch?.substringBefore('|')
-                    val receiptId = "tx_$txId"
-                    lotBook.add(
-                        bought.mapIndexed { idx, lot ->
-                            LotBasis(
-                                orderId = stableOrderId,
-                                legSerial = serial,
-                                receiptId = receiptId,
-                                commodityId = lot.commodityId,
-                                qtyOriginal = lot.quantity,
-                                costOriginal = allocatedLongs[idx],
-                                fundingKind = FundingKind.PREPAID_MONTHLY,
-                                carrierEpoch = carrierEpoch,
-                                fleetId = fleetId,
-                                groupId = stableGroupId,
-                            )
-                        },
-                    )
-                    usesLotLedger = true
-                    costOnAccount = false
-                } else {
-                    costOnAccount = true
-                }
-                if (premium > 0L) ctx.ledger.recordFeePaid(fleetId, premium)
-                leg = current
-                cargoCost = totalCostLong.toFloat()
-                lastIdleNotice = NEVER
-                opportunityDropChecked = false
-                firstOfRun = !madeFirstPurchase
-                madeFirstPurchase = true
-                backhaulTargetId = null
-                phase = AgentPhase.TO_DEST
-                committedCurrent = current
-                committedCost = totalCostLong.toFloat()
-                committedGoods = bought.map { Goods(it.commodityId, it.quantity, it.blackMarketBuy) }
             }
         } finally {
             active.remove(txId)
@@ -670,7 +809,7 @@ class AutoTradeAgent(
         when (result) {
             TradeSubmitResult.REJECTED -> return replan(fleet, ctx, "stock changed during purchase")
             TradeSubmitResult.EXTERNAL_UNKNOWN -> {
-                pause(fleet, ctx, "external_unknown:buy:tx=$txId:market=${l.sourceId}")
+                pause(fleet, ctx, "external_unknown:buy:tx=$txKey:market=${l.sourceId}:amount=$totalCostLong")
                 return
             }
             TradeSubmitResult.COMMITTED -> Unit
@@ -685,8 +824,8 @@ class AutoTradeAgent(
         val held = heldGoods(fleet, l)
         if (held.isEmpty()) return cargoLost(fleet, ctx)
 
-        if (!ctx.markets.isAccessible(l.destId)) {
-            if (!reroute(fleet, ctx, "destination became inaccessible")) {
+        if (!ctx.markets.isAccessible(l.destId) || ctx.markets.isBlockaded(l.destId)) {
+            if (!reroute(fleet, ctx, if (ctx.markets.isBlockaded(l.destId)) "destination blockaded" else "destination became inaccessible")) {
                 return replan(fleet, ctx, "no market to sell at")
             }
             return
@@ -696,7 +835,7 @@ class AutoTradeAgent(
         val prices = ctx.markets.prices()
         val sales = l.lots.mapNotNull { lot ->
             val quantity = held[lot.commodityId] ?: return@mapNotNull null
-            val quote = ctx.markets.liveQuote(l.destId, lot.commodityId, ctx.allowBlackMarkets || lot.blackMarketSale)
+            val quote = ctx.markets.liveQuoteFor(l.destId, lot.commodityId, ctx.allowBlackMarkets || lot.blackMarketSale, forSale = true)
                 ?: return@mapNotNull null
             val revenue = prices.sellTotal(l.destId, lot.commodityId, quantity)
             if (revenue > 0f) Sale(lot, quantity, revenue, costOf(l, lot, quantity), quote.blackMarket) else null
@@ -730,16 +869,80 @@ class AutoTradeAgent(
         val now = ctx.clock.now()
         val held = heldGoods(fleet, l)
         if (sales.isEmpty()) {
-            ctx.events.emit(fleet, AgentEvent.Replanned("destination buys none of the cargo"))
-            leg = null
-            queued.clear()
-            giveUpCargo(ctx.ledger)
-            enter(AgentPhase.EVALUATING, target = null)
+            markDestRejected(l.destId, ctx.clock)
+            val excluded = activeRejectedDests(ctx.clock) + l.destId
+            if (!reroute(fleet, ctx, "destination buys none of the cargo", excludeExtra = excluded)) {
+                val count = ctx.markets.snapshot().size
+                pause(fleet, ctx, "$PAUSE_DEST_REJECTED_PREFIX${l.destId}|bm=${if (ctx.allowBlackMarkets) 1 else 0}|n=$count")
+            }
             return
         }
+        val allowBlack = ctx.allowBlackMarkets || l.lots.any { it.blackMarketSale }
+        val attempt = submitSellAttempt(fleet, ctx, l, held, sales, now)
+        if (attempt.result == TradeSubmitResult.REJECTED) {
+            // Re-validate channel legality and retry only a strictly changed legal subset once; otherwise reroute/pause (M06).
+            ctx.markets.refresh(l.destId, held.keys.toList(), allowBlack)
+            val prices = ctx.markets.prices()
+            val refreshedSales = l.lots.mapNotNull { lot ->
+                val qty = held[lot.commodityId] ?: return@mapNotNull null
+                val quote = ctx.markets.liveQuoteFor(l.destId, lot.commodityId, allowBlack, forSale = true)
+                    ?: return@mapNotNull null
+                val rev = prices.sellTotal(l.destId, lot.commodityId, qty)
+                if (rev > 0f) Sale(lot, qty, rev, costOf(l, lot, qty), quote.blackMarket) else null
+            }
+            val origSig = sales.map { Triple(it.lot.commodityId, it.quantity, it.blackMarket) }.toSet()
+            val newSig = refreshedSales.map { Triple(it.lot.commodityId, it.quantity, it.blackMarket) }.toSet()
+            if (refreshedSales.isNotEmpty() && newSig != origSig) {
+                val retry = submitSellAttempt(fleet, ctx, l, held, refreshedSales, now)
+                if (retry.result != TradeSubmitResult.REJECTED) {
+                    finishSell(fleet, ctx, l, retry)
+                    return
+                }
+            }
+            markDestRejected(l.destId, ctx.clock)
+            val excluded = activeRejectedDests(ctx.clock) + l.destId
+            if (!reroute(fleet, ctx, "destination rejected sale", excludeExtra = excluded)) {
+                val count = ctx.markets.snapshot().size
+                pause(fleet, ctx, "$PAUSE_DEST_REJECTED_PREFIX${l.destId}|bm=${if (ctx.allowBlackMarkets) 1 else 0}|n=$count")
+            }
+            return
+        }
+        finishSell(fleet, ctx, l, attempt)
+    }
+
+    private class SellAttemptOutcome(
+        val txKey: String,
+        val result: TradeSubmitResult,
+        val committed: Boolean,
+        val sales: List<Sale>,
+        val lost: List<Pair<PlannedLot, Int>>,
+        val totalRevLong: Long,
+        val eventSoldCost: Float,
+        val eventLostCost: Float,
+        val eventRefunded: Float,
+        val eventAbsorbedLoss: Float,
+        val eventBooked: Boolean,
+        val eventPrepaid: Boolean,
+        val eventLostBooked: Boolean,
+        val eventLostPrepaid: Boolean,
+        val priorCargoCost: Float,
+        val nextQueued: PlannedLeg?,
+    )
+
+    private fun submitSellAttempt(
+        fleet: TradeFleet,
+        ctx: AgentContext,
+        l: PlannedLeg,
+        held: Map<String, Int>,
+        sales: List<Sale>,
+        now: Long,
+    ): SellAttemptOutcome {
         val txId = allocateTxId()
+        val txKey = formatTxKey(txId)
         val active = activeTxIds()
-        if (!active.add(txId)) return
+        if (!active.add(txId)) {
+            return SellAttemptOutcome(txKey, TradeSubmitResult.REJECTED, false, sales, emptyList(), 0L, 0f, 0f, 0f, 0f, false, false, false, false, cargoCost, null)
+        }
         val trades = sales.map {
             CommodityTrade(l.destId, it.lot.commodityId, it.quantity.toFloat(), Math.round(it.revenue).toFloat(), sale = true, blackMarket = it.blackMarket)
         }
@@ -765,123 +968,176 @@ class AutoTradeAgent(
         var eventLostPrepaid = false
         val totalRevLong = sales.sumOf { Math.round(it.revenue).toLong() }
         val result = try {
-            ctx.markets.tradeResult(fleet, trades, txId) {
-                if (useLots) {
-                    val periodId = ctx.ledger.currentPeriodId()
-                    val grouped = LinkedHashMap<LotGroupKey, Pair<Long, Long>>()
-                    val blackGrouped = HashMap<LotGroupKey, Long>()
-                    var unmatchedRev = 0L
-                    var unmatchedBlack = 0L
-                    var consumedSoldCost = 0L
+            ctx.markets.tradeResultWithKey(fleet, trades, txId, txKey) {
+                val lotSnap = lotBook?.snapshotOpenState()
+                val prevBlack = blackMarketSales
+                val prevCargoCost = cargoCost
+                val prevCostOnAccount = costOnAccount
+                val prevOppChecked = opportunityDropChecked
+                val prevLeg = leg
+                val prevQueued = ArrayList(queued)
+                val prevPhase = phase
+                val prevRecent = ArrayList(recentTrades)
+                val prevHistory = ArrayList(history)
+                val prevTradesCompleted = tradesCompleted
+                val prevTotalProfit = totalProfit
+                val prevBestTrade = bestTrade
+                try {
+                    if (useLots) {
+                        val periodId = ctx.ledger.currentPeriodId()
+                        val grouped = LinkedHashMap<LotGroupKey, Pair<Long, Long>>()
+                        val blackGrouped = HashMap<LotGroupKey, Long>()
+                        var unmatchedRev = 0L
+                        var unmatchedBlack = 0L
+                        var consumedSoldCost = 0L
+                        for (sale in sales) {
+                            val saleRev = Math.round(sale.revenue).toLong().coerceAtLeast(0L)
+                            val slices = lotBook!!.consume(fleetId, sale.lot.commodityId, sale.quantity)
+                            val matchedQty = slices.sumOf { it.quantity }
+                            if (matchedQty > 0) {
+                                val matchedRev = if (matchedQty >= sale.quantity) saleRev else Math.round(saleRev.toDouble() * matchedQty / sale.quantity).coerceIn(0L, saleRev)
+                                val revShares = LotBasis.allocateCosts(slices.map { it.quantity.toDouble() }, matchedRev)
+                                slices.forEachIndexed { idx, slice ->
+                                    consumedSoldCost += slice.cost
+                                    val key = LotGroupKey(slice.basis.orderId, slice.basis.fundingKind, sale.blackMarket, periodId)
+                                    val prev = grouped[key] ?: (0L to 0L)
+                                    grouped[key] = (prev.first + slice.cost) to (prev.second + revShares[idx])
+                                    if (sale.blackMarket) blackGrouped.merge(key, revShares[idx]) { a, b -> a + b }
+                                }
+                                val extraRev = saleRev - matchedRev
+                                if (extraRev > 0L) {
+                                    unmatchedRev += extraRev
+                                    if (sale.blackMarket) unmatchedBlack += extraRev
+                                }
+                            } else {
+                                unmatchedRev += saleRev
+                                if (sale.blackMarket) unmatchedBlack += saleRev
+                            }
+                        }
+                        var anyMonthly = false
+                        var anyPrepaid = false
+                        var refundedSum = 0L
+                        var absorbedSum = 0L
+                        for ((key, totals) in grouped) {
+                            val settlement = ctx.ledger.settleSaleGroup(fleetId, key, totals.first, totals.second, blackGrouped[key] ?: 0L)
+                            refundedSum += settlement.immediateWallet
+                            absorbedSum += settlement.absorbedLoss
+                            if (key.fundingKind == FundingKind.PREPAID_MONTHLY) {
+                                anyMonthly = true
+                                anyPrepaid = true
+                            } else if (key.fundingKind == FundingKind.LEGACY_ACCOUNT) {
+                                anyMonthly = true
+                            }
+                        }
+                        if (unmatchedRev > 0L) {
+                            ctx.ledger.bookOffload(fleetId, unmatchedRev.toFloat(), unmatchedBlack.toFloat())
+                            anyMonthly = true
+                        }
+                        var consumedLostCost = 0L
+                        var lostAccountCost = 0L
+                        var lostPrepaidCost = 0L
+                        for ((lot, qty) in lost) {
+                            val slices = lotBook!!.consume(fleetId, lot.commodityId, qty)
+                            for (slice in slices) {
+                                consumedLostCost += slice.cost
+                                when (slice.basis.fundingKind) {
+                                    FundingKind.PREPAID_MONTHLY -> lostPrepaidCost += slice.cost
+                                    FundingKind.LEGACY_ACCOUNT -> lostAccountCost += slice.cost
+                                    FundingKind.LEGACY_CASH -> Unit
+                                }
+                            }
+                        }
+                        if (lostPrepaidCost > 0L) ctx.ledger.recordPrepaidLoss(fleetId, lostPrepaidCost)
+                        if (lostAccountCost > 0L) ctx.ledger.recordLegacyAccountLoss(fleetId, lostAccountCost)
+                        // Unsold lots remain open in LotLedger so restarting or offloading cannot wash their cost basis.
+                        eventSoldCost = consumedSoldCost.toFloat()
+                        eventLostCost = consumedLostCost.toFloat()
+                        eventRefunded = refundedSum.toFloat()
+                        eventAbsorbedLoss = absorbedSum.toFloat()
+                        eventBooked = anyMonthly
+                        eventPrepaid = anyPrepaid
+                        eventLostBooked = lostAccountCost > 0L
+                        eventLostPrepaid = lostPrepaidCost > 0L
+                    } else if (booked) {
+                        ctx.ledger.bookSale(fleetId, totalRevLong.toFloat(), soldCost, blackSales)
+                        if (unsoldCost > 0f) ctx.ledger.bookUnsold(fleetId, unsoldCost)
+                        if (lostCost > 0f) ctx.ledger.bookUnsold(fleetId, lostCost)
+                    } else {
+                        ctx.ledger.deposit(totalRevLong.toFloat())
+                    }
+                    blackMarketSales += blackSales
                     for (sale in sales) {
-                        val saleRev = Math.round(sale.revenue).toLong().coerceAtLeast(0L)
-                        val slices = lotBook!!.consume(fleetId, sale.lot.commodityId, sale.quantity)
-                        val matchedQty = slices.sumOf { it.quantity }
-                        if (matchedQty > 0) {
-                            val matchedRev = if (matchedQty >= sale.quantity) saleRev else Math.round(saleRev.toDouble() * matchedQty / sale.quantity).coerceIn(0L, saleRev)
-                            val revShares = LotBasis.allocateCosts(slices.map { it.quantity.toDouble() }, matchedRev)
-                            slices.forEachIndexed { idx, slice ->
-                                consumedSoldCost += slice.cost
-                                val key = LotGroupKey(slice.basis.orderId, slice.basis.fundingKind, sale.blackMarket, periodId)
-                                val prev = grouped[key] ?: (0L to 0L)
-                                grouped[key] = (prev.first + slice.cost) to (prev.second + revShares[idx])
-                                if (sale.blackMarket) blackGrouped.merge(key, revShares[idx]) { a, b -> a + b }
-                            }
-                            val extraRev = saleRev - matchedRev
-                            if (extraRev > 0L) {
-                                unmatchedRev += extraRev
-                                if (sale.blackMarket) unmatchedBlack += extraRev
-                            }
-                        } else {
-                            unmatchedRev += saleRev
-                            if (sale.blackMarket) unmatchedBlack += saleRev
-                        }
+                        remember(ctx, RecentTrade(l.destId, sale.lot.commodityId, sale.quantity, sale = true, timestamp = now))
+                        record(ctx, l, sale)
                     }
-                    var anyMonthly = false
-                    var anyPrepaid = false
-                    var refundedSum = 0L
-                    var absorbedSum = 0L
-                    for ((key, totals) in grouped) {
-                        val settlement = ctx.ledger.settleSaleGroup(fleetId, key, totals.first, totals.second, blackGrouped[key] ?: 0L)
-                        refundedSum += settlement.immediateWallet
-                        absorbedSum += settlement.absorbedLoss
-                        if (key.fundingKind == FundingKind.PREPAID_MONTHLY) {
-                            anyMonthly = true
-                            anyPrepaid = true
-                        } else if (key.fundingKind == FundingKind.LEGACY_ACCOUNT) {
-                            anyMonthly = true
-                        }
-                    }
-                    if (unmatchedRev > 0L) {
-                        ctx.ledger.bookOffload(fleetId, unmatchedRev.toFloat(), unmatchedBlack.toFloat())
-                        anyMonthly = true
-                    }
-                    var consumedLostCost = 0L
-                    var lostAccountCost = 0L
-                    var lostPrepaidCost = 0L
-                    for ((lot, qty) in lost) {
-                        val slices = lotBook!!.consume(fleetId, lot.commodityId, qty)
-                        for (slice in slices) {
-                            consumedLostCost += slice.cost
-                            when (slice.basis.fundingKind) {
-                                FundingKind.PREPAID_MONTHLY -> lostPrepaidCost += slice.cost
-                                FundingKind.LEGACY_ACCOUNT -> lostAccountCost += slice.cost
-                                FundingKind.LEGACY_CASH -> Unit
-                            }
-                        }
-                    }
-                    if (lostPrepaidCost > 0L) ctx.ledger.recordPrepaidLoss(fleetId, lostPrepaidCost)
-                    if (lostAccountCost > 0L) ctx.ledger.recordLegacyAccountLoss(fleetId, lostAccountCost)
-                    // Unsold lots remain open in LotLedger so restarting or offloading cannot wash their cost basis.
-                    eventSoldCost = consumedSoldCost.toFloat()
-                    eventLostCost = consumedLostCost.toFloat()
-                    eventRefunded = refundedSum.toFloat()
-                    eventAbsorbedLoss = absorbedSum.toFloat()
-                    eventBooked = anyMonthly
-                    eventPrepaid = anyPrepaid
-                    eventLostBooked = lostAccountCost > 0L
-                    eventLostPrepaid = lostPrepaidCost > 0L
-                } else if (booked) {
-                    ctx.ledger.bookSale(fleetId, totalRevLong.toFloat(), soldCost, blackSales)
-                    if (unsoldCost > 0f) ctx.ledger.bookUnsold(fleetId, unsoldCost)
-                    if (lostCost > 0f) ctx.ledger.bookUnsold(fleetId, lostCost)
-                } else {
-                    ctx.ledger.deposit(totalRevLong.toFloat())
+                    cargoCost = 0f
+                    costOnAccount = false
+                    opportunityDropChecked = false
+                    leg = null
+                    if (nextQueued == null) queued.clear()
+                    phase = AgentPhase.EVALUATING
+                    committed = true
+                } catch (t: Throwable) {
+                    if (lotSnap != null) lotBook.restoreOpenState(lotSnap)
+                    blackMarketSales = prevBlack
+                    cargoCost = prevCargoCost
+                    costOnAccount = prevCostOnAccount
+                    opportunityDropChecked = prevOppChecked
+                    leg = prevLeg
+                    queued = prevQueued
+                    phase = prevPhase
+                    recentTrades = prevRecent
+                    history = prevHistory
+                    tradesCompleted = prevTradesCompleted
+                    totalProfit = prevTotalProfit
+                    bestTrade = prevBestTrade
+                    committed = false
+                    throw t
                 }
-                blackMarketSales += blackSales
-                for (sale in sales) {
-                    remember(ctx, RecentTrade(l.destId, sale.lot.commodityId, sale.quantity, sale = true, timestamp = now))
-                    record(ctx, l, sale)
-                }
-                cargoCost = 0f
-                costOnAccount = false
-                opportunityDropChecked = false
-                leg = null
-                if (nextQueued == null) queued.clear()
-                phase = AgentPhase.EVALUATING
-                committed = true
             }
         } finally {
             active.remove(txId)
         }
-        if (result == TradeSubmitResult.REJECTED) return
-        if (committed) {
-            if (lost.isNotEmpty() && eventLostCost > 0f) {
-                runCatching { ctx.events.emit(fleet, AgentEvent.CargoLost(lost.map { (lot, n) -> Goods(lot.commodityId, n) }, eventLostCost, eventLostBooked, eventLostPrepaid)) }
-            }
-            val goods = sales.map { Goods(it.lot.commodityId, it.quantity, it.blackMarket) }
-            val reportedProfit = if (useLots) totalRevLong.toFloat() - eventSoldCost else revenue - (priorCargoCost - lostCost)
+        return SellAttemptOutcome(
+            txKey, result, committed, sales, lost, totalRevLong,
+            eventSoldCost, eventLostCost, eventRefunded, eventAbsorbedLoss,
+            eventBooked, eventPrepaid, eventLostBooked, eventLostPrepaid, priorCargoCost, nextQueued,
+        )
+    }
+
+    private fun finishSell(fleet: TradeFleet, ctx: AgentContext, l: PlannedLeg, attempt: SellAttemptOutcome) {
+        if (!attempt.committed) return
+        val useLots = usesLotLedger && ctx.ledger.lotLedger() != null
+        val revenue = attempt.sales.sumOf { it.revenue.toDouble() }.toFloat()
+        if (attempt.lost.isNotEmpty() && attempt.eventLostCost > 0f) {
             runCatching {
                 ctx.events.emit(
                     fleet,
-                    AgentEvent.Sold(l.destId, goods, totalRevLong.toFloat(), reportedProfit, eventBooked, eventRefunded, eventAbsorbedLoss, eventPrepaid),
+                    AgentEvent.CargoLost(
+                        attempt.lost.map { (lot, n) -> Goods(lot.commodityId, n) },
+                        attempt.eventLostCost,
+                        attempt.eventLostBooked,
+                        attempt.eventLostPrepaid,
+                    ),
                 )
             }
         }
-        if (result == TradeSubmitResult.EXTERNAL_UNKNOWN) {
-            pause(fleet, ctx, "external_unknown:sell:tx=$txId:market=${l.destId}")
+        val goods = attempt.sales.map { Goods(it.lot.commodityId, it.quantity, it.blackMarket) }
+        val reportedProfit = if (useLots) attempt.totalRevLong.toFloat() - attempt.eventSoldCost else revenue - (attempt.priorCargoCost - attempt.eventLostCost)
+        runCatching {
+            ctx.events.emit(
+                fleet,
+                AgentEvent.Sold(
+                    l.destId, goods, attempt.totalRevLong.toFloat(), reportedProfit,
+                    attempt.eventBooked, attempt.eventRefunded, attempt.eventAbsorbedLoss, attempt.eventPrepaid,
+                ),
+            )
+        }
+        if (attempt.result == TradeSubmitResult.EXTERNAL_UNKNOWN) {
+            pause(fleet, ctx, "external_unknown:sell:tx=${attempt.txKey}:market=${l.destId}")
             return
         }
+        val nextQueued = attempt.nextQueued
         if (nextQueued != null) {
             queued.removeAt(0)
             val verified = verifyQueuedLeg(fleet, ctx, nextQueued)
@@ -903,6 +1159,7 @@ class AutoTradeAgent(
      */
     private fun verifyQueuedLeg(fleet: TradeFleet, ctx: AgentContext, next: PlannedLeg): PlannedLeg? {
         if (!ctx.markets.isAccessible(next.sourceId) || !ctx.markets.isAccessible(next.destId)) return null
+        if (ctx.markets.isBlockaded(next.sourceId) || ctx.markets.isBlockaded(next.destId)) return null
         ctx.markets.refresh(next.sourceId, next.commodities(), ctx.allowBlackMarkets)
         val budget = ctx.coordinator.budgetFor(fleetId)
         val share = ctx.coordinator.planningBudgetFor(fleetId)
@@ -929,17 +1186,36 @@ class AutoTradeAgent(
         budgetShadowPrice: Float = 0f,
         prices: PriceModel = ctx.markets.prices(),
         travel: TravelModel = ctx.markets.travelFor(fleet),
-    ) = RouteSearch(
-        markets = ctx.markets.snapshot(),
-        commodities = ctx.markets.commodities(),
-        travel = travel,
-        prices = prices,
-        logistics = fleet.logistics(),
-        fuelUnitCost = ctx.markets.unitCosts().fuel,
-        settings = ctx.settings.search,
-        allowBlackMarkets = ctx.allowBlackMarkets,
-        budgetShadowPricePerDay = budgetShadowPrice,
-    )
+    ): RouteSearch {
+        val insuranceFn: ((String, Float, Float, Float) -> Long)? = if (ctx.markets.isExtendedMode()) {
+            null
+        } else {
+            { destId, buyCost, cargoSpace, ly ->
+                RouteInsurance.quote(
+                    extendedMode = false,
+                    settings = ctx.settings.insurance,
+                    insuredValue = buyCost.toDouble(),
+                    effectiveDp = fleet.effectiveCombatDp(),
+                    cargoSpace = cargoSpace,
+                    ly = ly,
+                    disrupted = ctx.markets.marketDisrupted(destId),
+                    knownHostileThreat = ctx.markets.marketHostileThreat(destId),
+                )
+            }
+        }
+        return RouteSearch(
+            markets = ctx.markets.snapshot(),
+            commodities = ctx.markets.commodities(),
+            travel = travel,
+            prices = prices,
+            logistics = fleet.logistics(),
+            fuelUnitCost = ctx.markets.unitCosts().fuel,
+            settings = ctx.settings.search,
+            allowBlackMarkets = ctx.allowBlackMarkets,
+            budgetShadowPricePerDay = budgetShadowPrice,
+            insuranceCost = insuranceFn,
+        )
+    }
 
     /** What [quantity] units of [lot] cost: the leg's actual cost shared by planned cost, which for lots this version bought is each lot's own price. */
     private fun costOf(l: PlannedLeg, lot: PlannedLot, quantity: Int): Float {
@@ -1106,16 +1382,18 @@ class AutoTradeAgent(
         reason: String,
         currentRevenue: Float = 0f,
         opportunistic: Boolean = false,
+        excludeExtra: Set<String> = emptySet(),
     ): Boolean {
         val l = leg ?: return false
-        val forced = !opportunistic && (!ctx.markets.isAccessible(l.destId) || currentRevenue <= 0f)
+        val forced = !opportunistic && (!ctx.markets.isAccessible(l.destId) || ctx.markets.isBlockaded(l.destId) || currentRevenue <= 0f)
         if (!forced && ctx.clock.daysSinceOrInfinity(lastReroute) < REROUTE_COOLDOWN_DAYS) return false
         val held = heldGoods(fleet, l)
         val cost = heldCost(l, held)
         val search = newSearch(fleet, ctx)
-        val isAccessible: (String) -> Boolean = { ctx.markets.isAccessible(it) }
+        val isAccessible: (String) -> Boolean = { ctx.markets.isAccessible(it) && !ctx.markets.isBlockaded(it) }
         val liveQuote: (String, String) -> theinvisiblehand.core.trade.CommodityQuote? =
-            { marketId, commodityId -> ctx.markets.liveQuote(marketId, commodityId, ctx.allowBlackMarkets) }
+            { marketId, commodityId -> ctx.markets.liveQuoteFor(marketId, commodityId, ctx.allowBlackMarkets, forSale = true) }
+        val excluded = activeRejectedDests(ctx.clock) + excludeExtra
         val best = if (opportunistic) {
             val rawDaysToCurrent = ctx.markets.travelFor(fleet).daysFromFleet(l.destId)
             if (rawDaysToCurrent <= OPPORTUNITY_MIN_DAYS_LEFT) return false
@@ -1126,7 +1404,7 @@ class AutoTradeAgent(
             val flow = ctx.coordinator.flowFor(fleetId)
             val alt = search.bestDiversionFor(
                 held,
-                exclude = setOf(l.destId),
+                exclude = excluded + l.destId,
                 minResidual = curResidual + minGain,
                 flow = flow,
                 isAccessible = isAccessible,
@@ -1140,6 +1418,7 @@ class AutoTradeAgent(
             val candidate = search.bestSaleFor(
                 held,
                 cost,
+                exclude = excluded,
                 isAccessible = isAccessible,
                 liveQuote = liveQuote,
             ) ?: return false
@@ -1257,21 +1536,16 @@ class AutoTradeAgent(
     }
 
     /**
-     * Ends trading for good. Open [FundingKind.PREPAID_MONTHLY] lots stay preserved in [LotLedger] so
-     * restarting or offloading cannot wash paid cargo into zero-cost loot. [FundingKind.LEGACY_ACCOUNT]
-     * lots settle their remaining owed principal immediately (removing them from U).
+     * Ends trading for good. Open [LotBasis] entries of ALL funding kinds stay preserved in [LotLedger]
+     * so stopping or pausing never closes legacy account debt early or washes prepaid/legacy cargo;
+     * each lot settles according to its [FundingKind] upon actual sale, handover, storage transfer, or loss.
      */
     fun stop(ledger: Ledger) {
         leg = null
         queued.clear()
         backhaulTargetId = null
         opportunityDropChecked = false
-        val lotBook = ledger.lotLedger()
-        if (lotBook != null && usesLotLedger) {
-            val accountLots = lotBook.closeByKind(fleetId, FundingKind.LEGACY_ACCOUNT)
-            val owed = accountLots.sumOf { it.costOpen }
-            if (owed > 0L) ledger.recordLegacyAccountLoss(fleetId, owed)
-            lotBook.closeByKind(fleetId, FundingKind.LEGACY_CASH)
+        if (ledger.lotLedger() != null && usesLotLedger) {
             cargoCost = 0f
             costOnAccount = false
             return
@@ -1290,8 +1564,8 @@ class AutoTradeAgent(
 
     /** Recheck both ends before buying. Even a large shortage can be off limits after a change of faction. */
     private fun stillOffered(ctx: AgentContext, leg: PlannedLeg, lot: PlannedLot, arrived: Boolean): OfferedLot? {
-        val source = ctx.markets.liveQuote(leg.sourceId, lot.commodityId, ctx.allowBlackMarkets) ?: return null
-        val dest = ctx.markets.liveQuote(leg.destId, lot.commodityId, ctx.allowBlackMarkets) ?: return null
+        val source = ctx.markets.liveQuoteFor(leg.sourceId, lot.commodityId, ctx.allowBlackMarkets, forSale = false) ?: return null
+        val dest = ctx.markets.liveQuoteFor(leg.destId, lot.commodityId, ctx.allowBlackMarkets, forSale = true) ?: return null
         val strict = ctx.settings.search.imbalancesOnly
         if (!source.hasSupply(strict) || !dest.hasDemand(strict)) return null
         // Before docking, the shelf can still be empty even though a restock is due.
@@ -1393,6 +1667,7 @@ class AutoTradeAgent(
         const val LOSS_TOLERANCE = 0.1f
 
         const val REROUTE_COOLDOWN_DAYS = 2f
+        const val REJECTED_DEST_COOLDOWN_DAYS = 2f
         const val OPPORTUNITY_DROP_RATIO = 0.85f
         const val OPPORTUNITY_CHECK_DAYS = 2f
         const val OPPORTUNITY_MIN_GAIN_FRACTION = 0.10f
@@ -1417,6 +1692,7 @@ class AutoTradeAgent(
         internal const val PAUSE_NO_MARKET_FULL_HOLD = "no_accessible_market_full_hold"
         internal const val PAUSE_UNSELLABLE_FULL_HOLD_PREFIX = "unsellable_cargo_full_hold:"
         internal const val PAUSE_NO_ACCESSIBLE_DEST_PREFIX = "no_accessible_dest:"
+        internal const val PAUSE_DEST_REJECTED_PREFIX = "dest_rejected:"
         const val PAUSE_RETREAT_PREFIX = "retreat_repair:"
         const val PAUSE_NEX_REBUILD = "nex_rebuild_paused"
         const val PAUSE_MISSING_GRACE = "missing_grace"

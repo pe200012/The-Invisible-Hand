@@ -78,7 +78,7 @@ class W1FixesTest {
         var sourceQty = 10f
         var destQty = 0f
         val food = CargoKey(CargoKind.COMMODITY, "food")
-        val from = stub<CargoAPI> { method, _ ->
+        val from = stub<CargoAPI> { method, args ->
             when (method) {
                 "getQuantity" -> sourceQty
                 "removeItems" -> {
@@ -86,11 +86,16 @@ class W1FixesTest {
                     sourceQty = (sourceQty - 4f).coerceAtLeast(0f)
                     false
                 }
+                "addItems" -> {
+                    sourceQty += args!![2] as Float
+                    null
+                }
                 else -> error(method)
             }
         }
         val to = stub<CargoAPI> { method, args ->
             when (method) {
+                "getQuantity" -> destQty
                 "addItems" -> {
                     destQty += args!![2] as Float
                     null

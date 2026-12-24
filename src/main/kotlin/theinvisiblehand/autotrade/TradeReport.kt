@@ -69,7 +69,7 @@ class TradeLedger(
         val epoch = carrierEpochProvider(fleetId)
         when (groupKey.fundingKind) {
             FundingKind.PREPAID_MONTHLY -> {
-                if (settlement.immediateWallet > 0L) PlayerTreasury.deposit(settlement.immediateWallet.toFloat())
+                if (settlement.immediateWallet > 0L) PlayerTreasury.depositCredits(settlement.immediateWallet)
                 // Only net profit enters income; absorbed losses are recorded for display and NEVER written to upkeep.
                 if (settlement.monthlyIncome > 0L || settlement.absorbedLoss > 0L || blackMarketSales > 0L) {
                     TradeReport.book(
@@ -107,7 +107,7 @@ class TradeLedger(
                 }
             }
             FundingKind.LEGACY_CASH -> {
-                if (settlement.immediateWallet > 0L) PlayerTreasury.deposit(settlement.immediateWallet.toFloat())
+                if (settlement.immediateWallet > 0L) PlayerTreasury.depositCredits(settlement.immediateWallet)
             }
         }
         return settlement
@@ -205,6 +205,13 @@ class TradeLedger(
     private fun whole(credits: Float): Float = Math.round(credits).toFloat()
 
     override fun deposit(amount: Float) = PlayerTreasury.deposit(amount)
+
+    override fun transferCargoOut(fleetId: String, commodityId: String, quantity: Int) {
+        if (quantity <= 0) return
+        val slices = lotLedgerProvider().transferToPlayer(fleetId, commodityId, quantity)
+        val accountCost = slices.filter { it.basis.fundingKind == FundingKind.LEGACY_ACCOUNT }.sumOf { it.cost }
+        if (accountCost > 0L) recordLegacyAccountLoss(fleetId, accountCost)
+    }
 }
 
 /**
@@ -311,8 +318,8 @@ internal object TradeReport {
             confirmedLoss = currentLines.sumOf { (it.absorbedLoss.toDouble() + it.cargoLoss.toDouble()).roundToLong().coerceAtLeast(0L) },
             directFees = currentLines.sumOf { it.directFees.toDouble().roundToLong().coerceAtLeast(0L) },
         )
-        // Read openingLoss solely from the immediately preceding month's marker; an empty month yields 0.
-        val openingLoss = previousLine?.closingLoss?.coerceAtLeast(0L) ?: 0L
+        // Read openingLoss solely from the immediately preceding month's marker; an empty or shadow month yields 0 (Q02).
+        val openingLoss = previousLine?.takeIf { !it.shadowOnly }?.closingLoss?.coerceAtLeast(0L) ?: 0L
         val shadowOnly = !NetworkOperatingFee.isActiveForPeriod(currentPeriodId, startPeriodId)
         return NetworkOperatingFee.compute(
             openingLoss = openingLoss,

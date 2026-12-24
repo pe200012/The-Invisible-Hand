@@ -82,15 +82,21 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
     override fun isAccessible(marketId: String): Boolean = Markets.isTradeable(Markets.byId(marketId), faction)
 
     private fun blackMarket(market: MarketAPI): SubmarketAPI? = market.submarketsCopy.firstOrNull {
-        it.plugin is BlackMarketPlugin && !it.plugin.isHidden && !it.plugin.isFreeTransfer
+        it.plugin is BlackMarketPlugin && !it.plugin.isHidden && !it.plugin.isFreeTransfer &&
+            runCatching { theinvisiblehand.procurement.Stock.isPluginEnabled(it.plugin) }.getOrDefault(false)
+    }
+
+    private fun openMarket(market: MarketAPI): SubmarketAPI? = market.getSubmarket(Submarkets.SUBMARKET_OPEN)?.takeIf {
+        !it.plugin.isHidden && !it.plugin.isFreeTransfer &&
+            runCatching { theinvisiblehand.procurement.Stock.isPluginEnabled(it.plugin) }.getOrDefault(false)
     }
 
     private fun venue(market: MarketAPI, black: Boolean): SubmarketAPI? =
-        if (black) blackMarket(market) else market.getSubmarket(Submarkets.SUBMARKET_OPEN)
+        if (black) blackMarket(market) else openMarket(market)
 
     override fun refresh(marketId: String, commodities: List<String>, allowBlackMarkets: Boolean) {
         val market = Markets.byId(marketId)?.takeIf { Markets.isTradeable(it, faction) && it.primaryEntity?.isExpired == false } ?: return
-        if (commodities.any { !market.isIllegal(it) }) venue(market, false)?.let {
+        if (commodities.any { !market.isIllegal(it) }) openMarket(market)?.let {
             TradeBooks.refresh(it)
             updateShelf(it)
         }
@@ -101,12 +107,39 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
     }
 
     override fun liveQuote(marketId: String, commodityId: String, allowBlackMarkets: Boolean): CommodityQuote? =
-        Markets.byId(marketId)?.let { quote(it, commodityId, allowBlackMarkets, estimate = false) }
+        liveQuoteFor(marketId, commodityId, allowBlackMarkets, forSale = false)
 
-    private fun quote(market: MarketAPI, id: String, allowBlackMarkets: Boolean, estimate: Boolean): CommodityQuote? {
+    override fun liveQuoteFor(marketId: String, commodityId: String, allowBlackMarkets: Boolean, forSale: Boolean): CommodityQuote? =
+        Markets.byId(marketId)?.let { quote(it, commodityId, allowBlackMarkets, estimate = false, forSale = forSale) }
+
+    private fun sampleCommodityStack(commodityId: String): com.fs.starfarer.api.campaign.CargoStackAPI? {
+        val cargo = Global.getFactory().createCargo(true)
+        cargo.addCommodity(commodityId, 1f)
+        return cargo.stacksCopy.firstOrNull { !it.isNull }
+    }
+
+    private fun isLegalOnSub(sub: SubmarketAPI, commodityId: String, forSale: Boolean): Boolean {
+        val sample = sampleCommodityStack(commodityId) ?: return false
+        val action = if (forSale) TransferAction.PLAYER_SELL else TransferAction.PLAYER_BUY
+        return try {
+            !sub.plugin.isIllegalOnSubmarket(sample, action)
+        } catch (e: RuntimeException) {
+            false
+        }
+    }
+
+    private fun quote(
+        market: MarketAPI,
+        id: String,
+        allowBlackMarkets: Boolean,
+        estimate: Boolean,
+        forSale: Boolean = false,
+    ): CommodityQuote? {
+        if (!Markets.isTradeable(market, faction) || market.hasCondition(Conditions.BLOCKADED)) return null
         val black = market.isIllegal(id)
         if (black && !allowBlackMarkets) return null
         val sub = venue(market, black) ?: return null
+        if (!isLegalOnSub(sub, id, forSale) && (!estimate || !isLegalOnSub(sub, id, !forSale))) return null
         val data = market.getCommodityData(id)
         val stock = Economy.stock(data)
         val current = sub.cargo.getCommodityQuantity(id)
@@ -141,7 +174,7 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
 
     override fun chargeInsurance(fleet: TradeFleet, amount: Long): Boolean {
         if (GameMode.isExtended() || amount <= 0L) return true
-        val ok = PlayerTreasury.withdraw(amount.toFloat())
+        val ok = PlayerTreasury.withdrawCredits(amount)
         if (!ok) {
             log.warn("Insurance surcharge skipped (insufficient credits) for ${fleet.name}[${fleet.id}] amount=$amount")
         }
@@ -157,19 +190,36 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
         txId: Long,
         prepayAmount: Float,
         onCommitted: () -> Unit,
+    ): TradeSubmitResult = tradeResultWithKey(fleet, trades, txId, txKey = "", prepayAmount = prepayAmount, onCommitted = onCommitted)
+
+    override fun tradeResultWithKey(
+        fleet: TradeFleet,
+        trades: List<CommodityTrade>,
+        txId: Long,
+        txKey: String,
+        prepayAmount: Float,
+        onCommitted: () -> Unit,
     ): TradeSubmitResult = submitTrades(
         fleet = fleet,
         trades = trades,
         txId = txId,
+        txKey = txKey,
         prepayAmount = prepayAmount,
         origin = if (trades.any { !it.sale }) TradeOrigin.AUTO_BUY else TradeOrigin.AUTO_SELL,
         onCommitted = onCommitted,
     )
 
+    private fun resolveTxKey(fleet: TradeFleet, txId: Long, txKey: String): String = when {
+        txKey.isNotBlank() -> txKey
+        txId > 0L -> "${fleet.id}:legacy:$txId"
+        else -> "${fleet.id}:local:${++localTxSeq}"
+    }
+
     private fun submitTrades(
         fleet: TradeFleet,
         trades: List<CommodityTrade>,
         txId: Long,
+        txKey: String = "",
         prepayAmount: Float,
         origin: TradeOrigin,
         onCommitted: () -> Unit,
@@ -182,10 +232,14 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
             log.warn("Trade rejected (invalid prepay amount=$prepayAmount) for ${fleet.name} [${fleet.id}]")
             return TradeSubmitResult.REJECTED
         }
-        val key = if (txId > 0L) "${fleet.id}:$txId" else "${fleet.id}:local:${++localTxSeq}"
-        if (key in inFlightTxKeys || key in committedTxKeys) {
-            log.warn("Trade rejected (duplicate or re-entrant tx=$key) for ${fleet.name} [${fleet.id}]")
+        val key = resolveTxKey(fleet, txId, txKey)
+        if (key in inFlightTxKeys) {
+            log.warn("Trade rejected (re-entrant tx=$key) for ${fleet.name} [${fleet.id}]")
             return TradeSubmitResult.REJECTED
+        }
+        committedTxResults[key]?.let { prior ->
+            log.info("Trade deduplicated (tx=$key returning prior=$prior) for ${fleet.name} [${fleet.id}]")
+            return prior
         }
         val marketId = trades.first().marketId
         if (trades.any { it.marketId != marketId }) {
@@ -197,8 +251,8 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
             return TradeSubmitResult.REJECTED
         }
         val market = Markets.byId(marketId) ?: return TradeSubmitResult.REJECTED
-        if (!Markets.isTradeable(market, faction) || market.primaryEntity?.isExpired != false) {
-            log.warn("Trade rejected (market unreachable) for ${fleet.name} [${fleet.id}] ${diagTag(marketId)}")
+        if (!Markets.isTradeable(market, faction) || market.hasCondition(Conditions.BLOCKADED) || market.primaryEntity?.isExpired != false) {
+            log.warn("Trade rejected (market unreachable or blockaded) for ${fleet.name} [${fleet.id}] ${diagTag(marketId)}")
             return TradeSubmitResult.REJECTED
         }
         if (!fleet.isAt(marketId)) {
@@ -218,28 +272,39 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
         }
         inFlightTxKeys.add(key)
         try {
-            val receipts = trades.groupBy { it.blackMarket }.map { (black, lines) ->
-                val sub = venue(market, black) ?: return TradeSubmitResult.REJECTED
+            val receipts = ArrayList<PlayerMarketTransaction>()
+            for ((black, lines) in trades.groupBy { it.blackMarket }) {
+                val sub = venue(market, black) ?: run {
+                    log.warn("Trade rejected (channel disabled/missing black=$black) for ${fleet.name} [${fleet.id}] ${diagTag(marketId)}")
+                    return TradeSubmitResult.REJECTED
+                }
                 val transaction = PlayerMarketTransaction(market, sub, CoreUITradeMode.OPEN)
                 for (line in lines) {
                     val cargo = if (line.sale) transaction.sold else transaction.bought
                     cargo.addCommodity(line.commodityId, line.quantity)
                     transaction.creditValue += if (line.sale) line.credits else -line.credits
                 }
-                transaction
+                receipts += transaction
             }
             // Aggregate validation across every venue: stock, legality and net hold/tank space.
             val boughtTotals = HashMap<String, Float>()
             val soldTotals = HashMap<String, Float>()
             for (receipt in receipts) {
+                val venueName = if (receipt.submarket.plugin is BlackMarketPlugin) "black" else "open"
                 for (stack in receipt.bought.stacksCopy) {
-                    if (receipt.submarket.cargo.getCommodityQuantity(stack.commodityId) < stack.size) return TradeSubmitResult.REJECTED
+                    if (receipt.submarket.cargo.getCommodityQuantity(stack.commodityId) < stack.size) {
+                        log.warn("Trade rejected (insufficient shelf stock venue=$venueName item=${stack.commodityId}) ${diagTag(marketId)}")
+                        return TradeSubmitResult.REJECTED
+                    }
                     val legal = try {
                         !receipt.submarket.plugin.isIllegalOnSubmarket(stack, TransferAction.PLAYER_BUY)
                     } catch (e: RuntimeException) {
                         false
                     }
-                    if (!legal) return TradeSubmitResult.REJECTED
+                    if (!legal) {
+                        log.warn("Trade rejected (illegal buy venue=$venueName item=${stack.commodityId}) ${diagTag(marketId)}")
+                        return TradeSubmitResult.REJECTED
+                    }
                     boughtTotals.merge(stack.commodityId, stack.size) { a, b -> a + b }
                 }
                 for (stack in receipt.sold.stacksCopy) {
@@ -248,7 +313,10 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
                     } catch (e: RuntimeException) {
                         false
                     }
-                    if (!legal) return TradeSubmitResult.REJECTED
+                    if (!legal) {
+                        log.warn("Trade rejected (illegal sell venue=$venueName item=${stack.commodityId}) ${diagTag(marketId)}")
+                        return TradeSubmitResult.REJECTED
+                    }
                     soldTotals.merge(stack.commodityId, stack.size) { a, b -> a + b }
                 }
             }
@@ -273,63 +341,84 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
                     return TradeSubmitResult.REJECTED
                 }
             }
-            // Withdraw prepaid cash before moving cargo; refund if physical movement rolls back.
-            var withdrawn = false
-            if (prepayAmount > 0f) {
-                if (!PlayerTreasury.withdraw(prepayAmount)) {
-                    log.warn("Trade rejected (treasury withdraw failed amount=$prepayAmount) for ${fleet.name} [${fleet.id}] ${diagTag(marketId)}")
-                    return TradeSubmitResult.REJECTED
-                }
-                withdrawn = true
-            }
-            // Physical movement with rollback on any shortfall.
-            val movedToFleet = ArrayList<Triple<CargoAPI, String, Float>>()
-            val movedToShelf = ArrayList<Triple<CargoAPI, String, Float>>()
-            fun rollbackPhysical() {
-                for ((shelf, id, amount) in movedToFleet.asReversed()) {
+            val prepayLong = Math.round(prepayAmount.toDouble())
+            val outcome = executeAtomicCommit(
+                prepayCredits = prepayLong,
+                withdraw = { amt -> PlayerTreasury.withdrawCredits(amt) },
+                refund = { amt -> PlayerTreasury.depositCredits(amt) },
+                moveCargo = { recordToFleet, recordToShelf ->
+                    for (receipt in receipts) {
+                        val shelf = receipt.submarket.cargo
+                        for (stack in receipt.bought.stacksCopy) {
+                            val id = stack.commodityId
+                            val beforeShelf = shelf.getCommodityQuantity(id)
+                            shelf.removeCommodity(id, stack.size)
+                            val removed = (beforeShelf - shelf.getCommodityQuantity(id)).coerceAtLeast(0f)
+                            if (removed + 1e-3f < stack.size) {
+                                if (removed > 0f) shelf.addCommodity(id, removed)
+                                return@executeAtomicCommit false
+                            }
+                            val beforeFleet = fleet.quantityOf(id)
+                            val added = try {
+                                fleet.addCargo(id, removed)
+                                (fleet.quantityOf(id) - beforeFleet).coerceAtLeast(0f)
+                            } catch (t: Throwable) {
+                                shelf.addCommodity(id, removed)
+                                throw t
+                            }
+                            if (added > 0f) recordToFleet(shelf, id, added)
+                            if (added + 1e-3f < removed) {
+                                shelf.addCommodity(id, removed - added)
+                                return@executeAtomicCommit false
+                            }
+                        }
+                        for (stack in receipt.sold.stacksCopy) {
+                            val id = stack.commodityId
+                            val beforeFleet = fleet.quantityOf(id)
+                            fleet.removeCargo(id, stack.size)
+                            val removed = (beforeFleet - fleet.quantityOf(id)).coerceAtLeast(0f)
+                            if (removed + 1e-3f < stack.size) {
+                                if (removed > 0f) fleet.addCargo(id, removed)
+                                return@executeAtomicCommit false
+                            }
+                            val beforeShelf = shelf.getCommodityQuantity(id)
+                            val added = try {
+                                shelf.addCommodity(id, removed)
+                                (shelf.getCommodityQuantity(id) - beforeShelf).coerceAtLeast(0f)
+                            } catch (t: Throwable) {
+                                fleet.addCargo(id, removed)
+                                throw t
+                            }
+                            if (added > 0f) recordToShelf(shelf, id, added)
+                            if (added + 1e-3f < removed) {
+                                fleet.addCargo(id, removed - added)
+                                return@executeAtomicCommit false
+                            }
+                        }
+                        shelf.removeEmptyStacks()
+                    }
+                    true
+                },
+                rollbackToFleet = { shelf, id, amount ->
+                    val before = fleet.quantityOf(id)
                     fleet.removeCargo(id, amount)
-                    shelf.addCommodity(id, amount)
-                }
-                for ((shelf, id, amount) in movedToShelf.asReversed()) {
+                    val taken = (before - fleet.quantityOf(id)).coerceAtLeast(0f)
+                    if (taken > 0f) shelf.addCommodity(id, taken)
+                },
+                rollbackToShelf = { shelf, id, amount ->
+                    val before = shelf.getCommodityQuantity(id)
                     shelf.removeCommodity(id, amount)
-                    fleet.addCargo(id, amount)
-                }
-                if (withdrawn) {
-                    PlayerTreasury.deposit(prepayAmount)
-                    withdrawn = false
-                }
+                    val taken = (before - shelf.getCommodityQuantity(id)).coerceAtLeast(0f)
+                    if (taken > 0f) fleet.addCargo(id, taken)
+                },
+                onCommitted = onCommitted,
+                onError = { t -> log.error("Trade tx=$key rolled back after failure for ${fleet.name}[${fleet.id}] ${diagTag(marketId)}", t) },
+            )
+            if (!outcome) {
+                return TradeSubmitResult.REJECTED
             }
-            for (receipt in receipts) {
-                val shelf = receipt.submarket.cargo
-                for (stack in receipt.bought.stacksCopy) {
-                    val before = shelf.getCommodityQuantity(stack.commodityId)
-                    shelf.removeCommodity(stack.commodityId, stack.size)
-                    val removed = (before - shelf.getCommodityQuantity(stack.commodityId)).coerceAtLeast(0f)
-                    if (removed + 1e-3f < stack.size) {
-                        if (removed > 0f) shelf.addCommodity(stack.commodityId, removed)
-                        rollbackPhysical()
-                        return TradeSubmitResult.REJECTED
-                    }
-                    fleet.addCargo(stack.commodityId, removed)
-                    movedToFleet += Triple(shelf, stack.commodityId, removed)
-                }
-                for (stack in receipt.sold.stacksCopy) {
-                    val before = fleet.quantityOf(stack.commodityId)
-                    fleet.removeCargo(stack.commodityId, stack.size)
-                    val removed = (before - fleet.quantityOf(stack.commodityId)).coerceAtLeast(0f)
-                    if (removed + 1e-3f < stack.size) {
-                        if (removed > 0f) fleet.addCargo(stack.commodityId, removed)
-                        rollbackPhysical()
-                        return TradeSubmitResult.REJECTED
-                    }
-                    shelf.addCommodity(stack.commodityId, removed)
-                    movedToShelf += Triple(shelf, stack.commodityId, removed)
-                }
-                shelf.removeEmptyStacks()
-            }
-            // Commit internal agent state and books strictly before plugins, sector listeners or UI.
-            onCommitted()
-            committedTxKeys.add(key)
+            // Internal settlement, phase advance and commit marker are now atomic before external reports run.
+            committedTxResults[key] = TradeSubmitResult.COMMITTED
             var unknown = false
             receipts.forEach { receipt ->
                 val result = TradeBooks.report(receipt, origin)
@@ -346,7 +435,11 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
                     log.info("Trade committed ${diagTag(marketId)} tx=$key fleet=${fleet.name}[${fleet.id}] venue=$venueName origin=$origin net=$net")
                 }
             }
-            return if (unknown) TradeSubmitResult.EXTERNAL_UNKNOWN else TradeSubmitResult.COMMITTED
+            if (unknown) {
+                committedTxResults[key] = TradeSubmitResult.EXTERNAL_UNKNOWN
+                return TradeSubmitResult.EXTERNAL_UNKNOWN
+            }
+            return TradeSubmitResult.COMMITTED
         } finally {
             inFlightTxKeys.remove(key)
         }
@@ -360,10 +453,22 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
         marketId: String,
         allowBlackMarkets: Boolean,
         txId: Long,
+    ): OffloadResult = offloadResultWithKey(fleet, marketId, allowBlackMarkets, txId)
+
+    override fun offloadResultWithKey(
+        fleet: TradeFleet,
+        marketId: String,
+        allowBlackMarkets: Boolean,
+        txId: Long,
+        txKey: String,
+        trackedFuelLots: Map<String, Int>,
+        onCommitted: (OffloadResult) -> Unit,
     ): OffloadResult {
         val market = Markets.byId(marketId) ?: return OffloadResult(emptyList(), TradeSubmitResult.REJECTED)
-        if (!Markets.isTradeable(market, faction) || market.primaryEntity?.isExpired != false || !fleet.isAt(marketId)) {
-            log.warn("Offload skipped (not at accessible market) ${diagTag(marketId)} fleet=${fleet.name}[${fleet.id}]")
+        if (!Markets.isTradeable(market, faction) || market.hasCondition(Conditions.BLOCKADED) ||
+            market.primaryEntity?.isExpired != false || !fleet.isAt(marketId)
+        ) {
+            log.warn("Offload skipped (not at accessible/unblockaded market) ${diagTag(marketId)} fleet=${fleet.name}[${fleet.id}]")
             return OffloadResult(emptyList(), TradeSubmitResult.REJECTED)
         }
         val campaignFleet = (fleet as StarsectorTradeFleet).fleet
@@ -373,7 +478,8 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
         val toStore = ArrayList<Pair<String, Float>>()
         val keptSummaries = ArrayList<String>()
         val loose = cargo.stacksCopy.filter(CargoRules::isLooseCommodity)
-        refresh(marketId, loose.mapNotNull { it.commodityId }, allowBlackMarkets)
+        val candidateIds = (loose.mapNotNull { it.commodityId } + trackedFuelLots.keys).distinct()
+        refresh(marketId, candidateIds, allowBlackMarkets)
         for (stack in loose) {
             val id = stack.commodityId ?: continue
             // Exclude quarantined post-battle enemy loot so auto-offload never washes it into free trade cash.
@@ -401,21 +507,33 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
             }
             sales += CommodityTrade(marketId, id, quantity, Math.round(price).toFloat(), sale = true, blackMarket = black)
         }
-        val submitResult = if (sales.isNotEmpty()) {
-            submitTrades(fleet, sales, txId = txId, prepayAmount = 0f, origin = TradeOrigin.AUTO_OFFLOAD) {}
-        } else {
-            TradeSubmitResult.COMMITTED
+        // Only offload fuel quantities explicitly tracked in LotLedger (never drain the fleet's own travel fuel).
+        for ((fuelId, lotQty) in trackedFuelLots) {
+            if (lotQty <= 0) continue
+            val aboard = cargo.getCommodityQuantity(fuelId)
+            val quarantined = CombatReconciler.get().quarantinedQuantity(fleet.id, fuelId)
+            val sellableQty = minOf(lotQty.toFloat(), (aboard - quarantined).coerceAtLeast(0f))
+            if (sellableQty <= 0f) continue
+            val black = market.isIllegal(fuelId)
+            val sub = if (black && !allowBlackMarkets) null else venue(market, black)
+            val legalToSell = sub != null && isLegalOnSub(sub, fuelId, forSale = true)
+            val price = if (legalToSell) Markets.sellPrice(market, fuelId, sellableQty, payTariffs(), black) else 0f
+            if (!legalToSell || price <= 0f) {
+                if (storage != null) toStore += fuelId to sellableQty else keptSummaries += "$fuelId:${sellableQty.toInt()}"
+                continue
+            }
+            sales += CommodityTrade(marketId, fuelId, sellableQty, Math.round(price).toFloat(), sale = true, blackMarket = black)
         }
-        val sold = if (submitResult != TradeSubmitResult.REJECTED) sales else emptyList()
-        var storedCount = 0
+        val storedList = ArrayList<Pair<String, Float>>()
         if (storage != null) {
             for ((id, quantity) in toStore) {
-                val moved = minOf(quantity, cargo.getCommodityQuantity(id))
-                if (moved > 0f) {
-                    cargo.removeCommodity(id, moved)
-                    storage.addCommodity(id, moved)
-                    storedCount++
-                }
+                val moved = CargoRules.move(
+                    from = cargo,
+                    to = storage,
+                    key = theinvisiblehand.core.dispatch.CargoKey(theinvisiblehand.core.dispatch.CargoKind.COMMODITY, id),
+                    quantity = minOf(quantity, cargo.getCommodityQuantity(id)),
+                )
+                if (moved > 0f) storedList += id to moved
             }
             CargoRules.moveItems(cargo, storage)
         } else {
@@ -424,8 +542,30 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
             }
         }
         cargo.removeEmptyStacks()
-        if (storedCount > 0) {
-            log.info("Offload stored $storedCount commodity stack(s) locally ${diagTag(marketId)} fleet=${fleet.name}[${fleet.id}]")
+        var committedResult: OffloadResult? = null
+        val submitResult = if (sales.isNotEmpty()) {
+            submitTrades(fleet, sales, txId = txId, txKey = txKey, prepayAmount = 0f, origin = TradeOrigin.AUTO_OFFLOAD) {
+                val res = OffloadResult(sales, TradeSubmitResult.COMMITTED, storedList)
+                onCommitted(res)
+                committedResult = res
+            }
+        } else {
+            val res = OffloadResult(emptyList(), TradeSubmitResult.COMMITTED, storedList)
+            onCommitted(res)
+            committedResult = res
+            TradeSubmitResult.COMMITTED
+        }
+        val finalResult = if (submitResult == TradeSubmitResult.REJECTED) {
+            // Even when sales failed, any cargo already moved into local authorized storage must exit LotLedger.
+            if (storedList.isNotEmpty() && committedResult == null) {
+                onCommitted(OffloadResult(emptyList(), TradeSubmitResult.REJECTED, storedList))
+            }
+            OffloadResult(emptyList(), TradeSubmitResult.REJECTED, storedList)
+        } else {
+            (committedResult ?: OffloadResult(sales, submitResult, storedList)).copy(submitResult = submitResult)
+        }
+        if (storedList.isNotEmpty()) {
+            log.info("Offload stored ${storedList.size} commodity stack(s) locally ${diagTag(marketId)} fleet=${fleet.name}[${fleet.id}]")
         }
         if (keptSummaries.isNotEmpty()) {
             log.info("Offload kept ${keptSummaries.size} stack(s) aboard (no local storage access) ${diagTag(marketId)} fleet=${fleet.name}[${fleet.id}] items=$keptSummaries")
@@ -433,7 +573,7 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
         } else {
             lastOffloadKeptKey.remove(fleet.id)
         }
-        return OffloadResult(sold, submitResult)
+        return finalResult
     }
 
     private fun notifyOffloadKept(fleetId: String, fleetName: String, market: MarketAPI, keptSummaries: List<String>) {
@@ -457,23 +597,25 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
     private fun buildSnapshot(): List<MarketView> {
         val commodities = tradeableCommodities().map { it.id }
         val unitsPerLy = Misc.getUnitsPerLightYear()
-        return Markets.tradeable(faction).map { market ->
-            val quotes = HashMap<String, CommodityQuote>(commodities.size)
-            for (id in commodities) {
-                quotes[id] = quote(market, id, allowBlackMarkets = true, estimate = true) ?: continue
+        return Markets.tradeable(faction)
+            .filterNot { it.hasCondition(Conditions.BLOCKADED) }
+            .map { market ->
+                val quotes = HashMap<String, CommodityQuote>(commodities.size)
+                for (id in commodities) {
+                    quotes[id] = quote(market, id, allowBlackMarkets = true, estimate = true, forSale = false) ?: continue
+                }
+                val hyper = market.locationInHyperspace
+                MarketView(
+                    id = market.id,
+                    name = market.name,
+                    size = market.size,
+                    systemId = market.starSystem?.id,
+                    hyperX = hyper.x / unitsPerLy,
+                    hyperY = hyper.y / unitsPerLy,
+                    disrupted = market.hasCondition(TRADE_DISRUPTION_CONDITION),
+                    quotes = quotes,
+                )
             }
-            val hyper = market.locationInHyperspace
-            MarketView(
-                id = market.id,
-                name = market.name,
-                size = market.size,
-                systemId = market.starSystem?.id,
-                hyperX = hyper.x / unitsPerLy,
-                hyperY = hyper.y / unitsPerLy,
-                disrupted = market.hasCondition(TRADE_DISRUPTION_CONDITION) || market.hasCondition(Conditions.BLOCKADED),
-                quotes = quotes,
-            )
-        }
     }
 
     /** Only returns storage at [market] itself when the player is authorised to use it; never teleports across systems. */
@@ -521,10 +663,62 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
         private val byFaction = HashMap<String, StarsectorTradeMarkets>()
         private val lastOffloadKeptKey = HashMap<String, String>()
         private val inFlightTxKeys = HashSet<String>()
-        private val committedTxKeys = object : LinkedHashMap<String, Boolean>(MAX_TX_HISTORY, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean = size > MAX_TX_HISTORY
-        }.let { java.util.Collections.newSetFromMap(it) }
+        private val committedTxResults = object : LinkedHashMap<String, TradeSubmitResult>(MAX_TX_HISTORY, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TradeSubmitResult>?): Boolean = size > MAX_TX_HISTORY
+        }
         private var localTxSeq: Long = 0L
+
+        /**
+         * Pure atomic commit helper shared by [submitTrades] and unit tests (C01).
+         * Guarantees reverse-order compensation of every moved line and full refund of [prepayCredits]
+         * if physical movement or [onCommitted] fails before completion.
+         */
+        internal fun <T> executeAtomicCommit(
+            prepayCredits: Long,
+            withdraw: (Long) -> Boolean,
+            refund: (Long) -> Unit,
+            moveCargo: (recordToFleet: (T, String, Float) -> Unit, recordToShelf: (T, String, Float) -> Unit) -> Boolean,
+            rollbackToFleet: (T, String, Float) -> Unit,
+            rollbackToShelf: (T, String, Float) -> Unit,
+            onCommitted: () -> Unit,
+            onError: (Throwable) -> Unit = {},
+        ): Boolean {
+            var withdrawn = false
+            val movedToFleet = ArrayList<Triple<T, String, Float>>()
+            val movedToShelf = ArrayList<Triple<T, String, Float>>()
+            fun rollbackAll() {
+                for ((shelf, id, amount) in movedToFleet.asReversed()) runCatching { rollbackToFleet(shelf, id, amount) }
+                for ((shelf, id, amount) in movedToShelf.asReversed()) runCatching { rollbackToShelf(shelf, id, amount) }
+                if (withdrawn && prepayCredits > 0L) {
+                    runCatching { refund(prepayCredits) }
+                    withdrawn = false
+                }
+            }
+            if (prepayCredits > 0L) {
+                if (!withdraw(prepayCredits)) return false
+                withdrawn = true
+            }
+            return try {
+                val moved = moveCargo(
+                    { shelf, id, amount -> movedToFleet += Triple(shelf, id, amount) },
+                    { shelf, id, amount -> movedToShelf += Triple(shelf, id, amount) },
+                )
+                if (!moved) {
+                    rollbackAll()
+                    return false
+                }
+                onCommitted()
+                true
+            } catch (e: RuntimeException) {
+                rollbackAll()
+                onError(e)
+                false
+            } catch (e: Error) {
+                rollbackAll()
+                onError(e)
+                throw e
+            }
+        }
 
         /** Diagnostic context shared by trade, offload, dispatch and procurement logs. */
         internal fun diagTag(marketId: String): String {
@@ -592,7 +786,7 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
             byFaction.clear()
             lastOffloadKeptKey.clear()
             inFlightTxKeys.clear()
-            committedTxKeys.clear()
+            committedTxResults.clear()
             TravelCache.clear()
             TradeBooks.resetWarnings()
         }

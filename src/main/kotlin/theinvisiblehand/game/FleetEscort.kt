@@ -3,11 +3,14 @@ package theinvisiblehand.game
 import com.fs.starfarer.api.Global
 import com.fs.starfarer.api.campaign.CampaignFleetAPI
 import com.fs.starfarer.api.campaign.FactionAPI
+import com.fs.starfarer.api.campaign.SectorEntityToken
 import com.fs.starfarer.api.campaign.econ.MarketAPI
+import com.fs.starfarer.api.fleet.FleetMemberAPI
 import com.fs.starfarer.api.impl.campaign.ids.Conditions
 import com.fs.starfarer.api.util.Misc
 import theinvisiblehand.config.ModSettings
 import theinvisiblehand.core.dispatch.CargoKind
+import theinvisiblehand.core.dispatch.CargoRoom
 import theinvisiblehand.core.dispatch.ManifestLine
 import theinvisiblehand.core.trade.RouteInsurance
 
@@ -62,16 +65,69 @@ object FleetEscort {
         return total
     }
 
+    /**
+     * Unified insured base `(value, equivalentSpace)` for cargo plus towed ships (M05).
+     * Ensures pure towed-ship hauls never skip insurance just because `manifest` is empty, and mixed
+     * hauls price cargo and towed hulls consistently without double-counting.
+     */
+    fun estimateOrderInsuredBase(
+        manifest: List<ManifestLine>,
+        ships: List<FleetMemberAPI>,
+        load: CargoRoom? = null,
+    ): Pair<Double, Float> {
+        val cargoValue = estimateManifestValue(manifest)
+        val shipValue = ships.sumOf { RouteInsurance.capItemUnitValue(it.baseValue.toDouble().coerceAtLeast(0.0)) }
+        val cargoSpace = when {
+            manifest.isEmpty() -> 0f
+            load != null -> load.cargo + load.fuel + load.personnel
+            else -> CargoRules.load(manifest).let { it.cargo + it.fuel + it.personnel }
+        }
+        val shipSpace = ships.sumOf { maxOf(1f, it.deploymentPointsCost).toDouble() }.toFloat()
+        return (cargoValue + shipValue) to (cargoSpace + shipSpace)
+    }
+
     fun isDisrupted(market: MarketAPI?): Boolean =
         market != null && (market.hasCondition(TRADE_DISRUPTION_CONDITION) || market.hasCondition(Conditions.BLOCKADED))
 
     fun hasKnownHostileThreat(market: MarketAPI?, faction: FactionAPI): Boolean =
         market != null && (market.hasCondition(Conditions.BLOCKADED) || faction.isHostileTo(market.faction))
 
+    /** Pure positive-delta quote helper shared by automatic charging and manual redirect previews. */
+    fun quoteIncremental(
+        fleet: CampaignFleetAPI?,
+        destEntity: SectorEntityToken?,
+        disrupted: Boolean,
+        knownHostileThreat: Boolean,
+        insuredValue: Double,
+        cargoSpace: Float,
+        alreadyPaid: Long,
+    ): Long {
+        if (fleet == null || destEntity == null || GameMode.isExtended()) return 0L
+        if (!insuredValue.isFinite() || insuredValue <= 0.0 || !cargoSpace.isFinite() || cargoSpace <= 0f) return 0L
+        if (fleet.containingLocation != null && fleet.containingLocation === destEntity.containingLocation &&
+            Misc.getDistance(fleet.location, destEntity.location) <= destEntity.radius + ModSettings.current.behavior.arrivalDistance * 3f
+        ) {
+            return 0L
+        }
+        val ly = Misc.getDistanceLY(fleet, destEntity)
+        val detail = RouteInsurance.quoteDetail(
+            extendedMode = false,
+            settings = ModSettings.current.insurance,
+            insuredValue = insuredValue,
+            effectiveDp = effectiveCombatDP(fleet),
+            cargoSpace = cargoSpace,
+            ly = ly,
+            disrupted = disrupted,
+            knownHostileThreat = knownHostileThreat,
+        )
+        return RouteInsurance.incrementalPremium(detail.premium, alreadyPaid)
+    }
+
     /**
      * Quotes and withdraws only the positive normal-mode surcharge above [alreadyPaid].
-     * Always returns `0L` in Extended Mode, for empty cargo, or for same-port legs (`ly <= 0`).
-     * Never throws or blocks an escape/reroute if the player cannot afford the surcharge.
+     * Always returns `0L` in Extended Mode, for empty loads, or for same-port legs (`ly <= 0`).
+     * When [allowUnpaidEscape] is true (emergency reroute/stop-loss), insufficient funds logs a
+     * warning and returns `0L` instead of blocking escape.
      */
     fun chargeIncremental(
         fleet: CampaignFleetAPI?,
@@ -80,34 +136,35 @@ object FleetEscort {
         cargoSpace: Float,
         alreadyPaid: Long,
         label: String,
+    ): Long = chargeIncrementalAt(
+        fleet = fleet,
+        destEntity = destMarket?.primaryEntity,
+        destId = destMarket?.id ?: "player",
+        disrupted = isDisrupted(destMarket),
+        knownHostileThreat = hasKnownHostileThreat(destMarket, fleet?.faction ?: Global.getSector().playerFaction),
+        insuredValue = insuredValue,
+        cargoSpace = cargoSpace,
+        alreadyPaid = alreadyPaid,
+        label = label,
+    )
+
+    fun chargeIncrementalAt(
+        fleet: CampaignFleetAPI?,
+        destEntity: SectorEntityToken?,
+        destId: String,
+        disrupted: Boolean,
+        knownHostileThreat: Boolean,
+        insuredValue: Double,
+        cargoSpace: Float,
+        alreadyPaid: Long,
+        label: String,
     ): Long {
-        if (fleet == null || destMarket == null || GameMode.isExtended()) return 0L
-        if (!insuredValue.isFinite() || insuredValue <= 0.0 || !cargoSpace.isFinite() || cargoSpace <= 0f) return 0L
-        val target = destMarket.primaryEntity ?: return 0L
-        if (fleet.containingLocation != null && fleet.containingLocation === target.containingLocation &&
-            Misc.getDistance(fleet.location, target.location) <= target.radius + ModSettings.current.behavior.arrivalDistance * 3f
-        ) {
-            return 0L
-        }
-        val ly = Misc.getDistanceLY(fleet, target)
-        val detail = RouteInsurance.quoteDetail(
-            extendedMode = false,
-            settings = ModSettings.current.insurance,
-            insuredValue = insuredValue,
-            effectiveDp = effectiveCombatDP(fleet),
-            cargoSpace = cargoSpace,
-            ly = ly,
-            disrupted = isDisrupted(destMarket),
-            knownHostileThreat = hasKnownHostileThreat(destMarket, fleet.faction),
-        )
-        val delta = RouteInsurance.incrementalPremium(detail.premium, alreadyPaid)
-        if (delta <= 0L) return 0L
-        return if (PlayerTreasury.withdraw(delta.toFloat())) {
+        val delta = quoteIncremental(fleet, destEntity, disrupted, knownHostileThreat, insuredValue, cargoSpace, alreadyPaid)
+        if (delta <= 0L || fleet == null) return 0L
+        return if (PlayerTreasury.withdrawCredits(delta)) {
             log.info(
-                "Insurance charged [$label] ${StarsectorTradeMarkets.diagTag(destMarket.id)} " +
-                    "fleet=${fleet.name}[${fleet.id}] delta=$delta total=${alreadyPaid + delta} " +
-                    "rate=${"%.4f".format(detail.rate)} risk=${"%.2f".format(detail.risk)} " +
-                    "escort=${"%.2f".format(detail.escortRatio)}",
+                "Insurance charged [$label] ${StarsectorTradeMarkets.diagTag(destId)} " +
+                    "fleet=${fleet.name}[${fleet.id}] delta=$delta total=${alreadyPaid + delta}",
             )
             delta
         } else {

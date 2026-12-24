@@ -73,6 +73,9 @@ class PlannedLeg(
     /** True once [buy] has committed; keeps the highest paid normal-mode insurance exposure across reroutes. */
     var insurancePaid: Long = 0L
 
+    /** Planned normal-mode insurance premium reserved before buying (not yet paid). */
+    var estimatedInsurance: Long = 0L
+
     /** Highest insured cargo value baseline locked for this leg (normal mode only). */
     var insuranceValueBase: Double = 0.0
 
@@ -91,6 +94,7 @@ class PlannedLeg(
     fun withLots(lots: List<PlannedLot>, expectedRevenue: Float = this.expectedRevenue) =
         PlannedLeg(sourceId, destId, lots, expectedRevenue, expectedNetProfit, estimatedDays).also {
             it.insurancePaid = insurancePaid
+            it.estimatedInsurance = estimatedInsurance
             it.insuranceValueBase = insuranceValueBase
             it.unshieldedContract = unshieldedContract
         }
@@ -102,6 +106,7 @@ class PlannedLeg(
     private fun readResolve(): Any {
         if (lots == null) lots = arrayListOf(PlannedLot(commodityId ?: "", quantity, expectedBuyCost))
         if (insurancePaid < 0L) insurancePaid = 0L
+        if (estimatedInsurance < 0L) estimatedInsurance = 0L
         if (!insuranceValueBase.isFinite() || insuranceValueBase < 0.0) insuranceValueBase = 0.0
         return this
     }
@@ -112,7 +117,9 @@ class PlannedLeg(
         fun of(leg: TradeLeg) = PlannedLeg(
             leg.sourceId, leg.destId, leg.lots.map { PlannedLot(it.commodityId, it.quantity, it.buyCost, it.blackMarketBuy, it.blackMarketSale) },
             leg.sellRevenue, leg.netProfit, leg.days,
-        )
+        ).also {
+            it.estimatedInsurance = leg.estimatedInsurance.coerceAtLeast(0L)
+        }
     }
 }
 

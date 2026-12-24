@@ -290,8 +290,8 @@ class CombatReconciler private constructor() : EveryFrameScript, Serializable {
             } else {
                 resumeFromRebuild(fleet.id)
             }
-            // Keep duty flags reconciled and leases renewed independently of Economy.busy().
-            if (!isPausedForRetreat(fleet.id)) {
+            // Keep duty flags reconciled and leases renewed independently of Economy.busy() (never touch stopped lots-only fleets).
+            if (!info.lotsOnly && !isPausedForRetreat(fleet.id)) {
                 val mode = if (info.unshielded) DutyMode.UNSHIELDED else DutyMode.SHIELDED
                 FleetDutyPolicy.reconcile(fleet, mode, holdsOurTask = true)
             }
@@ -514,6 +514,7 @@ class CombatReconciler private constructor() : EveryFrameScript, Serializable {
 
     private fun isManagedAnywhere(fleetId: String): Boolean =
         AutoTradeManager.get().isTrading(fleetId) ||
+            AutoTradeManager.get().lotLedger().hasOpenFor(fleetId) ||
             LootDispatchManager.get().isCarrying(fleetId) ||
             ProcurementManager.get().orderOf(fleetId) != null ||
             TransferManager.get().orderOf(fleetId) != null
@@ -530,10 +531,22 @@ class CombatReconciler private constructor() : EveryFrameScript, Serializable {
         val groupId: String?,
         val carrierEpoch: String?,
         val unshielded: Boolean,
+        val lotsOnly: Boolean = false,
     )
 
     private fun collectActiveFleets(): List<ActiveFleetInfo> {
         val byId = LinkedHashMap<String, ActiveFleetInfo>()
+        // Include stopped fleets still holding open lots so destruction settles I* even without an agent (M02).
+        for (lot in AutoTradeManager.get().lotLedger().allOpen()) {
+            if (lot.fleetId.isBlank() || lot.fleetId in byId) continue
+            byId[lot.fleetId] = ActiveFleetInfo(
+                fleetId = lot.fleetId,
+                groupId = lot.groupId ?: lot.carrierEpoch?.substringBefore('|'),
+                carrierEpoch = lot.carrierEpoch,
+                unshielded = false,
+                lotsOnly = true,
+            )
+        }
         for (a in AutoTradeManager.get().allAgents()) {
             byId[a.fleetId] = ActiveFleetInfo(
                 a.fleetId,

@@ -102,7 +102,8 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         if (order.unshieldedContract && order.insurancePaid == 0L) DutyMode.UNSHIELDED else DutyMode.SHIELDED
 
     /** True while [fleetId] works on a transfer instead of auto-trading; a group still selling its trade cargo does not. */
-    fun holds(fleetId: String): Boolean = orderOf(fleetId)?.let { it.stage != TransferStage.WAITING_FOR_GROUP } == true
+    fun holds(fleetId: String, excludeOrderId: String? = null): Boolean =
+        orders.values.any { it.fleetId == fleetId && it.id != excludeOrderId && it.stage != TransferStage.WAITING_FOR_GROUP }
 
     /** True while a transfer waits for auto-trading [fleetId] to sell its trade cargo. */
     fun waitsFor(fleetId: String): Boolean = orderOf(fleetId)?.stage == TransferStage.WAITING_FOR_GROUP
@@ -213,6 +214,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         order.destination = TransferDestination.STORAGE
         order.destinationMarketId = market.id
         if (order.stage == TransferStage.WITH_PLAYER) order.stage = TransferStage.DELIVERING
+        Fleets.byId(order.fleetId)?.let { if (order.hasGoodsAboard()) chargeTransferInsurance(order, it) }
     }
 
     fun deliverToStorageOrQueue(orderId: String, market: MarketAPI): CommandResult {
@@ -731,16 +733,32 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         storage.removeEmptyStacks()
         val towed = ArrayList<String>()
         for (ship in order.ships.filter { it.state == TransferShipState.WAITING }) {
-            val member = storage.mothballedShips?.membersListCopy?.firstOrNull { it.id == ship.memberId }
+            val mothballed = storage.mothballedShips
+            val member = mothballed?.membersListCopy?.firstOrNull { it.id == ship.memberId }
             if (member == null) {
                 if (!order.hasNextSource()) order.shipGone(ship.memberId)
                 continue
             }
-            if (!TowedShips.get().add(order.id, member, market.id, order.carrierEpoch)) {
+            val removedOk = try {
+                mothballed.removeFleetMember(member)
+                mothballed.membersListCopy.none { it.id == member.id }
+            } catch (e: RuntimeException) {
+                false
+            }
+            if (!removedOk) {
                 order.shipGone(ship.memberId)
                 continue
             }
-            storage.mothballedShips.removeFleetMember(member)
+            val addedTow = try {
+                TowedShips.get().add(order.id, member, market.id, order.carrierEpoch)
+            } catch (e: RuntimeException) {
+                false
+            }
+            if (!addedTow) {
+                runCatching { mothballed.addFleetMember(member) }
+                order.shipGone(ship.memberId)
+                continue
+            }
             order.shipTowed(member.id, market.id)
             towed += ship.name
         }
@@ -764,8 +782,14 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
             val totalRoom = CargoRoom(aboard.cargo + freeAfter.cargo, aboard.fuel + freeAfter.fuel, aboard.personnel + freeAfter.personnel)
             val fill = StandingTransfer.fill(aboard, totalRoom)
             when (order.nextActionAfterPickup(leftAtStop, fill)) {
-                PickupAction.NEXT_SOURCE -> order.stage = TransferStage.PICKING_UP
-                PickupAction.DELIVER -> order.stage = TransferStage.DELIVERING
+                PickupAction.NEXT_SOURCE -> {
+                    order.stage = TransferStage.PICKING_UP
+                    if (order.hasGoodsAboard()) chargeTransferInsurance(order, fleet, destMarketIdOverride = order.activeSourceId())
+                }
+                PickupAction.DELIVER -> {
+                    order.stage = TransferStage.DELIVERING
+                    chargeTransferInsurance(order, fleet)
+                }
                 PickupAction.FINISH -> {
                     order.giveUpRest { CargoRules.quantity(storage, it) }
                     return finish(order, fleet, if (order.trips > 0) END_DELIVERED else END_NOTHING)
@@ -782,13 +806,32 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         chargeTransferInsurance(order, fleet)
     }
 
-    private fun chargeTransferInsurance(order: TransferOrder, fleet: CampaignFleetAPI) {
-        if (order.manifest.isEmpty()) return
-        val destMarket = Markets.byId(order.destinationMarketId) ?: return
-        val load = CargoRules.load(order.manifest)
-        val space = load.cargo + load.fuel + load.personnel
-        val insuredValue = FleetEscort.estimateManifestValue(order.manifest)
-        val delta = FleetEscort.chargeIncremental(fleet, destMarket, insuredValue, space, order.insurancePaid, "transfer:${order.id}")
+    private fun chargeTransferInsurance(order: TransferOrder, fleet: CampaignFleetAPI, destMarketIdOverride: String? = null) {
+        val ships = Hauls.ships(order)
+        if (order.manifest.isEmpty() && ships.isEmpty()) return
+        val destMarket = when {
+            destMarketIdOverride != null -> Markets.byId(destMarketIdOverride)
+            order.destination == TransferDestination.PLAYER -> null
+            else -> Markets.byId(order.destinationMarketId)
+        }
+        val destEntity = when {
+            destMarketIdOverride != null -> destMarket?.primaryEntity
+            order.destination == TransferDestination.PLAYER -> Global.getSector().playerFleet
+            else -> destMarket?.primaryEntity
+        } ?: return
+        val destId = destMarket?.id ?: "player"
+        val (insuredValue, space) = FleetEscort.estimateOrderInsuredBase(order.manifest, ships)
+        val delta = FleetEscort.chargeIncrementalAt(
+            fleet = fleet,
+            destEntity = destEntity,
+            destId = destId,
+            disrupted = FleetEscort.isDisrupted(destMarket),
+            knownHostileThreat = FleetEscort.hasKnownHostileThreat(destMarket, fleet.faction),
+            insuredValue = insuredValue,
+            cargoSpace = space,
+            alreadyPaid = order.insurancePaid,
+            label = "transfer:${order.id}",
+        )
         if (delta > 0L) order.insurancePaid += delta
     }
 
@@ -973,7 +1016,18 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
     }
 
     private fun toMarket(order: TransferOrder, fleet: CampaignFleetAPI) {
-        var market = Markets.byId(order.destinationMarketId)?.takeIf { Markets.isTradeable(it, Global.getSector().playerFaction) }
+        val candidate = Markets.byId(order.destinationMarketId)
+        val block = theinvisiblehand.core.logistics.FleetDutyRules.preFlightBlock(
+            tradeable = candidate != null && Markets.isTradeable(candidate, Global.getSector().playerFaction),
+            blockaded = candidate?.hasCondition(com.fs.starfarer.api.impl.campaign.ids.Conditions.BLOCKADED) == true,
+            inBattle = fleet.battle != null,
+            isFleeing = !FleetDutyPolicy.canModifyAssignments(fleet),
+            canFit = true,
+        )
+        if (block == theinvisiblehand.core.logistics.PreFlightBlock.IN_BATTLE ||
+            block == theinvisiblehand.core.logistics.PreFlightBlock.FLEEING
+        ) return
+        var market = if (block == null) candidate else null
         if (market == null) {
             market = DispatchPricing.bestBuyer(fleet, DispatchPricing.sellable(order.manifest))
             if (market == null) {
@@ -1012,11 +1066,13 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         afterTrip(order, fleet)
     }
 
-    /** After a delivery or sale: the next trip, the unsold goods back to the source, or done. */
+    /** After a delivery or sale: the next trip (resetting per-trip insurance exposure — M05), returning unsold goods, or done. */
     private fun afterTrip(order: TransferOrder, fleet: CampaignFleetAPI) {
         when {
             !order.stopAfterDelivery && order.hasMoreToMove() -> {
                 if (advanceToAvailableSource(order) != null) {
+                    // Start a fresh loaded trip with zero paid insurance exposure.
+                    order.insurancePaid = 0L
                     order.stage = TransferStage.PICKING_UP
                 } else {
                     order.closeAll(TransferShortfall.GONE)
@@ -1267,7 +1323,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
             return FleetDutyPolicy.release(fleet, hasOurTaskOrLegacyOwnership = true)
         }
         if (FleetDutyPolicy.canModifyAssignments(fleet)) fleet.clearAssignments()
-        if (AutoTradeManager.get().resume(fleet)) return
+        if (AutoTradeManager.get().resume(fleet, releasingOrderId = order.id, releasingEpoch = order.carrierEpoch)) return
         FleetDutyPolicy.release(fleet, hasOurTaskOrLegacyOwnership = true)
         TIHCombatListener.retireAll(fleet)
         NexBridge.endHaul(fleet, (AutoTradeManager.get().idleMarket(fleet) ?: Markets.nearest(fleet))?.primaryEntity)

@@ -71,6 +71,9 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
     /** Locked half-month upkeep snapshot so automatic spending never shrinks the reserve floor mid-period. */
     private var budgetFloorLocked: Float = 0f
 
+    /** Signed whole-credit remainder compensating Starsector's `float` wallet rounding (M04). */
+    var walletRoundingRemainder: Long = 0L
+
     /** Settlement period id (`cycle-month`) when [budgetFloorLocked] was last captured. */
     private var budgetFloorPeriodId: String? = null
 
@@ -277,11 +280,16 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
 
     /**
      * Hands a task group that was away on other business back to its auto-trade agent, which carries on
-     * where it left off. Returns false when the group no longer auto-trades or is still held elsewhere.
+     * where it left off. [releasingOrderId] excludes solely the single order currently handing ownership
+     * back (M01) while still rejecting any third-party holder.
      */
-    fun resume(fleet: CampaignFleetAPI): Boolean {
+    fun resume(
+        fleet: CampaignFleetAPI,
+        releasingOrderId: String? = null,
+        releasingEpoch: String? = null,
+    ): Boolean {
         val agent = agents[fleet.id] ?: return false
-        if (Logistics.isDispatched(fleet.id) || Logistics.holds(fleet.id)) return false
+        if (Logistics.blocksAutoTradeResume(fleet.id, releasingOrderId)) return false
         val orderId = agent.orderId ?: "tih_trade_${Misc.genUID()}".also { agent.orderId = it }
         val epoch = nextEpoch()
         val status = ActivityText.status(Activity.WaitingToPlan)
@@ -314,6 +322,7 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
     fun stop(fleetId: String, reason: StopReason) {
         val agent = agents.remove(fleetId) ?: return
         agent.stop(runtime().ledger)
+        val hasOpenLots = lotLedger.hasOpenFor(fleetId)
         val fleet = Fleets.byId(fleetId)
         if (fleet != null) {
             fleet.memoryWithoutUpdate.unset(MEM_TRADING)
@@ -322,7 +331,8 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
             val busy = LootDispatchManager.get().isCarrying(fleet.id) || Logistics.holds(fleet.id)
             if (!busy) {
                 FleetDutyPolicy.release(fleet, hasOurTaskOrLegacyOwnership = true)
-                TIHCombatListener.retireAll(fleet)
+                // Keep combat listener alive while stopped fleet still holds open lots so destruction settles I* (M02).
+                if (!hasOpenLots) TIHCombatListener.retireAll(fleet)
             }
             if (reason.playerOrdered &&
                 FleetDutyPolicy.canModifyAssignments(fleet) &&
@@ -336,7 +346,7 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
             }
         }
         intels.remove(fleetId)?.markStopped(reason.textKey)
-        log.info("Auto-trade stopped for $fleetId: $reason")
+        log.info("Auto-trade stopped for $fleetId: $reason (openLotsRetained=$hasOpenLots)")
     }
 
     override fun advance(amount: Float) {
@@ -438,7 +448,6 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
 
     /** Writes off only the provable net cargo shortfall after surviving combat, idempotently per incident and lot. */
     fun applySurvivingLoss(fleet: CampaignFleetAPI, incidentId: String, combatLedger: CombatIncidentLedger): Boolean {
-        val agent = agents[fleet.id] ?: return false
         val openLots = lotLedger.openFor(fleet.id)
         if (openLots.isEmpty()) return false
         val cargo = Fleets.cargo(fleet)
@@ -482,12 +491,16 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
         return anyLoss
     }
 
-    /** Confirms total destruction: idempotently writes off all open lots once and stops the agent. */
+    /**
+     * Confirms total destruction: idempotently writes off all open lots once (even if the fleet was
+     * stopped and its agent already removed — M02) and stops any active agent.
+     */
     fun settleConfirmedDestroyed(fleetId: String, incidentId: String, combatLedger: CombatIncidentLedger) {
-        val agent = agents[fleetId] ?: return
+        val hasAgent = agents.containsKey(fleetId)
         val openLots = lotLedger.openFor(fleetId)
+        if (!hasAgent && openLots.isEmpty()) return
         for (lot in openLots) {
-            val lotKey = "${lot.orderId}:${lot.legSerial}:${lot.commodityId}"
+            val lotKey = "${lot.orderId}:${lot.legSerial}:${lot.commodityId}:${lot.lotSeq}"
             if (!combatLedger.claimWriteOff(incidentId, lotKey)) continue
             val slice = lot.consume(lot.qtyOpen)
             if (slice.quantity <= 0) continue
@@ -514,53 +527,63 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
         lotLedger.closeByKind(fleetId, FundingKind.PREPAID_MONTHLY)
         lotLedger.closeByKind(fleetId, FundingKind.LEGACY_ACCOUNT)
         lotLedger.closeByKind(fleetId, FundingKind.LEGACY_CASH)
-        stop(fleetId, StopReason.FLEET_LOST)
+        if (hasAgent) stop(fleetId, StopReason.FLEET_LOST)
     }
 
     /**
      * Nexerelin `disband()` already copied cargo to the player fleet: never book a total loss or duplicate cargo.
      * Prepaid lots leave automatic accounting as an asset transfer to the player; legacy account lots settle owed principal.
+     * Also closes open lots belonging to already-stopped fleets (M02).
      */
     fun settleNexDisbanded(fleetId: String) {
-        val agent = agents[fleetId] ?: return
+        val agent = agents[fleetId]
+        val hasLots = lotLedger.hasOpenFor(fleetId)
+        if (agent == null && !hasLots) return
         for (lot in lotLedger.closeByKind(fleetId, FundingKind.PREPAID_MONTHLY)) {
             log.info("Nex disband transferred prepaid lot ${lot.orderId} ${lot.commodityId} x${lot.qtyOpen} to player (no loss booked).")
         }
         val legacyOwed = lotLedger.closeByKind(fleetId, FundingKind.LEGACY_ACCOUNT).sumOf { it.costOpen }
         if (legacyOwed > 0L) runtime().ledger.recordLegacyAccountLoss(fleetId, legacyOwed)
         lotLedger.closeByKind(fleetId, FundingKind.LEGACY_CASH)
-        if (!agent.usesLotLedger && agent.legacyCostOnAccount && agent.cargoCost > 0f) {
+        if (agent != null && !agent.usesLotLedger && agent.legacyCostOnAccount && agent.cargoCost > 0f) {
             runtime().ledger.recordLegacyAccountLoss(fleetId, Math.round(agent.cargoCost).toLong())
         }
-        stop(fleetId, StopReason.TASK_REPLACED)
+        if (agent != null) stop(fleetId, StopReason.TASK_REPLACED)
     }
 
     /** Same group id rebuilt a brand-new entity: stop the old agent without reviving old lots onto the new fleet. */
     fun settleEntityReplaced(fleetId: String, incidentId: String, combatLedger: CombatIncidentLedger) {
-        if (!agents.containsKey(fleetId)) return
+        if (!agents.containsKey(fleetId) && !lotLedger.hasOpenFor(fleetId)) return
         settleConfirmedDestroyed(fleetId, incidentId, combatLedger)
     }
 
-    /** Unknown disappearance outlasted the 2-day grace window: release commitments and stop the agent cleanly. */
+    /**
+     * Unknown disappearance outlasted the 2-day grace window: settles every open LEGACY_ACCOUNT lot
+     * using a per-lot unique key and removes each lot strictly AFTER booking succeeds (M02, M23).
+     */
     fun settleMissingExpired(fleetId: String, incidentId: String, combatLedger: CombatIncidentLedger) {
-        if (!agents.containsKey(fleetId)) return
-        val agent = agents[fleetId]!!
-        log.warn("Auto-trade fleet $fleetId remained missing past grace window (incident=$incidentId); stopping without duplicate write-off.")
-        val message = MessageIntel(Text.get("combat.notify.missingExpiredTitle"), Misc.getNegativeHighlightColor())
-        Text.line(message, "combat.notify.missingExpired", listOf((intels[fleetId]?.fleetName ?: fleetId) to Misc.getHighlightColor()))
-        message.icon = TradeNotifications.ICON
-        message.sound = "ui_intel_log_update"
-        Text.notify(message, null)
-        // Legacy account balances still settle once when the fleet is gone.
-        if (agent.usesLotLedger) {
-            for (lot in lotLedger.closeByKind(fleetId, FundingKind.LEGACY_ACCOUNT)) {
-                if (combatLedger.claimWriteOff(incidentId, "${lot.orderId}:${lot.legSerial}:expired")) {
-                    runtime().ledger.recordLegacyAccountLoss(fleetId, lot.costOpen)
-                }
-            }
+        val agent = agents[fleetId]
+        val hasLots = lotLedger.hasOpenFor(fleetId)
+        if (agent == null && !hasLots) return
+        log.warn("Auto-trade fleet $fleetId remained missing past grace window (incident=$incidentId); settling open lots.")
+        if (agent != null) {
+            val message = MessageIntel(Text.get("combat.notify.missingExpiredTitle"), Misc.getNegativeHighlightColor())
+            Text.line(message, "combat.notify.missingExpired", listOf((intels[fleetId]?.fleetName ?: fleetId) to Misc.getHighlightColor()))
+            message.icon = TradeNotifications.ICON
+            message.sound = "ui_intel_log_update"
+            Text.notify(message, null)
+        }
+        if (hasLots) {
+            settleLegacyAccountExpired(
+                fleetId = fleetId,
+                incidentId = incidentId,
+                lotLedger = lotLedger,
+                combatLedger = combatLedger,
+                recordLoss = { owed -> runtime().ledger.recordLegacyAccountLoss(fleetId, owed) },
+            )
             lotLedger.closeByKind(fleetId, FundingKind.LEGACY_CASH)
         }
-        stop(fleetId, StopReason.FLEET_LOST)
+        if (agent != null) stop(fleetId, StopReason.FLEET_LOST)
     }
 
     private fun notifyPaused(fleetName: String, reason: String) {
@@ -613,6 +636,40 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
         ): FundingKind? {
             if (phase != AgentPhase.TO_DEST || !hasLeg || cargoCost <= 0f || lotsEmpty) return null
             return if (costOnAccount) FundingKind.LEGACY_ACCOUNT else FundingKind.LEGACY_CASH
+        }
+
+        /**
+         * Settles every open [FundingKind.LEGACY_ACCOUNT] lot for an expired missing fleet (M23).
+         * Uses a unique key per lot (`orderId:legSerial:commodityId:receiptId:ordinal:expired`) so
+         * multi-commodity legs and split lots never collide, and removes each lot strictly AFTER
+         * [recordLoss] succeeds so a failure leaves unsettled lots intact for retry.
+         */
+        internal fun settleLegacyAccountExpired(
+            fleetId: String,
+            incidentId: String,
+            lotLedger: LotLedger,
+            combatLedger: CombatIncidentLedger,
+            recordLoss: (Long) -> Unit,
+        ): Long {
+            val openLegacy = lotLedger.openFor(fleetId)
+                .filter { it.fundingKind == FundingKind.LEGACY_ACCOUNT }
+                .sortedWith(compareBy({ it.orderId }, { it.legSerial }, { it.commodityId }, { it.lotSeq }))
+            var totalSettled = 0L
+            for (lot in openLegacy) {
+                val writeOffKey = "${lot.orderId}:${lot.legSerial}:${lot.commodityId}:${lot.lotSeq}:expired"
+                if (combatLedger.hasApplied(incidentId, writeOffKey)) {
+                    lotLedger.removeOne(lot)
+                    continue
+                }
+                val owed = lot.costOpen
+                if (owed > 0L) {
+                    recordLoss(owed)
+                    totalSettled += owed
+                }
+                combatLedger.claimWriteOff(incidentId, writeOffKey)
+                lotLedger.removeOne(lot)
+            }
+            return totalSettled
         }
 
         /** Locks the first full charging month once; never defers an existing anchor on reload. */

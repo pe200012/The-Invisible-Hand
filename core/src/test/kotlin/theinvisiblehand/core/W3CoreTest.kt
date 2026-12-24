@@ -148,6 +148,8 @@ class W3CoreTest {
                     onCommitted()
                     return TradeSubmitResult.COMMITTED
                 }
+                override fun tradeResultWithKey(fleet: TradeFleet, trades: List<CommodityTrade>, txId: Long, txKey: String, prepayAmount: Float, onCommitted: () -> Unit): TradeSubmitResult =
+                    tradeResult(fleet, trades, txId, prepayAmount, onCommitted)
             }
             val ledger = object : theinvisiblehand.core.autotrade.Ledger by world {
                 private val book = LotLedger()

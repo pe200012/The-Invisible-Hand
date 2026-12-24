@@ -38,6 +38,8 @@ class LotBasis(
     val carrierEpoch: String? = null,
     val fleetId: String = "",
     val groupId: String? = null,
+    /** Persistent per-lot unique id assigned by [LotLedger] (backfilled on readResolve for older saves). */
+    var lotSeq: Long = 0L,
 ) : Serializable {
 
     var qtyOpen: Int = qtyOpen
@@ -65,6 +67,12 @@ class LotBasis(
         qtyOpen -= taken
         costOpen = (costOpen - allocated).coerceAtLeast(0L)
         return LotConsumption(this, taken, allocated)
+    }
+
+    /** Restores exact open quantity/cost during an atomic commit rollback. */
+    internal fun restoreOpen(quantity: Int, cost: Long) {
+        qtyOpen = quantity.coerceIn(0, qtyOriginal)
+        costOpen = cost.coerceIn(0L, costOriginal)
     }
 
     /** Matches legacy saves missing newer optional fields. */
@@ -122,7 +130,11 @@ data class LotConsumption(
     val cost: Long,
 )
 
-/** Settlement grouping key: same arrival, same order, same funding kind, same settlement period, and separate open/black venues. */
+/**
+ * Settlement grouping key: same arrival, same order, same funding kind, same settlement period, and
+ * **strictly separate open vs. black-market submarket receipts** (each refunds `min(C_sub, R_sub)`
+ * independently; Q02 specification locked).
+ */
 data class LotGroupKey(
     val orderId: String,
     val fundingKind: FundingKind,
@@ -183,17 +195,52 @@ data class SaleSettlement(
 class LotLedger : Serializable {
     private var lots: MutableList<LotBasis> = ArrayList()
     private var nextLegSerial: Long = 0L
+    private var nextLotSeq: Long = 0L
 
     fun nextLegSerial(): Long {
         nextLegSerial += 1L
         return nextLegSerial
     }
 
-    fun add(newLots: Collection<LotBasis>) {
-        for (lot in newLots) {
-            if (lot.qtyOpen > 0) lots.add(lot)
+    private fun ensureLotSeq(lot: LotBasis) {
+        if (lot.lotSeq <= 0L) {
+            nextLotSeq += 1L
+            lot.lotSeq = nextLotSeq
+        } else if (lot.lotSeq > nextLotSeq) {
+            nextLotSeq = lot.lotSeq
         }
     }
+
+    fun add(newLots: Collection<LotBasis>) {
+        for (lot in newLots) {
+            if (lot.qtyOpen > 0) {
+                ensureLotSeq(lot)
+                lots.add(lot)
+            }
+        }
+    }
+
+    /** Removes the exact [LotBasis] instances inserted by an aborted atomic commit. */
+    internal fun removeExact(entries: Collection<LotBasis>) {
+        if (entries.isEmpty()) return
+        lots.removeAll { candidate -> entries.any { it === candidate } }
+    }
+
+    /** Captures the open state of every lot currently tracked so an aborted commit can roll back cleanly. */
+    internal fun snapshotOpenState(): List<Triple<LotBasis, Int, Long>> =
+        lots.map { Triple(it, it.qtyOpen, it.costOpen) }
+
+    /** Restores lot list membership and open balances after a failed commit callback. */
+    internal fun restoreOpenState(snapshot: List<Triple<LotBasis, Int, Long>>) {
+        lots.clear()
+        for ((basis, qty, cost) in snapshot) {
+            basis.restoreOpen(qty, cost)
+            if (basis.qtyOpen > 0) lots.add(basis)
+        }
+    }
+
+    /** Removes the exact [basis] instance once its settlement/write-off has been recorded. */
+    fun removeOne(basis: LotBasis): Boolean = lots.removeAll { it === basis }
 
     fun allOpen(): List<LotBasis> = lots.filter { !it.isClosed }
 
@@ -263,6 +310,14 @@ class LotLedger : Serializable {
     @Suppress("SENSELESS_COMPARISON")
     private fun readResolve(): Any {
         if (lots == null) lots = ArrayList()
+        var maxSeq = nextLotSeq
+        for (lot in lots) {
+            if (lot.lotSeq > maxSeq) maxSeq = lot.lotSeq
+        }
+        nextLotSeq = maxSeq
+        for (lot in lots) {
+            if (lot.lotSeq <= 0L) ensureLotSeq(lot)
+        }
         return this
     }
 

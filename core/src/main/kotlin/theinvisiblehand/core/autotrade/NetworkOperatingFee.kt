@@ -53,7 +53,8 @@ object NetworkOperatingFee {
         val open = max(0L, openingLoss)
         val p = summary.profitBase
         val x = max(0L, p - open)
-        val closing = max(0L, -p)
+        // Migration shadow months neither charge fees nor accumulate loss carry-over (Q02 locked).
+        val closing = if (shadowOnly) 0L else max(0L, -p)
         val validParams = threshold.isFinite() && threshold > 0.0 && exponent.isFinite() && exponent > 0.0
         val cap = max(0L, summary.grossProfit)
         val fee = if (shadowOnly || !validParams || x.toDouble() <= threshold) {

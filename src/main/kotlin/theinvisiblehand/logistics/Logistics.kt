@@ -31,17 +31,35 @@ object Logistics {
     }
 
     /** True while [fleetId] carries or is reserved for a loot dispatch (including TO_SITE). */
-    fun isDispatched(fleetId: String): Boolean = LootDispatchManager.get().isCarrying(fleetId)
+    fun isDispatched(fleetId: String, excludeOrderId: String? = null): Boolean =
+        LootDispatchManager.get().isCarrying(fleetId, excludeOrderId)
 
     /** True while [fleetId] carries a loot dispatch or has a procurement or transfer order. */
-    fun busy(fleetId: String): Boolean =
-        isDispatched(fleetId) ||
-            ProcurementManager.get().orderOf(fleetId) != null ||
-            TransferManager.get().orderOf(fleetId) != null
+    fun busy(fleetId: String, excludeOrderId: String? = null): Boolean =
+        isDispatched(fleetId, excludeOrderId) ||
+            ProcurementManager.get().orderOf(fleetId)?.takeIf { it.id != excludeOrderId } != null ||
+            TransferManager.get().orderOf(fleetId)?.takeIf { it.id != excludeOrderId } != null
 
     /** True when [fleetId] is blocked from starting auto-trade by an active or pending logistics assignment. */
     fun blocksAutoTrade(fleetId: String): Boolean =
         isDispatched(fleetId) || holds(fleetId) || waitsFor(fleetId)
+
+    /**
+     * Pure ownership-handoff check (M01): excludes only the single order currently releasing [fleetId]
+     * while strictly rejecting any third-party dispatch, procurement or transfer holder.
+     */
+    internal fun canResumeAutoTrade(
+        dispatchedOrderIds: Collection<String>,
+        procurementHeldOrderIds: Collection<String>,
+        transferHeldOrderIds: Collection<String>,
+        releasingOrderId: String?,
+    ): Boolean =
+        dispatchedOrderIds.none { it != releasingOrderId } &&
+            procurementHeldOrderIds.none { it != releasingOrderId } &&
+            transferHeldOrderIds.none { it != releasingOrderId }
+
+    fun blocksAutoTradeResume(fleetId: String, releasingOrderId: String? = null): Boolean =
+        isDispatched(fleetId, releasingOrderId) || holds(fleetId, releasingOrderId)
 
     /** Task groups that may take a new procurement or transfer order now. */
     fun isFree(fleet: CampaignFleetAPI): Boolean = !busy(fleet.id) && NexBridge.intel(fleet) != null && NexBridge.mayInterrupt(fleet)
@@ -76,7 +94,8 @@ object Logistics {
     }
 
     /** True while an order holds [fleetId] instead of auto-trade; an order still waiting for the trade cargo to sell does not. */
-    fun holds(fleetId: String): Boolean = ProcurementManager.get().holds(fleetId) || TransferManager.get().holds(fleetId)
+    fun holds(fleetId: String, excludeOrderId: String? = null): Boolean =
+        ProcurementManager.get().holds(fleetId, excludeOrderId) || TransferManager.get().holds(fleetId, excludeOrderId)
 
     /** True while an order waits for auto-trading [fleetId] to sell what it carries. */
     fun waitsFor(fleetId: String): Boolean = ProcurementManager.get().waitsFor(fleetId) || TransferManager.get().waitsFor(fleetId)
@@ -85,14 +104,19 @@ object Logistics {
     fun takeOverWaiting(fleet: CampaignFleetAPI): Boolean =
         ProcurementManager.get().takeOverWaiting(fleet) || TransferManager.get().takeOverWaiting(fleet)
 
-    /** An auto-trading group with cargo of a trade aboard (including bought-in-flight cargo), or leftover cargo to sell first. */
+    /** A group with trade cargo aboard, leftover cargo to sell, or any open lot still tracked in [LotLedger] (M02). */
     fun sellingTradeCargo(fleet: CampaignFleetAPI): Boolean {
-        val agent = AutoTradeManager.get().agent(fleet.id) ?: return false
-        return hasTradeCargo(agent.phase, agent.cargoCost)
+        val hasOpenLots = AutoTradeManager.get().lotLedger().hasOpenFor(fleet.id)
+        val agent = AutoTradeManager.get().agent(fleet.id)
+        return if (agent == null) {
+            hasOpenLots
+        } else {
+            hasTradeCargo(agent.phase, agent.cargoCost, hasOpenLots)
+        }
     }
 
-    internal fun hasTradeCargo(phase: AgentPhase, cargoCost: Float): Boolean =
-        phase == AgentPhase.TO_DEST || phase == AgentPhase.OFFLOADING || (phase == AgentPhase.TO_SOURCE && cargoCost > 0f)
+    internal fun hasTradeCargo(phase: AgentPhase, cargoCost: Float, hasOpenLots: Boolean = false): Boolean =
+        hasOpenLots || phase == AgentPhase.TO_DEST || phase == AgentPhase.OFFLOADING || (phase == AgentPhase.TO_SOURCE && cargoCost > 0f)
 
     /**
      * The group's free room. A group still selling trade cargo counts the room that cargo frees: the goods

@@ -72,6 +72,7 @@ enum class TradeSubmitResult {
 data class OffloadResult(
     val sales: List<CommodityTrade>,
     val submitResult: TradeSubmitResult,
+    val stored: List<Pair<String, Float>> = emptyList(),
 )
 
 /** Live market access for one fleet's faction. */
@@ -96,6 +97,10 @@ interface TradeMarkets {
     fun refresh(marketId: String, commodities: List<String>, allowBlackMarkets: Boolean)
 
     fun liveQuote(marketId: String, commodityId: String, allowBlackMarkets: Boolean): CommodityQuote?
+
+    /** Direction-aware live quote checking buy vs. sell legality on the target submarket. */
+    fun liveQuoteFor(marketId: String, commodityId: String, allowBlackMarkets: Boolean, forSale: Boolean): CommodityQuote? =
+        liveQuote(marketId, commodityId, allowBlackMarkets)
 
     fun nearestAccessible(fleet: TradeFleet): String?
 
@@ -137,6 +142,20 @@ interface TradeMarkets {
         return TradeSubmitResult.COMMITTED
     }
 
+    /**
+     * Submits [trades] with a persistent, order/entity-scoped deduplication key [txKey]
+     * (`orderId|carrierEpoch|txSeq`) so restarting auto-trade on the same fleet never collides
+     * with old transaction numbers.
+     */
+    fun tradeResultWithKey(
+        fleet: TradeFleet,
+        trades: List<CommodityTrade>,
+        txId: Long = 0L,
+        txKey: String = "",
+        prepayAmount: Float = 0f,
+        onCommitted: () -> Unit = {},
+    ): TradeSubmitResult = tradeResult(fleet, trades, txId, prepayAmount, onCommitted)
+
     /** Clears the holds and returns completed sales. Stored cargo earns nothing. */
     fun offload(fleet: TradeFleet, marketId: String, allowBlackMarkets: Boolean): List<CommodityTrade>
 
@@ -147,6 +166,24 @@ interface TradeMarkets {
         allowBlackMarkets: Boolean,
         txId: Long = 0L,
     ): OffloadResult = OffloadResult(offload(fleet, marketId, allowBlackMarkets), TradeSubmitResult.COMMITTED)
+
+    /**
+     * Clears loose cargo and tracked leftover fuel lots with a scoped [txKey], invoking [onCommitted]
+     * strictly after physical movement succeeds and BEFORE external plugin/sector/UI notifications.
+     */
+    fun offloadResultWithKey(
+        fleet: TradeFleet,
+        marketId: String,
+        allowBlackMarkets: Boolean,
+        txId: Long = 0L,
+        txKey: String = "",
+        trackedFuelLots: Map<String, Int> = emptyMap(),
+        onCommitted: (OffloadResult) -> Unit = {},
+    ): OffloadResult {
+        val result = offloadResult(fleet, marketId, allowBlackMarkets, txId)
+        if (result.submitResult != TradeSubmitResult.REJECTED) onCommitted(result)
+        return result
+    }
 }
 
 data class CommodityTrade(
@@ -222,6 +259,15 @@ interface Ledger {
 
     /** Records an already-paid trade fee for tooltip/intel transparency without deducting cash again. */
     fun recordFeePaid(fleetId: String, fee: Long) {}
+
+    /** Exits up to [quantity] units of open lot basis from auto-trade accounting (storage transfer or player handover). */
+    fun transferCargoOut(fleetId: String, commodityId: String, quantity: Int) {
+        if (quantity <= 0) return
+        val book = lotLedger() ?: return
+        val slices = book.transferToPlayer(fleetId, commodityId, quantity)
+        val accountCost = slices.filter { it.basis.fundingKind == FundingKind.LEGACY_ACCOUNT }.sumOf { it.cost }
+        if (accountCost > 0L) recordLegacyAccountLoss(fleetId, accountCost)
+    }
 
     /** A leg's cargo sold for [revenue], bought for [cost]. */
     fun bookSale(fleetId: String, revenue: Float, cost: Float, blackMarketSales: Float)

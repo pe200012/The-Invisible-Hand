@@ -1,12 +1,12 @@
 # Classes the game writes into saves, as of the latest release. PersistenceContractTest explains each
 # rule when it fails. `+` marks fields that some saves lack (added after the class first reached a save).
 theinvisiblehand.core.autotrade.AutoTradeAgent: fleetId phase leg queued cargoCost +costOnAccount targetMarketId idleReason idleSince lastPlanned lastReroute +backhaulTargetId +recentTrades +legStartedAt lastIdleNotice recentRelocations startedAt totalProfit +blackMarketSales tradesCompleted bestTrade +madeFirstPurchase history +orderId +assignmentEpoch +carrierEpoch +nextTxId +pausedReason +usesLotLedger +unshieldedContract +retreatMarketId
-theinvisiblehand.core.autotrade.LotLedger: lots nextLegSerial
-theinvisiblehand.core.autotrade.LotBasis: orderId legSerial receiptId commodityId qtyOriginal costOriginal qtyOpen costOpen fundingKind carrierEpoch fleetId groupId
+theinvisiblehand.core.autotrade.LotLedger: lots nextLegSerial +nextLotSeq
+theinvisiblehand.core.autotrade.LotBasis: orderId legSerial receiptId commodityId qtyOriginal costOriginal qtyOpen costOpen fundingKind carrierEpoch fleetId groupId +lotSeq
 theinvisiblehand.core.autotrade.FundingKind = PREPAID_MONTHLY LEGACY_ACCOUNT LEGACY_CASH
 theinvisiblehand.core.dispatch.DispatchRecord: id requestedAt stage +mode fleetId targetMarketId manifest lastPromptAt revenue unitsSold soldGoodsName soldMixedGoods +carrier +siteId +siteSince +expiryWarned +feeRate +bookedManifest +prepaid +feePaid +storedUnits +storedAtName +returnedUnits +assignmentEpoch +carrierEpoch +originMarketId +siteLy +pausedReason +insurancePaid +unshieldedContract +escortFP +escortFeePaid +intentVersion +pendingIntent +groundDaysUsed +groundSince +cacheLifetimeLimit +cacheLifetimeFrozen
 theinvisiblehand.core.autotrade.AgentPhase = STAGING OFFLOADING EVALUATING IDLE RELOCATING TO_SOURCE TO_DEST
-theinvisiblehand.core.autotrade.PlannedLeg: sourceId destId expectedRevenue expectedNetProfit estimatedDays +lots commodityId quantity expectedBuyCost +insurancePaid +insuranceValueBase +unshieldedContract
+theinvisiblehand.core.autotrade.PlannedLeg: sourceId destId expectedRevenue expectedNetProfit estimatedDays +lots commodityId quantity expectedBuyCost +insurancePaid +estimatedInsurance +insuranceValueBase +unshieldedContract
 theinvisiblehand.core.autotrade.PlannedLot: commodityId quantity buyCost +blackMarketBuy +blackMarketSale
 theinvisiblehand.core.autotrade.IdleReason = NO_ROUTE CLAIMED_BY_OTHERS BUDGET_CLAIMED MARKET_CLAIMED NO_MARKETS
 theinvisiblehand.core.autotrade.RecentTrade: marketId commodityId quantity sale timestamp

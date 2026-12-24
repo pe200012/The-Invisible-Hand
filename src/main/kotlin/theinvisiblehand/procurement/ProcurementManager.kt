@@ -295,7 +295,8 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         if (order.unshieldedContract && order.insurancePaid == 0L) DutyMode.UNSHIELDED else DutyMode.SHIELDED
 
     /** True while [fleetId] works on an order instead of auto-trading; a group still selling its trade cargo does not. */
-    fun holds(fleetId: String): Boolean = orderOf(fleetId)?.let { it.stage != OrderStage.WAITING_FOR_GROUP } == true
+    fun holds(fleetId: String, excludeOrderId: String? = null): Boolean =
+        orders.values.any { it.fleetId == fleetId && it.id != excludeOrderId && it.stage != OrderStage.WAITING_FOR_GROUP }
 
     /** True while an order waits for auto-trading [fleetId] to sell its trade cargo. */
     fun waitsFor(fleetId: String): Boolean = orderOf(fleetId)?.stage == OrderStage.WAITING_FOR_GROUP
@@ -442,6 +443,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         order.delivery = Delivery.STORAGE
         order.storageMarketId = market.id
         if (order.stage == OrderStage.WITH_PLAYER) order.stage = OrderStage.DELIVERING
+        Fleets.byId(order.fleetId)?.let { if (order.hasGoodsAboard()) chargeOrderInsurance(order, it) }
     }
 
     /** Redirects to storage immediately when online/local, otherwise queues the latest intent. */
@@ -599,8 +601,18 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
 
     private fun buying(order: ProcurementOrder, fleet: CampaignFleetAPI) {
         val stop = order.stops.firstOrNull() ?: return toDelivery(order, fleet)
-        val market = Markets.byId(stop.marketId)?.takeIf { Markets.isTradeable(it, Global.getSector().playerFaction) }
-        if (market == null) {
+        val market = Markets.byId(stop.marketId)
+        val block = theinvisiblehand.core.logistics.FleetDutyRules.preFlightBlock(
+            tradeable = market != null && Markets.isTradeable(market, Global.getSector().playerFaction),
+            blockaded = market?.hasCondition(com.fs.starfarer.api.impl.campaign.ids.Conditions.BLOCKADED) == true,
+            inBattle = fleet.battle != null,
+            isFleeing = !FleetDutyPolicy.canModifyAssignments(fleet),
+            canFit = true,
+        )
+        if (block != null || market == null) {
+            if (block == theinvisiblehand.core.logistics.PreFlightBlock.IN_BATTLE ||
+                block == theinvisiblehand.core.logistics.PreFlightBlock.FLEEING
+            ) return
             order.stops.removeAt(0)
             return replan(order, fleet)
         }
@@ -642,16 +654,33 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
             return end(order, END_NOTHING)
         }
         order.stage = OrderStage.DELIVERING
-        if (order.delivery == Delivery.STORAGE) chargeOrderInsurance(order, fleet)
+        chargeOrderInsurance(order, fleet)
     }
 
     private fun chargeOrderInsurance(order: ProcurementOrder, fleet: CampaignFleetAPI) {
-        if (order.manifest.isEmpty()) return
-        val destMarket = Markets.byId(order.storageMarketId) ?: return
-        val load = CargoRules.load(order.manifest)
-        val space = load.cargo + load.fuel + load.personnel
-        val insuredValue = if (order.spent > 0f) order.spent.toDouble() else FleetEscort.estimateManifestValue(order.manifest)
-        val delta = FleetEscort.chargeIncremental(fleet, destMarket, insuredValue, space, order.insurancePaid, "procurement:${order.id}")
+        val ships = Hauls.ships(order)
+        if (order.manifest.isEmpty() && ships.isEmpty()) return
+        val destMarket = if (order.delivery == Delivery.STORAGE) Markets.byId(order.storageMarketId) else null
+        val destEntity = if (order.delivery == Delivery.STORAGE) {
+            destMarket?.primaryEntity
+        } else {
+            Global.getSector().playerFleet
+        } ?: return
+        val destId = destMarket?.id ?: "player"
+        val disrupted = FleetEscort.isDisrupted(destMarket)
+        val hostile = FleetEscort.hasKnownHostileThreat(destMarket, fleet.faction)
+        val (insuredValue, space) = FleetEscort.estimateOrderInsuredBase(order.manifest, ships)
+        val delta = FleetEscort.chargeIncrementalAt(
+            fleet = fleet,
+            destEntity = destEntity,
+            destId = destId,
+            disrupted = disrupted,
+            knownHostileThreat = hostile,
+            insuredValue = insuredValue,
+            cargoSpace = space,
+            alreadyPaid = order.insurancePaid,
+            label = "procurement:${order.id}",
+        )
         if (delta > 0L) order.insurancePaid += delta
     }
 
@@ -914,29 +943,59 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
                 break
             }
             val cost = price(quantity)
-            if (!PlayerTreasury.withdraw(cost)) {
+            val costLong = Math.round(cost.toDouble())
+            if (!PlayerTreasury.withdrawCredits(costLong)) {
                 why = Shortfall.UNAFFORDABLE
                 break
             }
             val type = CargoRules.itemType(key.kind)
             val data = CargoRules.itemData(key)
-            val removed = CargoRules.removeActual(sub.cargo, key, quantity.toFloat())
-            sub.cargo.removeEmptyStacks()
-            val actualQuantity = removed.toInt()
-            if (actualQuantity <= 0) {
-                PlayerTreasury.deposit(cost)
+            var removed = 0f
+            var added = 0f
+            var committedPurchase = false
+            try {
+                removed = CargoRules.removeActual(sub.cargo, key, quantity.toFloat())
+                val actualQuantity = removed.toInt()
+                if (actualQuantity <= 0) {
+                    if (removed > 0f) sub.cargo.addItems(type, data, removed)
+                    PlayerTreasury.depositCredits(costLong)
+                    why = Shortfall.SOLD_OUT
+                    continue
+                }
+                val leftoverRemoved = removed - actualQuantity.toFloat()
+                if (leftoverRemoved > 1e-3f) sub.cargo.addItems(type, data, leftoverRemoved)
+                added = CargoRules.addRawActual(fleet.cargo, type, data, actualQuantity.toFloat())
+                val receivedQty = added.toInt()
+                if (receivedQty <= 0) {
+                    if (added > 0f) CargoRules.removeActual(fleet.cargo, key, added)
+                    sub.cargo.addItems(type, data, actualQuantity.toFloat())
+                    PlayerTreasury.depositCredits(costLong)
+                    why = Shortfall.NO_ROOM
+                    break
+                }
+                val shortFromAdd = actualQuantity.toFloat() - receivedQty.toFloat()
+                if (shortFromAdd > 1e-3f) sub.cargo.addItems(type, data, shortFromAdd)
+                val actualCost = if (receivedQty == quantity) cost else price(receivedQty)
+                val actualCostLong = Math.round(actualCost.toDouble())
+                sub.cargo.removeEmptyStacks()
+                val receipt = receipts.getOrPut(sub.specId) { Receipt(sub) }
+                receipt.bought.addItems(type, data, receivedQty.toFloat())
+                receipt.total += actualCost
+                order.recordPurchase(line, receivedQty, actualCost, market.name, CampaignClock.now(), sub.blackMarket)
+                committedPurchase = true
+                if (costLong > actualCostLong) PlayerTreasury.depositCredits(costLong - actualCostLong)
+                left -= receivedQty
+                if (receivedQty < quantity) why = if (receivedQty < actualQuantity) Shortfall.NO_ROOM else Shortfall.SOLD_OUT
+            } catch (e: RuntimeException) {
+                log.error("Procurement buyGoods failed at ${market.id} for ${key.id}; rolling back.", e)
+                if (!committedPurchase) {
+                    if (added > 0f) runCatching { CargoRules.removeActual(fleet.cargo, key, added) }
+                    if (removed > 0f) runCatching { sub.cargo.addItems(type, data, removed) }
+                    runCatching { PlayerTreasury.depositCredits(costLong) }
+                }
                 why = Shortfall.SOLD_OUT
-                continue
+                break
             }
-            val actualCost = if (actualQuantity == quantity) cost else price(actualQuantity)
-            if (cost > actualCost) PlayerTreasury.deposit(cost - actualCost)
-            fleet.cargo.addItems(type, data, actualQuantity.toFloat())
-            val receipt = receipts.getOrPut(sub.specId) { Receipt(sub) }
-            receipt.bought.addItems(type, data, actualQuantity.toFloat())
-            receipt.total += actualCost
-            order.recordPurchase(line, actualQuantity, actualCost, market.name, CampaignClock.now(), sub.blackMarket)
-            left -= actualQuantity
-            if (actualQuantity < quantity) why = Shortfall.SOLD_OUT
         }
         if (left <= 0) return null
         // Too little room or money now will not be better at the next market; a sold-out or dearer market may be.
@@ -988,22 +1047,51 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         }
         val (sub, member) = pick
         val price = Stock.shipPrice(member, sub)
-        if (!PlayerTreasury.withdraw(price)) {
+        val priceLong = Math.round(price.toDouble())
+        if (!PlayerTreasury.withdrawCredits(priceLong)) {
             order.drop(line, line.open, Shortfall.UNAFFORDABLE)
             return Shortfall.UNAFFORDABLE
         }
-        if (!TowedShips.get().add(order.id, member, market.id, order.carrierEpoch)) {
-            PlayerTreasury.deposit(price)
+        val mothballed = sub.cargo.mothballedShips
+        val removedOk = mothballed != null && try {
+            mothballed.removeFleetMember(member)
+            mothballed.membersListCopy.none { it.id == member.id }
+        } catch (e: RuntimeException) {
+            log.error("Failed to remove purchased ship ${member.id} from ${market.id}; refunding.", e)
+            false
+        }
+        if (!removedOk) {
+            PlayerTreasury.depositCredits(priceLong)
             order.drop(line, line.open, Shortfall.SOLD_OUT)
             return Shortfall.SOLD_OUT
         }
-        if (member.id != line.itemId) line.replaceShip(member.id, market.id, member.fuelUse, Stock.shipName(member))
-        sub.cargo.mothballedShips.removeFleetMember(member)
-        receipts.getOrPut(sub.specId) { Receipt(sub) }.let {
-            it.ships += ShipSaleInfo(member, price)
-            it.total += price
+        val addedTow = try {
+            TowedShips.get().add(order.id, member, market.id, order.carrierEpoch)
+        } catch (e: RuntimeException) {
+            log.error("Failed to register towed ship ${member.id} for ${order.id}; restoring to seller and refunding.", e)
+            false
         }
-        order.recordPurchase(line, 1, price, market.name, CampaignClock.now(), sub.blackMarket)
+        if (!addedTow) {
+            runCatching { mothballed?.addFleetMember(member) }
+            PlayerTreasury.depositCredits(priceLong)
+            order.drop(line, line.open, Shortfall.SOLD_OUT)
+            return Shortfall.SOLD_OUT
+        }
+        try {
+            if (member.id != line.itemId) line.replaceShip(member.id, market.id, member.fuelUse, Stock.shipName(member))
+            receipts.getOrPut(sub.specId) { Receipt(sub) }.let {
+                it.ships += ShipSaleInfo(member, price)
+                it.total += price
+            }
+            order.recordPurchase(line, 1, price, market.name, CampaignClock.now(), sub.blackMarket)
+        } catch (e: RuntimeException) {
+            log.error("Failed to book ship purchase ${member.id} for ${order.id}; rolling back tow, seller and payment.", e)
+            runCatching { TowedShips.get().remove(order.id, member, TowDisposition.RETURNED) }
+            runCatching { mothballed?.addFleetMember(member) }
+            runCatching { PlayerTreasury.depositCredits(priceLong) }
+            order.drop(line, line.open, Shortfall.SOLD_OUT)
+            return Shortfall.SOLD_OUT
+        }
         return null
     }
 
@@ -1127,7 +1215,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
             return FleetDutyPolicy.release(fleet, hasOurTaskOrLegacyOwnership = true)
         }
         if (FleetDutyPolicy.canModifyAssignments(fleet)) fleet.clearAssignments()
-        if (AutoTradeManager.get().resume(fleet)) return
+        if (AutoTradeManager.get().resume(fleet, releasingOrderId = order.id, releasingEpoch = order.carrierEpoch)) return
         FleetDutyPolicy.release(fleet, hasOurTaskOrLegacyOwnership = true)
         TIHCombatListener.retireAll(fleet)
         NexBridge.endHaul(fleet, (AutoTradeManager.get().idleMarket(fleet) ?: Markets.nearest(fleet))?.primaryEntity)
