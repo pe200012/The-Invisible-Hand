@@ -154,6 +154,7 @@ class AutoTradeIntel(val fleetId: String, fleetName: String) : BaseIntelPlugin()
         Text.para(info, pad, "intel.minProfit", Text.credits(ModSettings.current.search.minProfitPerDay))
 
         info.addPara(Text.get("intel.playerTrade"), opad)
+        info.addPara(Text.get("intel.settlementRule"), Misc.getGrayColor(), pad)
         if (fleet != null) {
             val faction = Global.getSector().playerFaction
             val toggle = info.addAreaCheckbox(

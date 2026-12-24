@@ -47,41 +47,25 @@ class TradeNotifications(private val intelFor: (String) -> AutoTradeIntel?) : Ag
     private fun sold(fleet: TradeFleet, e: AgentEvent.Sold) = titled(fleet).apply {
         marketLine(e.marketId)
         goodsLine("notify.sold", "notify.soldMixed", e.goods, e.revenue)
-        if (e.prepaid) {
-            if (e.refunded > 0f) {
-                Text.line(this, "notify.refundedPrincipal", listOf(Text.credits(e.refunded) to hl()))
-            }
-            val profit = Math.round(e.profit)
-            if (profit > 0) {
-                Text.line(this, "notify.profitBooked", listOf(Text.credits(profit.toFloat()) to profitColor(profit.toFloat())))
-            } else if (e.absorbedLoss > 0f) {
-                Text.line(this, "notify.lossAbsorbed", listOf(Text.credits(e.absorbedLoss) to Misc.getNegativeHighlightColor()))
-            }
-            return@apply
-        }
         val profit = Math.round(e.profit)
-        val key = when {
-            e.booked && profit >= 0 -> "notify.profitBooked"
-            e.booked -> "notify.lossBooked"
-            profit >= 0 -> "notify.profitPaid"
-            else -> "notify.lossPaid"
+        when {
+            e.prepaid && profit <= 0 && e.absorbedLoss > 0f ->
+                Text.line(this, "notify.loss", listOf(Text.credits(e.absorbedLoss) to Misc.getNegativeHighlightColor()))
+            profit >= 0 ->
+                Text.line(this, "notify.profit", listOf(Text.credits(profit.toFloat()) to profitColor(profit.toFloat())))
+            else ->
+                Text.line(this, "notify.loss", listOf(Text.credits(abs(profit).toFloat()) to Misc.getNegativeHighlightColor()))
         }
-        Text.line(this, key, listOf(Text.credits(abs(profit).toFloat()) to profitColor(profit.toFloat())))
     }
 
     private fun lost(fleet: TradeFleet, e: AgentEvent.CargoLost) = titled(fleet).apply {
         goodsLine("notify.lost", "notify.lostMixed", e.goods, e.cost)
-        when {
-            e.prepaid -> Text.line(this, "notify.lossAlreadyPrepaid", emptyList())
-            e.booked -> Text.line(this, "notify.takenFromIncome", emptyList())
-        }
     }
 
     private fun offloaded(fleet: TradeFleet, e: AgentEvent.Offloaded) = titled(fleet).apply {
         marketLine(e.marketId)
         Text.line(this, "notify.offloaded", listOf(Text.credits(e.revenue) to hl()))
         blackMarketLine(e.blackMarketGoods)
-        Text.line(this, "notify.addedToIncome", emptyList())
     }
 
     private fun idle(fleet: TradeFleet, e: AgentEvent.Idle) = titled(fleet).apply {
