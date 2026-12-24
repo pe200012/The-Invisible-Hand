@@ -81,7 +81,9 @@ class CombatReconciler private constructor() : EveryFrameScript, Serializable {
 
     fun isFrozen(fleetId: String?): Boolean {
         if (fleetId.isNullOrEmpty()) return false
-        if (Fleets.byId(fleetId)?.battle != null) return true
+        // Nex can take control before the next lease tick. Do not mistake that for a new player order.
+        val fleet = Fleets.byId(fleetId)
+        if (fleet != null && (fleet.battle != null || NexBridge.isRebuildOrRepairOrder(fleet) || NexBridge.isDisbandingTask(fleet))) return true
         if (ledger.pending.values.any { !it.resolved && it.fleetId == fleetId }) return true
         return false
     }
@@ -205,13 +207,14 @@ class CombatReconciler private constructor() : EveryFrameScript, Serializable {
 
     /**
      * Called by any of the four managers instead of killing an order on a single `Fleets.byId == null`.
-     * Registers or advances a pending incident so Nex disband, group replacement and 2-day unknown-missing
-     * grace are always respected.
+     * Registers a missing fleet once. The interval handles Nex disband, group replacement and the
+     * two-day grace period for unknown disappearances.
      */
     fun handleMissingFleet(fleetId: String, groupId: String?, carrierEpoch: String?) {
         val meta = tracked[fleetId]
         val resolvedGroup = groupId ?: meta?.groupId
         val resolvedEpoch = carrierEpoch ?: meta?.carrierEpoch
+        if (ledger.activeFor(fleetId, resolvedEpoch) != null) return
         val inc = ledger.getOrCreateActive(
             fleetId = fleetId,
             groupId = resolvedGroup,
@@ -221,7 +224,7 @@ class CombatReconciler private constructor() : EveryFrameScript, Serializable {
             systemId = meta?.lastKnownSystemId,
         )
         if (inc.missingSince == NEVER) inc.missingSince = CampaignClock.now()
-        reconcileIncident(inc)
+        if (!reconciling) reconcileIfDirty()
     }
 
     /** Ensures listeners are deduplicated and duty flags are reconciled on every save load. */
@@ -250,11 +253,15 @@ class CombatReconciler private constructor() : EveryFrameScript, Serializable {
     }
 
     override fun advance(amount: Float) {
-        val hasDirty = ledger.pending.values.any { !it.resolved }
         val tick = interval ?: IntervalUtil(TICK_MIN_DAYS, TICK_MAX_DAYS).also { interval = it }
         tick.advance(Misc.getDays(amount))
-        if (!hasDirty && !tick.intervalElapsed()) return
-        reconcileNow()
+        if (tick.intervalElapsed() && lastReconcileAt != CampaignClock.now()) reconcileNow()
+        else reconcileIfDirty()
+    }
+
+    /** Managers may run before this script. Only a new callback warrants an early pass. */
+    fun reconcileIfDirty() {
+        if (ledger.hasDirtyIncidents()) reconcileNow()
     }
 
     /** Runs listener cleanup, active lease refresh, rebuild detection and pending combat resolution. */
@@ -267,6 +274,8 @@ class CombatReconciler private constructor() : EveryFrameScript, Serializable {
             syncActiveFleetsAndLeases()
             for (inc in ledger.pending.values.filter { !it.resolved }.toList()) {
                 try {
+                    // Clear before processing so a nested callback can request another pass.
+                    inc.dirty = false
                     reconcileIncident(inc)
                 } catch (e: RuntimeException) {
                     log.error("Combat incident reconciliation failed for ${inc.incidentId} (fleet=${inc.fleetId})", e)
@@ -450,8 +459,8 @@ class CombatReconciler private constructor() : EveryFrameScript, Serializable {
                 inc.emptyMembersTicks = 0
                 false
             } else {
-                inc.emptyMembersTicks += 1
-                true
+                if (inc.emptyMembersObservedAt != now) inc.emptyMembersTicks += 1
+                inc.emptyMembersTicks > 0
             }
         } else {
             inc.emptyMembersObservedAt = NEVER
@@ -477,7 +486,9 @@ class CombatReconciler private constructor() : EveryFrameScript, Serializable {
                 emptyMembersConfirmed = emptyMembersConfirmed,
             ),
         )
-        log.info("Reconciling ${inc.incidentId} fleet=${inc.fleetId} outcome=$outcome despawn=${inc.despawnKind} missingDays=$missingDays")
+        if (inc.observe(outcome)) {
+            log.info("Reconciling ${inc.incidentId} fleet=${inc.fleetId} outcome=$outcome despawn=${inc.despawnKind} missingDays=$missingDays")
+        }
         when (outcome) {
             CombatOutcome.NONE -> ledger.resolve(inc, outcome)
             CombatOutcome.IN_BATTLE -> Unit

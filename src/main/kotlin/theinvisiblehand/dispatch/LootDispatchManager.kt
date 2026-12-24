@@ -852,7 +852,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
     }
 
     override fun advance(amount: Float) {
-        CombatReconciler.get().reconcileNow()
+        CombatReconciler.get().reconcileIfDirty()
         if (Economy.busy()) return
         val tick = interval ?: IntervalUtil(TICK_MIN_DAYS, TICK_MAX_DAYS).also { interval = it }
         tick.advance(Misc.getDays(amount))
@@ -1027,7 +1027,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
     override fun runWhilePaused(): Boolean = false
 
     private fun step(record: DispatchRecord) {
-        if (record.pausedReason != null) return
+        if (record.pausedReason != null || CombatReconciler.get().isFrozen(record.fleetId)) return
         when (record.stage) {
             // v2.0.0 freighters that had not taken any cargo yet, or had delivered it.
             DispatchStage.PENDING_SPAWN, DispatchStage.INTERCEPTING, DispatchStage.AWAITING_ORDERS, DispatchStage.STANDING_DOWN -> {
@@ -1491,7 +1491,10 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
             CarrierKind.COURIER -> dismissCourier(fleet)
             CarrierKind.TASK_GROUP -> {
                 if (NexBridge.holdsHaulTask(fleet, record.id, record.assignmentEpoch.takeIf { it > 0 })) release(record, fleet)
-                else FleetDutyPolicy.release(fleet, hasOurTaskOrLegacyOwnership = true)
+                else {
+                    NexBridge.logTaskReplacement(fleet, "LootHaulTask", record.id, record.assignmentEpoch, record.carrierEpoch)
+                    FleetDutyPolicy.release(fleet, hasOurTaskOrLegacyOwnership = true)
+                }
             }
         }
     }

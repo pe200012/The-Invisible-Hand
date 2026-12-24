@@ -14,6 +14,7 @@ import theinvisiblehand.dispatch.LootDispatchManager
 import theinvisiblehand.game.CombatReconciler
 import theinvisiblehand.game.Economy
 import theinvisiblehand.game.IntelEnding
+import theinvisiblehand.game.NexBridge
 import theinvisiblehand.game.StarsectorTradeMarkets
 import theinvisiblehand.migration.SaveMigrationV1
 import theinvisiblehand.procurement.PortVisitListener
@@ -49,13 +50,14 @@ class InvisibleHandModPlugin : BaseModPlugin() {
         IntelEnding.resume(TransferIntel::class.java)
         SaveMigrationV1.run()
         AutoTradeManager.get().migrateLegacyLotsIfNeeded()
-        theinvisiblehand.game.NexBridge.migrateLegacyTaskTokens(
+        NexBridge.migrateLegacyTaskTokens(
             assignEpoch = { AutoTradeManager.get().nextEpoch() },
             autoTradeAgents = AutoTradeManager.get().allAgents(),
             dispatchRecords = LootDispatchManager.get().activeCarrierRecords(),
             procurementOrders = ProcurementManager.get().allOrders(),
             transferOrders = TransferManager.get().allOrders(),
         )
+        NexBridge.repairWaitOrbitsOnLoad(ModSettings.current.behavior.taskTimeLimitDays)
         AutoTradeManager.get().ensureOperatingFeeStartPeriod(newGame)
         TradeReport.recomputeOperatingFee()
         CombatReconciler.get().ensureListenersOnLoad()

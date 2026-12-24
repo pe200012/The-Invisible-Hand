@@ -37,6 +37,7 @@ import theinvisiblehand.core.procurement.OrderLine
 import theinvisiblehand.core.procurement.PortIntelStore
 import theinvisiblehand.core.procurement.PurchasePlanner
 import theinvisiblehand.core.procurement.RareQuote
+import theinvisiblehand.core.time.NEVER
 import theinvisiblehand.game.BlackMarketTariff
 import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.CargoRules
@@ -58,9 +59,9 @@ data class GoodsListing(
     val name: String,
     val unitRoom: CargoRoom,
     val offers: List<Offer>,
-    /** Snapshot timestamp (ms) when read from Extended Mode intel; -1 for live stock. */
-    val seenAt: Long = -1L,
-    /** True when the newest backing snapshot is older than `procurement.intelFreshDays`. */
+    /** Snapshot timestamp (ms) when read from Extended Mode intel; [NEVER] for live stock. */
+    val seenAt: Long = NEVER,
+    /** True when the displayed price snapshot is older than `procurement.intelFreshDays`. */
     val stale: Boolean = false,
     val intelSource: IntelSource? = null,
 )
@@ -94,7 +95,7 @@ class ShipListing(
     val baseHullId: String = member?.hullSpec?.baseHullId.orEmpty(),
     val name: String = member?.let { Stock.shipName(it) }.orEmpty(),
     val fuelPerLy: Float = member?.fuelUse ?: 0f,
-    val seenAt: Long = -1L,
+    val seenAt: Long = NEVER,
     val stale: Boolean = false,
     val intelSource: IntelSource? = null,
     val hullId: String = member?.hullSpec?.hullId ?: baseHullId,
@@ -511,7 +512,6 @@ object Stock {
         val black = legal != null
         val goodsOffers = LinkedHashMap<CargoKey, MutableList<Offer>>()
         val samples = HashMap<CargoKey, CargoStackAPI>()
-        val rareMeta = HashMap<CargoKey, Triple<Long, Boolean, IntelSource>>()
         val ships = LinkedHashMap<String, ShipListing>()
         val started = System.nanoTime()
         val now = CampaignClock.now()
@@ -542,10 +542,6 @@ object Stock {
                                 intelSource = snap.source,
                                 marketName = quote.marketName,
                             )
-                            val prev = rareMeta[key]
-                            if (prev == null || snap.seenAt > prev.first) {
-                                rareMeta[key] = Triple(snap.seenAt, stale, snap.source)
-                            }
                         } else {
                             // Never read live mothballedShips for remote catalog views (M18).
                             // Exclude ships locked by any active procurement/transfer order or tow hold (M21).
@@ -634,24 +630,17 @@ object Stock {
             val lineId = OrderLine.goodsLineId(key)
             val sampleStack = samples[key] ?: sampleCargo(key).stacksCopy.firstOrNull() ?: continue
             val prior = goods[lineId]
-            val meta = rareMeta[key]
-            val seenAt = maxOf(prior?.seenAt ?: -1L, meta?.first ?: -1L)
-            val intelSource = if (meta != null && (prior == null || meta.first >= prior.seenAt)) meta.third else prior?.intelSource
-            val stale = if (seenAt >= 0L) ((now - seenAt).coerceAtLeast(0L).toDouble() / ChannelSnapshot.MS_PER_DAY) > freshDays else false
-            val listing = prior?.copy(
-                offers = prior.offers + added,
-                seenAt = seenAt,
-                stale = stale,
-                intelSource = intelSource,
-            ) ?: GoodsListing(
-                key, sampleCargo(key), sampleStack.displayName, unitRoom(key), added,
-                seenAt = seenAt, stale = stale, intelSource = intelSource,
-            )
-            val offers = listing.offers
-            goods[lineId] = listing
-            // Always recompute lowest price, fresh vs stale counts, and price source across merged offers (m05).
+            // Use the same quote for the price, observation time, freshness and provenance.
+            val offers = prior?.offers.orEmpty() + added
             val summary = Catalog.summarizeOffers(offers, daysTo) ?: continue
             val best = summary.bestOffer
+            val listing = prior?.copy(
+                offers = offers, seenAt = best.seenAt, stale = best.stale, intelSource = best.intelSource,
+            ) ?: GoodsListing(
+                key, sampleCargo(key), sampleStack.displayName, unitRoom(key), offers,
+                seenAt = best.seenAt, stale = best.stale, intelSource = best.intelSource,
+            )
+            goods[lineId] = listing
             entries[lineId] = CatalogEntry(
                 lineId = lineId,
                 tab = tabOf(sampleStack),

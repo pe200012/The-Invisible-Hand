@@ -52,6 +52,13 @@ class PendingCombatIncident(
     var emptyMembersObservedAt: Long = NEVER
     var emptyMembersTicks: Int = 0
 
+    /** Repeated observations of a live battle keep the incident pending without spamming the log. */
+    fun observe(next: CombatOutcome): Boolean {
+        val changed = outcome != next
+        outcome = next
+        return changed
+    }
+
     @Suppress("SENSELESS_COMPARISON")
     private fun readResolve(): Any {
         if (despawnKind == null) despawnKind = DespawnKind.NONE
@@ -214,6 +221,8 @@ class CombatIncidentLedger : Serializable {
         return "tih_inc_$nextSeq"
     }
 
+    fun hasDirtyIncidents(): Boolean = pending.values.any { !it.resolved && it.dirty }
+
     /** Finds an unresolved incident for the same `(fleetId, carrierEpoch)`, merging late callbacks cleanly. */
     fun activeFor(fleetId: String, carrierEpoch: String?): PendingCombatIncident? =
         pending.values.firstOrNull { !it.resolved && it.fleetId == fleetId && it.carrierEpoch == carrierEpoch }
@@ -229,7 +238,6 @@ class CombatIncidentLedger : Serializable {
     ): PendingCombatIncident {
         val existing = activeFor(fleetId, carrierEpoch)
         if (existing != null) {
-            existing.dirty = true
             if (existing.systemId == null && systemId != null) existing.systemId = systemId
             if (existing.expectedGoods.isEmpty() && expectedGoods.isNotEmpty()) existing.expectedGoods.putAll(expectedGoods)
             if (existing.preBattleCargo.isEmpty() && preBattleCargo.isNotEmpty()) existing.preBattleCargo.putAll(preBattleCargo)

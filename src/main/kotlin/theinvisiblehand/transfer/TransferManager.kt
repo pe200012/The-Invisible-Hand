@@ -784,7 +784,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
     // --- the order's run -----------------------------------------------------------------------
 
     override fun advance(amount: Float) {
-        CombatReconciler.get().reconcileNow()
+        CombatReconciler.get().reconcileIfDirty()
         if (Economy.busy()) return
         val tick = interval ?: IntervalUtil(TICK_MIN_DAYS, TICK_MAX_DAYS).also { interval = it }
         tick.advance(Misc.getDays(amount))
@@ -1635,6 +1635,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
      * source/authorized storage ([TransferStage.RETURNING]) instead of teleporting cargo.
      */
     private fun reassigned(order: TransferOrder, fleet: CampaignFleetAPI) {
+        NexBridge.logTaskReplacement(fleet, "TransferTask", order.id, order.assignmentEpoch, order.carrierEpoch)
         if (CombatReconciler.get().isFrozen(fleet.id) || !FleetDutyPolicy.canModifyAssignments(fleet)) return
         order.closeAll(TransferShortfall.CANCELLED)
         val hasCustody = hasUndeliveredCustody(order)

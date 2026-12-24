@@ -23,6 +23,7 @@ import theinvisiblehand.core.procurement.CatalogEntry
 import theinvisiblehand.core.procurement.CatalogSort
 import theinvisiblehand.core.procurement.CatalogTab
 import theinvisiblehand.core.procurement.ChannelSnapshot
+import theinvisiblehand.core.time.isRecordedTime
 import theinvisiblehand.dispatch.DispatchText
 import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.GameMode
@@ -303,7 +304,7 @@ class ProcurementWindow(
             else -> detail
         }
         // Attribute the displayed lowest price explicitly to its backing offer's market and freshness (m05).
-        val lineText = if (entry.priceSeenAt >= 0L) {
+        val lineText = if (isRecordedTime(entry.priceSeenAt)) {
             val age = Counts.days(((CampaignClock.now() - entry.priceSeenAt).coerceAtLeast(0L).toDouble() / ChannelSnapshot.MS_PER_DAY).toFloat())
             val fromBase = entry.priceMarketName ?: entry.priceMarketId ?: "?"
             val fromLabel = if (entry.priceBlackMarket && ship == null) Text.format("proc.blackMarket", fromBase) else fromBase
@@ -373,7 +374,7 @@ class ProcurementWindow(
                 Misc.getRoundedValueMaxOneAfterDecimal(ship.fuelPerLy),
             )
             tooltip.addPara(Text.get("proc.window.shipSnapTooltip"), Misc.getGrayColor(), 4f)
-            if (ship.seenAt >= 0L) {
+            if (isRecordedTime(ship.seenAt)) {
                 val age = Counts.days(((CampaignClock.now() - ship.seenAt).coerceAtLeast(0L).toDouble() / ChannelSnapshot.MS_PER_DAY).toFloat())
                 val tag = if (ship.stale) Text.format("proc.intel.stale", age) else Text.format("proc.intel.seenAgo", age)
                 tooltip.addPara(tag, Misc.getGrayColor(), 2f)
@@ -401,7 +402,7 @@ class ProcurementWindow(
                 val (id, black, stale) = seller
                 val name = best.marketName ?: Markets.byId(id)?.name ?: id
                 val label = if (black) Text.format("proc.blackMarket", name) else name
-                if (best.seenAt >= 0L) {
+                if (isRecordedTime(best.seenAt)) {
                     val age = Counts.days(((now - best.seenAt).coerceAtLeast(0L).toDouble() / ChannelSnapshot.MS_PER_DAY).toFloat())
                     val tag = if (stale) Text.format("proc.intel.stale", age) else Text.format("proc.intel.seenAgo", age)
                     Text.para(tooltip, 3f, "proc.window.marketLineIntel", label, Misc.getWithDGS(units.toFloat()), Text.credits(best.unitPrice), Counts.days(stock.daysTo[id] ?: 0f), tag)

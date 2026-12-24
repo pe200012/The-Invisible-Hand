@@ -373,7 +373,7 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
 
     override fun advance(amount: Float) {
         // Freeze checks, listener cleanup, duty leases and local combat write-offs run outside Economy.busy().
-        CombatReconciler.get().reconcileNow()
+        CombatReconciler.get().reconcileIfDirty()
         if (Economy.busy()) return
         migrateLegacyLotsIfNeeded()
         val rt = runtime()
@@ -407,6 +407,7 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
             if (!CarrierIdentity.matchesFleet(agent.carrierEpoch, fleet.id) ||
                 !NexBridge.holdsAutoTradeTask(fleet, agent.orderId, agent.assignmentEpoch.takeIf { it > 0 })
             ) {
+                NexBridge.logTaskReplacement(fleet, "AutoTradeTask", agent.orderId, agent.assignmentEpoch, agent.carrierEpoch)
                 stop(agent.fleetId, StopReason.TASK_REPLACED)
                 continue
             }

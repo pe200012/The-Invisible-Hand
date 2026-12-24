@@ -11,6 +11,9 @@ import com.fs.starfarer.api.impl.campaign.shared.SharedData
 import com.fs.starfarer.api.impl.campaign.submarkets.BlackMarketPlugin
 import com.fs.starfarer.api.impl.campaign.submarkets.MilitarySubmarketPlugin
 import com.fs.starfarer.api.impl.campaign.submarkets.OpenMarketPlugin
+import exerelin.campaign.submarkets.Nex_BlackMarketPlugin
+import exerelin.campaign.submarkets.Nex_MilitarySubmarketPlugin
+import exerelin.campaign.submarkets.Nex_OpenMarketPlugin
 import theinvisiblehand.config.ModSettings
 
 /** Identifies which mod flow originated a market transaction for XP isolation. */
@@ -52,14 +55,14 @@ internal object TradeBooks {
         fun writeCommodity(id: String, quantity: Float, totalPrice: Float)
     }
 
-    /** Exact concrete-class allowlist for vanilla open/black/military plugins plus audited LTV concretes. */
-    internal fun isWhitelistedXpPlugin(plugin: SubmarketPlugin): Boolean {
-        val cls = plugin.javaClass
-        val vanilla = cls === OpenMarketPlugin::class.java ||
-            cls === BlackMarketPlugin::class.java ||
-            cls === MilitarySubmarketPlugin::class.java
-        return vanilla || Economy.isWhitelistedXpSubmarket(plugin)
-    }
+    /** Only these exact Nex classes inherit the audited vanilla transaction handlers. */
+    internal fun usesVanillaXpHandler(cls: Class<out SubmarketPlugin>): Boolean =
+        cls === OpenMarketPlugin::class.java || cls === Nex_OpenMarketPlugin::class.java ||
+            cls === BlackMarketPlugin::class.java || cls === Nex_BlackMarketPlugin::class.java ||
+            cls === MilitarySubmarketPlugin::class.java || cls === Nex_MilitarySubmarketPlugin::class.java
+
+    internal fun isWhitelistedXpPlugin(plugin: SubmarketPlugin): Boolean =
+        usesVanillaXpHandler(plugin.javaClass) || Economy.isWhitelistedXpSubmarket(plugin)
 
     fun shouldIsolateXp(
         suppressEnabled: Boolean,

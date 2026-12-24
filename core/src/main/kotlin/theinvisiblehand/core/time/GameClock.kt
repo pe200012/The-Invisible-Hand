@@ -13,5 +13,8 @@ interface GameClock {
 /** Marker for "never happened" in persisted timestamp fields. */
 const val NEVER: Long = Long.MIN_VALUE
 
+/** Campaign dates can precede the epoch. Zero also denotes an absent field in older saves. */
+fun isRecordedTime(timestamp: Long): Boolean = timestamp != NEVER && timestamp != 0L
+
 fun GameClock.daysSinceOrInfinity(timestamp: Long): Float =
     if (timestamp == NEVER) Float.POSITIVE_INFINITY else daysSince(timestamp)

@@ -13,6 +13,7 @@ import com.fs.starfarer.api.ui.SectorMapAPI
 import com.fs.starfarer.api.ui.TooltipMakerAPI
 import com.fs.starfarer.api.util.Misc
 import theinvisiblehand.core.logistics.CommDelayRules
+import theinvisiblehand.core.logistics.HandoverRules
 import theinvisiblehand.core.procurement.Delivery
 import theinvisiblehand.core.procurement.OrderStage
 import theinvisiblehand.core.procurement.ProcurementOrder
@@ -124,9 +125,13 @@ class ProcurementIntel(val orderId: String, private val fleetName: String) : Bas
         Text.para(info, pad, "proc.intel.spentSoFar", Text.credits(o.spent))
         if (o.handoverFeePaid > 0L) Text.para(info, pad, "handover.intel.feePaid", Text.credits(o.handoverFeePaid.toFloat()))
         if (o.towFuel > 0f) Text.para(info, pad, "proc.intel.towFuel", Math.round(o.towFuel))
+        if (o.stage == OrderStage.DELIVERING && o.delivery == Delivery.PLAYER) {
+            HandoverRules.daysRemaining(CampaignClock.now(), o.pursuitDeadlineAt)?.let { left ->
+                Text.para(info, pad, "handover.intel.pursuitLeft", Text.days(left))
+            }
+        }
         if (o.stage == OrderStage.WITH_PLAYER) {
-            if (o.followDeadlineAt > 0L) {
-                val left = 0f.coerceAtLeast(((o.followDeadlineAt - CampaignClock.now()).toDouble() / CommDelayRules.MS_PER_DAY).toFloat())
+            HandoverRules.daysRemaining(CampaignClock.now(), o.followDeadlineAt)?.let { left ->
                 Text.para(info, pad, "handover.intel.followLeft", Text.days(left))
             }
             info.addPara(Text.get("proc.intel.withPlayerHelp"), Misc.getHighlightColor(), opad)

@@ -2,6 +2,7 @@ package theinvisiblehand.core.procurement
 
 import theinvisiblehand.core.dispatch.CargoKind
 import theinvisiblehand.core.dispatch.CargoRoom
+import theinvisiblehand.core.time.isRecordedTime
 import java.io.Serializable
 
 // Classes in this file are written into saves; PersistenceContractTest guards them.
@@ -101,7 +102,8 @@ class ChannelSnapshot(
     var source: IntelSource = source
     var quotes: ArrayList<RareQuote> = ArrayList(quotes)
 
-    fun daysSince(now: Long): Float = ((now - seenAt).coerceAtLeast(0L).toDouble() / MS_PER_DAY).toFloat()
+    fun daysSince(now: Long): Float =
+        if (isRecordedTime(seenAt)) (now - seenAt).coerceAtLeast(0L).toFloat() / MS_PER_DAY else Float.POSITIVE_INFINITY
 
     /** True when the snapshot is within [freshDays] of [now]. */
     fun isFresh(now: Long, freshDays: Float): Boolean = daysSince(now) <= freshDays
@@ -265,7 +267,7 @@ class PortIntelStore : Serializable {
     ): ChannelSnapshot? {
         val key = channelKey(marketId, submarketId)
         val snap = snapshots[key] ?: return null
-        if (!snap.matchesAccess(
+        if (!isRecordedTime(snap.seenAt) || !snap.matchesAccess(
                 currentFactionId = currentFactionId,
                 currentCommissionFactionId = currentCommissionFactionId,
                 hostile = hostile,

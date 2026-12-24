@@ -1,5 +1,6 @@
 package theinvisiblehand.core.logistics
 
+import theinvisiblehand.core.time.isRecordedTime
 import kotlin.math.roundToLong
 
 object HandoverRules {
@@ -42,9 +43,12 @@ object HandoverRules {
         return if (raw.isFinite() && raw > 0f) raw else if (extendedMode) 3f else 7f
     }
 
+    fun daysRemaining(now: Long, deadline: Long): Float? =
+        if (isRecordedTime(deadline)) (deadline - now).coerceAtLeast(0L).toFloat() / CommDelayRules.MS_PER_DAY else null
+
     /** Locks [pursuitDeadlineAt] once on departure; reloading or retrying never extends it. */
     fun lockPursuitDeadline(existingDeadlineAt: Long, now: Long, estimatedDays: Float): Long {
-        if (existingDeadlineAt > 0L) return existingDeadlineAt
+        if (isRecordedTime(existingDeadlineAt)) return existingDeadlineAt
         return now + (pursuitWindowDays(estimatedDays).toDouble() * CommDelayRules.MS_PER_DAY).roundToLong()
     }
 
@@ -53,7 +57,7 @@ object HandoverRules {
      * Partial handovers and save/load cycles keep the original timestamps unchanged.
      */
     fun lockFollowWindow(existingStartedAt: Long, existingDeadlineAt: Long, now: Long, followDays: Float): Pair<Long, Long> {
-        if (existingDeadlineAt > 0L) return existingStartedAt to existingDeadlineAt
+        if (isRecordedTime(existingDeadlineAt)) return existingStartedAt to existingDeadlineAt
         val safeDays = if (followDays.isFinite() && followDays > 0f) followDays.toDouble() else 1.0
         val deadline = now + (safeDays * CommDelayRules.MS_PER_DAY).roundToLong()
         return now to deadline
@@ -76,8 +80,8 @@ object HandoverRules {
     }
 
     fun isPursuitExpired(now: Long, pursuitDeadlineAt: Long): Boolean =
-        pursuitDeadlineAt > 0L && now >= pursuitDeadlineAt
+        isRecordedTime(pursuitDeadlineAt) && now >= pursuitDeadlineAt
 
     fun isFollowExpired(now: Long, followDeadlineAt: Long): Boolean =
-        followDeadlineAt > 0L && now >= followDeadlineAt
+        isRecordedTime(followDeadlineAt) && now >= followDeadlineAt
 }

@@ -1,5 +1,7 @@
 package theinvisiblehand.core.procurement
 
+import theinvisiblehand.core.time.NEVER
+
 /** Tabs of the procurement window; [ITEMS] holds hullmod specs and other special items. */
 enum class CatalogTab { SHIPS, WEAPONS, FIGHTERS, ITEMS, COMMODITIES }
 
@@ -24,8 +26,8 @@ class CatalogEntry(
     val freshStock: Int = stock,
     /** Units observed solely in stale intel snapshots (m05). */
     val staleStock: Int = 0,
-    /** Observation timestamp of the cheapest offer contributing [unitPrice]; -1 for live reads (m05). */
-    val priceSeenAt: Long = -1L,
+    /** Observation timestamp of the cheapest offer contributing [unitPrice]; [NEVER] for live reads (m05). */
+    val priceSeenAt: Long = NEVER,
     /** True when [unitPrice] comes from a stale intel snapshot (m05). */
     val priceStale: Boolean = false,
     /** True when [unitPrice] comes from a black-market offer (m05). */

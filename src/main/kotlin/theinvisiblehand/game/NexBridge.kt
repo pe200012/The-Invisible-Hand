@@ -5,9 +5,12 @@ import com.fs.starfarer.api.campaign.CampaignFleetAPI
 import com.fs.starfarer.api.campaign.SectorEntityToken
 import com.fs.starfarer.api.campaign.econ.MonthlyReport
 import com.fs.starfarer.api.campaign.econ.MonthlyReport.FDNode
+import com.fs.starfarer.api.impl.campaign.fleets.RouteManager.RouteData
+import com.fs.starfarer.api.impl.campaign.fleets.RouteManager.RouteSegment
 import com.fs.starfarer.api.impl.campaign.ids.Commodities
 import exerelin.campaign.intel.specialforces.PlayerSpecialForcesIntel
 import exerelin.campaign.intel.specialforces.SpecialForcesIntel
+import exerelin.campaign.intel.specialforces.SpecialForcesRouteAI.ROUTE_IDLE_SEGMENT
 import exerelin.campaign.intel.specialforces.SpecialForcesRouteAI.SpecialForcesTask
 import exerelin.campaign.intel.specialforces.SpecialForcesRouteAI.TaskType
 import exerelin.utilities.NexConfig
@@ -402,13 +405,67 @@ object NexBridge {
         }
         if (task.time < timeLimitDays * 0.1f) task.time = timeLimitDays
         if (to != null) task.entity = to
-        val segment = sf.route?.current ?: return
+        val route = sf.route ?: return
+        anchorWaitOrbit(route, task, timeLimitDays)
+        val segment = route.current ?: return
+        if (segment !== route.segments.firstOrNull() || !segment.isTravel) return
         if (from != null) segment.from = from
         if (to != null) segment.to = to
         if (from != null && to != null) {
             val days = TravelTime.days(fleet, from, to)
             if (days > 0f) segment.daysMax = days
         }
+    }
+
+    /** Repair a saved action segment before Nex can finish the route on the first campaign tick. */
+    fun repairWaitOrbitsOnLoad(timeLimitDays: Float) {
+        for (sf in PlayerSpecialForcesIntel.getActiveIntelList()) {
+            val task = sf.routeAI?.currentTask ?: continue
+            anchorWaitOrbit(sf.route ?: continue, task, timeLimitDays)
+        }
+    }
+
+    /**
+     * Nex builds WAIT_ORBIT as travel → local action → SF_idleSeg. A non-null action.to turns
+     * the hold into a travel leg whose arrival callback advances to idle and triggers a new patrol.
+     * Replace malformed saved segments by identity so even a saved goNextScript cannot advance them.
+     */
+    internal fun anchorWaitOrbit(route: RouteData, task: SpecialForcesTask, timeLimitDays: Float) {
+        if (!isOurs(task) || task.type != TaskType.WAIT_ORBIT) return
+        val segments = route.segments
+        if (segments.size != 3 || segments.last().custom != ROUTE_IDLE_SEGMENT) return
+        val hold = segments[1]
+        val target = task.entity ?: hold.to ?: hold.from ?: return
+        if (hold.isTravel || route.current === segments.last()) {
+            val repaired = RouteSegment(timeLimitDays, target)
+            segments[1] = repaired
+            if (route.current !== segments.first()) route.current = repaired
+        } else {
+            hold.from = target
+            if (hold.daysMax - hold.elapsed < timeLimitDays * 0.1f) hold.daysMax = hold.elapsed + timeLimitDays
+        }
+    }
+
+    /** Capture the Nex state before any cleanup can release or restore the replacement task. */
+    fun logTaskReplacement(fleet: CampaignFleetAPI, expected: String, orderId: String?, epoch: Int, carrier: String?) {
+        val sf = intel(fleet)
+        val task = sf?.routeAI?.currentTask
+        val token = when (task) {
+            is AutoTradeTask -> "${task.orderId}/${task.assignmentEpoch}"
+            is LootHaulTask -> "${task.orderId}/${task.assignmentEpoch}"
+            is ProcurementTask -> "${task.orderId}/${task.assignmentEpoch}"
+            is TransferTask -> "${task.orderId}/${task.assignmentEpoch}"
+            else -> null
+        }
+        val route = sf?.route
+        val segment = route?.current
+        Global.getLogger(NexBridge::class.java).info(
+            "Task replaced fleet=${fleet.id} expected=$expected:$orderId/$epoch carrier=$carrier " +
+                "actual=${task?.javaClass?.simpleName}:${task?.type} token=$token playerIssued=${task?.playerIssued} " +
+                "target=${task?.entity?.id} independent=${(sf as? PlayerSpecialForcesIntel)?.isIndependentMode} " +
+                "active=${route?.activeFleet?.id} segments=${route?.segments?.size} current=${segment?.custom} " +
+                "elapsed=${segment?.elapsed}/${segment?.daysMax} damage=${route?.extra?.damage}",
+        )
     }
 
     private fun currentTask(fleet: CampaignFleetAPI): SpecialForcesTask? = intel(fleet)?.routeAI?.currentTask

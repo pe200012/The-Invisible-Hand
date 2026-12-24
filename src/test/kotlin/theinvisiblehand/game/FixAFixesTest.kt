@@ -1,6 +1,9 @@
 package theinvisiblehand.game
 
 import com.fs.starfarer.api.campaign.CargoAPI
+import exerelin.campaign.submarkets.Nex_BlackMarketPlugin
+import exerelin.campaign.submarkets.Nex_MilitarySubmarketPlugin
+import exerelin.campaign.submarkets.Nex_OpenMarketPlugin
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -20,6 +23,18 @@ import theinvisiblehand.logistics.Logistics
 import java.lang.reflect.Proxy
 
 class FixAFixesTest {
+    private class CustomMarket : Nex_OpenMarketPlugin()
+
+    @Test
+    fun `isolate only audited Nex classes that inherit the vanilla transaction handler`() {
+        for (type in listOf(Nex_OpenMarketPlugin::class.java, Nex_BlackMarketPlugin::class.java, Nex_MilitarySubmarketPlugin::class.java)) {
+            assertTrue(TradeBooks.usesVanillaXpHandler(type))
+            val handler = type.methods.single { it.name == "reportPlayerMarketTransaction" }
+            assertEquals(type.superclass.getMethod(handler.name, *handler.parameterTypes), handler)
+        }
+        assertFalse(TradeBooks.usesVanillaXpHandler(CustomMarket::class.java))
+    }
+
 
     // --- C01: Atomic commit rollback, CargoRules destination verification & TradeBooks LinkageError ---
 

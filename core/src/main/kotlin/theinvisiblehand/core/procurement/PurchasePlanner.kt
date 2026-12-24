@@ -1,6 +1,7 @@
 package theinvisiblehand.core.procurement
 
 import theinvisiblehand.core.dispatch.CargoRoom
+import theinvisiblehand.core.time.NEVER
 import kotlin.math.floor
 
 /** Units of an order line one submarket sells, at a price per unit, tariff included. */
@@ -13,8 +14,8 @@ data class Offer(
     val blackMarket: Boolean = false,
     val replacement: Boolean = false,
     val exclusiveId: String? = null,
-    /** Snapshot timestamp (ms) when read from intel; -1 for live reads (m05). */
-    val seenAt: Long = -1L,
+    /** Snapshot timestamp (ms) when read from intel; [NEVER] for live reads (m05). */
+    val seenAt: Long = NEVER,
     /** True when this offer came from an intel snapshot older than the freshness limit (m05). */
     val stale: Boolean = false,
     val intelSource: IntelSource? = null,
