@@ -2,6 +2,7 @@ package theinvisiblehand.game
 
 import com.fs.starfarer.api.Global
 import com.fs.starfarer.api.campaign.CampaignFleetAPI
+import com.fs.starfarer.api.campaign.FleetAssignment
 import com.fs.starfarer.api.campaign.SectorEntityToken
 import com.fs.starfarer.api.campaign.econ.MonthlyReport
 import com.fs.starfarer.api.campaign.econ.MonthlyReport.FDNode
@@ -356,6 +357,16 @@ object NexBridge {
         task.entity = fleet.starSystem?.center ?: fleet
         task.time = timeLimitDays
         sf.routeAI.assignTask(task)
+        val holdText = when (task) {
+            is AutoTradeTask -> task.tradeActionText
+            is LootHaulTask -> task.actionText
+            is ProcurementTask -> task.actionText
+            is TransferTask -> task.actionText
+            else -> null
+        }
+        // assignTask clears the fleet's queue; seed a placeholder hold so Nex's SpecialForcesAssignmentAI
+        // does not inject a WAIT_ORBIT arrival script before our manager ticks.
+        fleet.addAssignment(FleetAssignment.ORBIT_PASSIVE, fleet, timeLimitDays, holdText)
         return true
     }
 

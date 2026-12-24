@@ -216,6 +216,80 @@ object CommLinks {
         return created
     }
 
+    internal const val HYPER_RENDEZVOUS_HOME_RADIUS = 2000f
+    internal const val HYPER_LOCAL_MEET_RADIUS = 1500f
+
+    /**
+     * True when a fleet delivering to the player should home in directly on the player fleet rather than
+     * waiting at the fixed rendezvous anchor: the player is in the confirmed star system, already in the
+     * same star system as the fleet, or within local range of the confirmed hyperspace rendezvous / fleet.
+     * Leaving the confirmed system still holds the fleet at the anchor until rendezvous is moved (M15).
+     */
+    internal fun shouldHomeInOnPlayer(
+        rendezvousSystemId: String?,
+        playerInHyperspace: Boolean,
+        playerSystemId: String?,
+        sameStarSystemAsFleet: Boolean,
+        bothInHyperspace: Boolean,
+        playerDistToHyperAnchor: Float,
+        fleetDistToPlayer: Float,
+    ): Boolean {
+        if (!playerInHyperspace) {
+            if (sameStarSystemAsFleet) return true
+            if (!rendezvousSystemId.isNullOrEmpty() && playerSystemId == rendezvousSystemId) return true
+            return false
+        }
+        if (rendezvousSystemId.isNullOrEmpty() && playerDistToHyperAnchor.isFinite() && playerDistToHyperAnchor <= HYPER_RENDEZVOUS_HOME_RADIUS) {
+            return true
+        }
+        return bothInHyperspace && fleetDistToPlayer.isFinite() && fleetDistToPlayer <= HYPER_LOCAL_MEET_RADIUS
+    }
+
+    /**
+     * Navigation target for a fleet on its way to hand cargo to [player]: flies directly to [player] when
+     * the player is at/inside the confirmed rendezvous or already in the same local space, otherwise holds
+     * at the confirmed rendezvous anchor.
+     */
+    fun pursuitNavTarget(
+        fleet: CampaignFleetAPI,
+        player: CampaignFleetAPI,
+        rendezvousSystemId: String?,
+        rendezvousHyperX: Float,
+        rendezvousHyperY: Float,
+    ): SectorEntityToken {
+        val playerInHyper = player.isInHyperspace
+        val playerSystemId = if (!playerInHyper) player.starSystem?.id else null
+        val sameStarSystem = !playerInHyper &&
+            fleet.containingLocation != null &&
+            fleet.containingLocation === player.containingLocation
+        val bothInHyper = playerInHyper && fleet.isInHyperspace
+        val playerDistToAnchor = if (playerInHyper && rendezvousSystemId.isNullOrEmpty()) {
+            val loc = player.locationInHyperspace
+            if (loc != null) Misc.getDistance(loc.x, loc.y, rendezvousHyperX, rendezvousHyperY) else Float.POSITIVE_INFINITY
+        } else {
+            Float.POSITIVE_INFINITY
+        }
+        val fleetDistToPlayer = if (bothInHyper && fleet.location != null && player.location != null) {
+            Misc.getDistance(fleet.location, player.location)
+        } else {
+            Float.POSITIVE_INFINITY
+        }
+        if (
+            shouldHomeInOnPlayer(
+                rendezvousSystemId = rendezvousSystemId,
+                playerInHyperspace = playerInHyper,
+                playerSystemId = playerSystemId,
+                sameStarSystemAsFleet = sameStarSystem,
+                bothInHyperspace = bothInHyper,
+                playerDistToHyperAnchor = playerDistToAnchor,
+                fleetDistToPlayer = fleetDistToPlayer,
+            )
+        ) {
+            return player
+        }
+        return rendezvousTarget(rendezvousSystemId, rendezvousHyperX, rendezvousHyperY) ?: player
+    }
+
     /** Returns the follow window duration (days) for the active mode. */
     fun followWindowDays(): Float {
         val dispatch = ModSettings.current.dispatch

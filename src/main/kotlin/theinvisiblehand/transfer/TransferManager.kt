@@ -1480,10 +1480,12 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
             order.rendezvousHyperY = hy
             order.hasRendezvous = true
         }
-        // Never overwrite the confirmed rendezvous for free when the player leaves the system (M15).
-        val navTarget = CommLinks.rendezvousTarget(order.rendezvousSystemId, order.rendezvousHyperX, order.rendezvousHyperY) ?: player
+        // Never overwrite the confirmed rendezvous for free when the player leaves the system (M15),
+        // but home in directly on the player once they are inside the confirmed rendezvous or same system.
+        val anchor = CommLinks.rendezvousTarget(order.rendezvousSystemId, order.rendezvousHyperX, order.rendezvousHyperY)
+        val navTarget = CommLinks.pursuitNavTarget(fleet, player, order.rendezvousSystemId, order.rendezvousHyperX, order.rendezvousHyperY)
         if (order.pursuitDeadlineAt == NEVER || order.pursuitDeadlineAt == 0L) {
-            val estDays = TravelTime.days(fleet, fleet, navTarget)
+            val estDays = TravelTime.days(fleet, fleet, anchor ?: navTarget)
             order.pursuitDeadlineAt = HandoverRules.lockPursuitDeadline(order.pursuitDeadlineAt, now, estDays)
         }
         when (HandoverRules.resolvePursuitStep(Fleets.arrived(fleet, player, MEET_DISTANCE), now, order.pursuitDeadlineAt)) {
@@ -1521,11 +1523,13 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         val text = Text.get("xfer.activity.withPlayer")
         if (Fleets.arrived(fleet, player, FOLLOW_DISTANCE)) {
             val current = fleet.currentAssignment
-            if (current == null || current.assignment != FleetAssignment.ORBIT_PASSIVE || current.target !== player) {
+            if (current == null || current.assignment != FleetAssignment.ORBIT_PASSIVE || current.target !== player || current.onCompletion != null) {
                 if (FleetDutyPolicy.canModifyAssignments(fleet)) {
                     fleet.clearAssignments()
                     fleet.addAssignment(FleetAssignment.ORBIT_PASSIVE, player, FOLLOW_DAYS, text)
                 }
+            } else {
+                current.actionText = text
             }
             NexBridge.showActivity(fleet, text, null, player, taskTimeLimit())
         } else if (CommLinks.inCommRange() || CommLinks.isLocal(fleet)) {
@@ -1651,7 +1655,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
                 order.carrierEpoch = NexBridge.carrierEpoch(fleet, epoch)
                 order.stage = TransferStage.RETURNING
                 FleetDutyPolicy.reconcile(fleet, dutyModeOf(order), holdsOurTask = true)
-                if (FleetDutyPolicy.canModifyAssignments(fleet)) fleet.clearAssignments()
+                target.primaryEntity?.let { go(fleet, it, Text.format("xfer.activity.returning", target.name)) }
                 notify(order, "xfer.notify.stoppedTitle") {
                     Text.line(this, "xfer.notify.returningReassigned", listOf(fleet.name to hl()))
                 }
@@ -2006,7 +2010,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         private const val ARRIVAL_DISTANCE = 300f
         private const val MEET_DISTANCE = 200f
         private const val FOLLOW_DISTANCE = 600f
-        private const val FOLLOW_DAYS = 1f
+        private const val FOLLOW_DAYS = 999f
         private const val NOTIFY_LINES = 6
         private const val MONTHS = 12
         private const val PRICE_EPSILON = 0.5f

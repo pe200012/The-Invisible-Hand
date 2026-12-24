@@ -1,5 +1,6 @@
 package theinvisiblehand.game
 
+import com.fs.starfarer.api.campaign.FleetAssignment
 import com.thoughtworks.xstream.XStream
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -108,5 +109,155 @@ class FixCFixesTest {
         assertTrue(reloaded.cacheLifetimeFrozen)
         assertEquals(120f, reloaded.effectiveLifetimeLimit(30f))
         assertEquals(70f, reloaded.remainingGroundDays(elapsedDaysSinceGround = 10f, fallbackLimitDays = 30f, onGround = true)!!, 0.001f)
+    }
+
+    @Test
+    fun `Fleets decideGoToAction appends trailing orbit hold, preserves arrived hold, and strips Nex completion scripts`() {
+        assertEquals(
+            Fleets.GoToAction.KEEP_GO_TO,
+            Fleets.decideGoToAction(
+                currentType = FleetAssignment.GO_TO_LOCATION,
+                sameTarget = true,
+                hasCompletionScript = false,
+                hasTrailingOrbitHold = true,
+                hasUnexpectedQueued = false,
+                withinHoldDistance = false,
+            ),
+        )
+        // Legacy in-flight assignment without trailing ORBIT_PASSIVE appends a hold without interrupting flight.
+        assertEquals(
+            Fleets.GoToAction.APPEND_HOLD,
+            Fleets.decideGoToAction(
+                currentType = FleetAssignment.GO_TO_LOCATION,
+                sameTarget = true,
+                hasCompletionScript = false,
+                hasTrailingOrbitHold = false,
+                hasUnexpectedQueued = false,
+                withinHoldDistance = false,
+            ),
+        )
+        // Unexpected queued assignment behind GO_TO_LOCATION (e.g. Nex script) resets cleanly.
+        assertEquals(
+            Fleets.GoToAction.RESET,
+            Fleets.decideGoToAction(
+                currentType = FleetAssignment.GO_TO_LOCATION,
+                sameTarget = true,
+                hasCompletionScript = false,
+                hasTrailingOrbitHold = false,
+                hasUnexpectedQueued = true,
+                withinHoldDistance = false,
+            ),
+        )
+        // Nex WAIT_ORBIT GO_TO_LOCATION carries an ARRIVED_UPDATE completion script: always strip and reset.
+        assertEquals(
+            Fleets.GoToAction.RESET,
+            Fleets.decideGoToAction(
+                currentType = FleetAssignment.GO_TO_LOCATION,
+                sameTarget = true,
+                hasCompletionScript = true,
+                hasTrailingOrbitHold = true,
+                hasUnexpectedQueued = false,
+                withinHoldDistance = true,
+            ),
+        )
+        // Once GO_TO_LOCATION finished into ORBIT_PASSIVE near target (e.g. a star with corona), stay orbiting.
+        assertEquals(
+            Fleets.GoToAction.KEEP_HOLD,
+            Fleets.decideGoToAction(
+                currentType = FleetAssignment.ORBIT_PASSIVE,
+                sameTarget = true,
+                hasCompletionScript = false,
+                hasTrailingOrbitHold = false,
+                hasUnexpectedQueued = false,
+                withinHoldDistance = true,
+            ),
+        )
+        // If a mobile target moved outside hold distance, resume GO_TO_LOCATION pursuit.
+        assertEquals(
+            Fleets.GoToAction.RESET,
+            Fleets.decideGoToAction(
+                currentType = FleetAssignment.ORBIT_PASSIVE,
+                sameTarget = true,
+                hasCompletionScript = false,
+                hasTrailingOrbitHold = false,
+                hasUnexpectedQueued = false,
+                withinHoldDistance = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `CommLinks shouldHomeInOnPlayer homes inside confirmed rendezvous or same system but holds anchor when player leaves`() {
+        // Player still inside confirmed star system: fly directly to player, never get stuck at star center.
+        assertTrue(
+            CommLinks.shouldHomeInOnPlayer(
+                rendezvousSystemId = "hybrasil",
+                playerInHyperspace = false,
+                playerSystemId = "hybrasil",
+                sameStarSystemAsFleet = false,
+                bothInHyperspace = false,
+                playerDistToHyperAnchor = Float.POSITIVE_INFINITY,
+                fleetDistToPlayer = Float.POSITIVE_INFINITY,
+            ),
+        )
+        // Player left confirmed system to another star system (not where the fleet is): hold at confirmed anchor (M15).
+        assertFalse(
+            CommLinks.shouldHomeInOnPlayer(
+                rendezvousSystemId = "hybrasil",
+                playerInHyperspace = false,
+                playerSystemId = "corvus",
+                sameStarSystemAsFleet = false,
+                bothInHyperspace = false,
+                playerDistToHyperAnchor = Float.POSITIVE_INFINITY,
+                fleetDistToPlayer = Float.POSITIVE_INFINITY,
+            ),
+        )
+        // Player flew to meet the fleet in its current star system: home in directly.
+        assertTrue(
+            CommLinks.shouldHomeInOnPlayer(
+                rendezvousSystemId = "hybrasil",
+                playerInHyperspace = false,
+                playerSystemId = "thule",
+                sameStarSystemAsFleet = true,
+                bothInHyperspace = false,
+                playerDistToHyperAnchor = Float.POSITIVE_INFINITY,
+                fleetDistToPlayer = Float.POSITIVE_INFINITY,
+            ),
+        )
+        // Confirmed hyperspace rendezvous: home in while player stays near anchor, hold when player flies far away.
+        assertTrue(
+            CommLinks.shouldHomeInOnPlayer(
+                rendezvousSystemId = null,
+                playerInHyperspace = true,
+                playerSystemId = null,
+                sameStarSystemAsFleet = false,
+                bothInHyperspace = true,
+                playerDistToHyperAnchor = CommLinks.HYPER_RENDEZVOUS_HOME_RADIUS - 10f,
+                fleetDistToPlayer = 9000f,
+            ),
+        )
+        assertFalse(
+            CommLinks.shouldHomeInOnPlayer(
+                rendezvousSystemId = null,
+                playerInHyperspace = true,
+                playerSystemId = null,
+                sameStarSystemAsFleet = false,
+                bothInHyperspace = true,
+                playerDistToHyperAnchor = CommLinks.HYPER_RENDEZVOUS_HOME_RADIUS + 500f,
+                fleetDistToPlayer = 9000f,
+            ),
+        )
+        // Player intercepts the fleet nearby in hyperspace: home in directly.
+        assertTrue(
+            CommLinks.shouldHomeInOnPlayer(
+                rendezvousSystemId = "hybrasil",
+                playerInHyperspace = true,
+                playerSystemId = null,
+                sameStarSystemAsFleet = false,
+                bothInHyperspace = true,
+                playerDistToHyperAnchor = Float.POSITIVE_INFINITY,
+                fleetDistToPlayer = CommLinks.HYPER_LOCAL_MEET_RADIUS - 100f,
+            ),
+        )
     }
 }

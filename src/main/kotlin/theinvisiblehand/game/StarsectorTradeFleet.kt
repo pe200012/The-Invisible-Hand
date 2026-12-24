@@ -86,24 +86,22 @@ class StarsectorTradeFleet(val fleet: CampaignFleetAPI) : TradeFleet {
 
     override fun travelTo(marketId: String, activity: Activity) {
         val target = StarsectorTradeMarkets.entity(marketId) ?: return
-        order(FleetAssignment.GO_TO_LOCATION, target, activity)
+        if (!FleetDutyPolicy.canModifyAssignments(fleet)) return
+        Fleets.goTo(fleet, target, ActivityText.of(activity))
+        val from = ActivityText.origin(activity)
+        NexBridge.showActivity(fleet, ActivityText.status(activity), from, target, ModSettings.current.behavior.taskTimeLimitDays)
     }
 
     override fun hold(marketId: String?, activity: Activity) {
         val target = marketId?.let { StarsectorTradeMarkets.entity(it) } ?: fleet
-        order(FleetAssignment.ORBIT_PASSIVE, target, activity)
-    }
-
-    /** Re-issues the order only when it changed, and never overrides fleeing or engaged fleets. */
-    private fun order(type: FleetAssignment, target: SectorEntityToken, activity: Activity) {
         if (!FleetDutyPolicy.canModifyAssignments(fleet)) return
         val text = ActivityText.of(activity)
         val current = fleet.currentAssignment
-        if (current != null && current.assignment == type && current.target === target) {
+        if (current != null && current.assignment == FleetAssignment.ORBIT_PASSIVE && current.target === target && current.onCompletion == null) {
             current.actionText = text
         } else {
             fleet.clearAssignments()
-            fleet.addAssignment(type, target, ORDER_DAYS, text)
+            fleet.addAssignment(FleetAssignment.ORBIT_PASSIVE, target, ORDER_DAYS, text)
         }
         val from = ActivityText.origin(activity)
         NexBridge.showActivity(fleet, ActivityText.status(activity), from, target, ModSettings.current.behavior.taskTimeLimitDays)

@@ -238,33 +238,96 @@ object Fleets {
 
     private const val ORDER_DAYS = 999f
 
+    internal enum class GoToAction { KEEP_GO_TO, APPEND_HOLD, KEEP_HOLD, RESET }
+
     /**
-     * Sends [fleet] to [target], or only updates the text when it is already heading to the same target
-     * (by entity identity OR same containing location within [SAME_TARGET_EPSILON] units so rebuilt
-     * hyperspace rendezvous tokens never thrash assignments — M15). Never overrides fleeing or engaged fleets.
+     * Distance beyond [target.radius] within which a fleet already orbiting its destination after
+     * `GO_TO_LOCATION` completed stays in `ORBIT_PASSIVE` rather than re-issuing `GO_TO_LOCATION`
+     * (prevents thrashing around large stars/planets whose corona keeps fleets outside 300 su).
+     */
+    internal const val ORBIT_HOLD_DISTANCE = 600f
+
+    internal fun decideGoToAction(
+        currentType: FleetAssignment?,
+        sameTarget: Boolean,
+        hasCompletionScript: Boolean,
+        hasTrailingOrbitHold: Boolean,
+        hasUnexpectedQueued: Boolean,
+        withinHoldDistance: Boolean,
+    ): GoToAction {
+        if (!sameTarget || hasCompletionScript) return GoToAction.RESET
+        return when (currentType) {
+            FleetAssignment.GO_TO_LOCATION -> when {
+                hasTrailingOrbitHold -> GoToAction.KEEP_GO_TO
+                hasUnexpectedQueued -> GoToAction.RESET
+                else -> GoToAction.APPEND_HOLD
+            }
+            FleetAssignment.ORBIT_PASSIVE ->
+                if (withinHoldDistance) GoToAction.KEEP_HOLD else GoToAction.RESET
+            else -> GoToAction.RESET
+        }
+    }
+
+    private fun isSameTargetEntity(existingTarget: SectorEntityToken?, target: SectorEntityToken): Boolean {
+        if (existingTarget == null) return false
+        return isSameGoToTarget(
+            sameReference = existingTarget === target,
+            sameLocation = existingTarget.containingLocation != null &&
+                existingTarget.containingLocation === target.containingLocation,
+            distance = if (existingTarget.location != null && target.location != null) {
+                Misc.getDistance(existingTarget.location, target.location)
+            } else {
+                Float.POSITIVE_INFINITY
+            },
+        )
+    }
+
+    /**
+     * Sends [fleet] to [target] with a trailing `ORBIT_PASSIVE` hold so the assignment queue never falls
+     * empty on arrival (otherwise Nexerelin's `SpecialForcesAssignmentAI` fires `WAIT_ORBIT` and spams
+     * `Arrived at ...` intel updates). Reuses an active `GO_TO_LOCATION` or arrived `ORBIT_PASSIVE` on
+     * the same target (by entity identity OR same containing location within [SAME_TARGET_EPSILON] units
+     * so rebuilt hyperspace rendezvous tokens never thrash assignments — M15). Never overrides fleeing
+     * or engaged fleets.
      */
     fun goTo(fleet: CampaignFleetAPI, target: SectorEntityToken, text: String) {
         if (!FleetDutyPolicy.canModifyAssignments(fleet)) return
         val current = fleet.currentAssignment
-        val existingTarget = current?.target
-        val samePlace = current != null &&
-            current.assignment == FleetAssignment.GO_TO_LOCATION &&
-            existingTarget != null &&
-            isSameGoToTarget(
-                sameReference = existingTarget === target,
-                sameLocation = existingTarget.containingLocation != null &&
-                    existingTarget.containingLocation === target.containingLocation,
-                distance = if (existingTarget.location != null && target.location != null) {
-                    Misc.getDistance(existingTarget.location, target.location)
-                } else {
-                    Float.POSITIVE_INFINITY
-                },
+        val sameTarget = isSameTargetEntity(current?.target, target)
+        val queued = fleet.ai?.assignmentsCopy.orEmpty()
+        val next = queued.getOrNull(1)
+        val hasTrailingOrbitHold = queued.size == 2 &&
+            next != null &&
+            next.assignment == FleetAssignment.ORBIT_PASSIVE &&
+            next.onCompletion == null &&
+            isSameTargetEntity(next.target, target)
+        val hasUnexpectedQueued = queued.size > 1 && !hasTrailingOrbitHold
+        when (
+            decideGoToAction(
+                currentType = current?.assignment,
+                sameTarget = sameTarget,
+                hasCompletionScript = current?.onCompletion != null,
+                hasTrailingOrbitHold = hasTrailingOrbitHold,
+                hasUnexpectedQueued = hasUnexpectedQueued,
+                withinHoldDistance = arrived(fleet, target, ORBIT_HOLD_DISTANCE),
             )
-        if (samePlace) {
-            current.actionText = text
-        } else {
-            fleet.clearAssignments()
-            fleet.addAssignment(FleetAssignment.GO_TO_LOCATION, target, ORDER_DAYS, text)
+        ) {
+            GoToAction.KEEP_GO_TO -> {
+                current?.actionText = text
+                next?.actionText = text
+            }
+            GoToAction.APPEND_HOLD -> {
+                current?.actionText = text
+                fleet.addAssignment(FleetAssignment.ORBIT_PASSIVE, target, ORDER_DAYS, text)
+            }
+            GoToAction.KEEP_HOLD -> {
+                current?.actionText = text
+            }
+            GoToAction.RESET -> {
+                fleet.clearAssignments()
+                fleet.addAssignment(FleetAssignment.GO_TO_LOCATION, target, ORDER_DAYS, text)
+                fleet.addAssignment(FleetAssignment.ORBIT_PASSIVE, target, ORDER_DAYS, text)
+            }
         }
     }
 
