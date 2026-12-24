@@ -176,6 +176,20 @@ class DispatchRecord(
         cacheLifetimeFrozen = true
     }
 
+    /**
+     * One-time migration freeze for legacy sites loaded without [cacheLifetimeFrozen] (m04).
+     * Freezes [cacheLifetimeLimit] to the compatible normal-mode [legacyLimitDays] without touching
+     * [groundSince], [siteSince] or [groundDaysUsed]. Explicitly frozen infinite sites (`frozen=true && limit=0`)
+     * stay infinite untouched.
+     */
+    fun migrateLegacyLifetime(legacyLimitDays: Float) {
+        if (cacheLifetimeFrozen) return
+        if (cacheLifetimeLimit <= 0f) {
+            cacheLifetimeLimit = if (legacyLimitDays.isFinite() && legacyLimitDays >= 0f) legacyLimitDays else 0f
+        }
+        cacheLifetimeFrozen = true
+    }
+
     /** Starts the ground clock when the manifest lands in a site, preserving [groundDaysUsed]. */
     fun startGroundClock(now: Long) {
         if (groundSince == NEVER || groundSince == 0L) {

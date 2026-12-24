@@ -504,19 +504,34 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         if (!canRedirect(record)) return null
         if (record.stage == DispatchStage.AWAITING_DISPATCH) {
             val prev = record.pendingIntent
+            val site = CargoSites.byId(record.siteId) ?: return null
+            val carrierKindName = prev?.carrierKindName ?: record.carrier.name
+            val originId = prev?.carrierOriginMarketId ?: record.originMarketId
+            val fleetId = prev?.carrierFleetId ?: record.fleetId
+            val escortFP = prev?.escortFP ?: record.escortFP
+            // Compute delay from the actual command recipient (carrier fleet or courier origin port), never the local cache (M14).
+            val delayTarget = awaitingCommandTarget(carrierKindName, originId, fleetId, site)
+            // Re-quote trip cost for the new destination instead of carrying over the old destination's quote (M14).
+            val carrier = when (carrierKindName) {
+                CarrierKind.COURIER.name -> originId?.let { Carrier.courierAt(it, escortFP) }
+                else -> Fleets.byId(fleetId)?.let { Carrier.TaskGroup(it) }
+            }
+            val requotedCost = carrier?.tripCost(site, market.primaryEntity, mode, record.manifestUnits().toFloat())
+                ?: return null
+            val requotedEscortFee = if (carrier is Carrier.Courier) carrier.escortFee(site, market.primaryEntity) else 0f
             val (ver, intent) = CommLinks.buildIntent(
                 currentVersion = record.intentVersion,
                 kind = PendingIntentKind.DISPATCH_LAUNCH,
-                delayTarget = cargoLocation(record),
+                delayTarget = delayTarget,
                 targetMarketId = market.id,
                 modeName = mode.name,
-                carrierKindName = prev?.carrierKindName ?: record.carrier.name,
-                carrierFleetId = prev?.carrierFleetId ?: record.fleetId,
-                carrierOriginMarketId = prev?.carrierOriginMarketId ?: record.originMarketId,
-                priceLimit = prev?.priceLimit ?: 0f,
-                escortFP = prev?.escortFP ?: record.escortFP,
-                escortFee = prev?.escortFee ?: 0f,
-                expectedTripCost = prev?.expectedTripCost ?: 0f,
+                carrierKindName = carrierKindName,
+                carrierFleetId = fleetId,
+                carrierOriginMarketId = originId,
+                priceLimit = requotedCost,
+                escortFP = escortFP,
+                escortFee = requotedEscortFee,
+                expectedTripCost = requotedCost,
             )
             record.intentVersion = ver
             record.pendingIntent = intent
@@ -527,6 +542,9 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         val cost = redirectCost(record, mode, market)
         val costLong = Math.round(cost.toDouble())
         if (!PlayerTreasury.withdrawCredits(costLong)) return null
+        // Every accepted immediate redirect supersedes any older queued intent (e.g. a stale cancel) (M14).
+        record.intentVersion = CommDelayRules.revokeVersion(record.intentVersion)
+        record.pendingIntent = null
         if (record.carrier == CarrierKind.TASK_GROUP) {
             record.insurancePaid += costLong
         } else {
@@ -557,7 +575,13 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         if (!canRedirect(record)) return RedirectResult.Failed
         if (record.stage == DispatchStage.AWAITING_DISPATCH) {
             val cost = redirect(recordId, mode, market) ?: return RedirectResult.Failed
-            return if (CommLinks.isInstant(cargoLocation(record))) RedirectResult.Applied(cost) else RedirectResult.Queued(CommLinks.delayDays(cargoLocation(record)))
+            val delayTarget = awaitingCommandTarget(
+                record.pendingIntent?.carrierKindName ?: record.carrier.name,
+                record.pendingIntent?.carrierOriginMarketId ?: record.originMarketId,
+                record.pendingIntent?.carrierFleetId ?: record.fleetId,
+                cargoLocation(record),
+            )
+            return if (CommLinks.isInstant(delayTarget)) RedirectResult.Applied(cost) else RedirectResult.Queued(CommLinks.delayDays(delayTarget))
         }
         val target = cargoLocation(record)
         if (CommLinks.isInstant(target)) {
@@ -578,6 +602,17 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         record.intentVersion = ver
         record.pendingIntent = intent
         return RedirectResult.Queued(delay)
+    }
+
+    /** Actual recipient entity used for remote-command delay calculation on AWAITING_DISPATCH records (M14). */
+    private fun awaitingCommandTarget(
+        carrierKindName: String,
+        originMarketId: String?,
+        carrierFleetId: String?,
+        fallbackSite: SectorEntityToken?,
+    ): SectorEntityToken? = when (carrierKindName) {
+        CarrierKind.COURIER.name -> Markets.byId(originMarketId)?.primaryEntity ?: fallbackSite
+        else -> Fleets.byId(carrierFleetId) ?: fallbackSite
     }
 
     /**
@@ -843,21 +878,55 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
             record.pendingIntent = null
             return
         }
-        // Keep queued intent intact while fleet is frozen, engaged or fleeing (M07).
+        // Keep queued intent intact while fleet is frozen, engaged or fleeing (M07/M14).
         if (CombatReconciler.get().isFrozen(record.fleetId)) return
         val existingFleet = Fleets.byId(intent.carrierFleetId ?: record.fleetId)
-        if (existingFleet != null && record.carrier == CarrierKind.TASK_GROUP && !FleetDutyPolicy.canModifyAssignments(existingFleet)) {
+        val isTaskGroup = (intent.carrierKindName ?: record.carrier.name) == CarrierKind.TASK_GROUP.name
+        if (existingFleet != null && isTaskGroup && !FleetDutyPolicy.canModifyAssignments(existingFleet)) {
             return
         }
-        record.pendingIntent = null
         when (intent.kind) {
-            PendingIntentKind.DISPATCH_LAUNCH -> executeQueuedLaunch(record, intent)
+            PendingIntentKind.DISPATCH_LAUNCH -> {
+                record.pendingIntent = null
+                executeQueuedLaunch(record, intent)
+            }
             PendingIntentKind.DISPATCH_REDIRECT -> {
-                val target = Markets.byId(intent.targetMarketId) ?: return
-                val mode = runCatching { DispatchMode.valueOf(intent.modeName ?: "") }.getOrNull() ?: return
-                if (!canRedirect(record)) return
+                val target = Markets.byId(intent.targetMarketId)
+                val mode = runCatching { DispatchMode.valueOf(intent.modeName ?: "") }.getOrNull()
+                if (target == null || mode == null) {
+                    record.pendingIntent = null
+                    notify("dispatch.notify.intentFailedTitle") {
+                        Text.line(this, "dispatch.notify.intentTargetInvalid", listOf((intent.targetMarketId ?: "?") to hl()))
+                    }
+                    return
+                }
+                if (!canRedirect(record)) {
+                    // Temporary freeze keeps intent intact; permanent loss consumes with explicit reason (M14).
+                    if (CombatReconciler.get().isFrozen(record.fleetId) ||
+                        (existingFleet != null && isTaskGroup && !FleetDutyPolicy.canModifyAssignments(existingFleet))
+                    ) {
+                        return
+                    }
+                    record.pendingIntent = null
+                    notify("dispatch.notify.intentFailedTitle") {
+                        Text.line(this, "dispatch.notify.intentCarrierGone", listOf(nameOf(target.id) to hl()))
+                    }
+                    return
+                }
+                val validTarget = when (mode) {
+                    DispatchMode.STORE -> Misc.playerHasStorageAccess(target)
+                    DispatchMode.SELL -> Markets.isTradeable(target, Global.getSector().playerFaction)
+                }
+                if (!validTarget) {
+                    record.pendingIntent = null
+                    notify("dispatch.notify.intentFailedTitle") {
+                        Text.line(this, "dispatch.notify.intentTargetInvalid", listOf(target.name to hl()))
+                    }
+                    return
+                }
                 val actualCost = redirectCost(record, mode, target)
-                if (intent.priceLimit > 0f && actualCost > intent.priceLimit + PRICE_TOLERANCE) {
+                record.pendingIntent = null
+                if (intent.exceedsPriceLimit(actualCost, PRICE_TOLERANCE)) {
                     notify("dispatch.notify.intentFailedTitle") {
                         Text.line(this, "dispatch.notify.intentPriceExceeded", listOf(target.name to hl(), Text.credits(actualCost) to hl()))
                     }
@@ -870,21 +939,30 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
                 }
             }
             PendingIntentKind.DISPATCH_CANCEL -> {
+                if (existingFleet != null && isTaskGroup && !FleetDutyPolicy.canModifyAssignments(existingFleet)) return
+                record.pendingIntent = null
                 cancel(record.id)
             }
-            else -> Unit
+            else -> record.pendingIntent = null
         }
     }
 
     private fun executeQueuedLaunch(record: DispatchRecord, intent: theinvisiblehand.core.logistics.PendingOrderIntent) {
         val site = CargoSites.byId(record.siteId) ?: return lose(record)
-        val targetMarket = Markets.byId(intent.targetMarketId ?: record.targetMarketId)?.takeIf { it.primaryEntity != null }
-            ?: run {
-                record.fleetId = null
-                record.stage = DispatchStage.ORPHANED
-                return
-            }
         val mode = runCatching { DispatchMode.valueOf(intent.modeName ?: record.mode.name) }.getOrDefault(record.mode)
+        val targetMarket = Markets.byId(intent.targetMarketId ?: record.targetMarketId)
+        val validTarget = targetMarket != null && targetMarket.primaryEntity != null && when (mode) {
+            DispatchMode.STORE -> Misc.playerHasStorageAccess(targetMarket)
+            DispatchMode.SELL -> Markets.isTradeable(targetMarket, Global.getSector().playerFaction)
+        }
+        if (targetMarket == null || !validTarget) {
+            record.fleetId = null
+            record.stage = DispatchStage.ORPHANED
+            notify("dispatch.notify.intentFailedTitle") {
+                Text.line(this, "dispatch.notify.intentTargetInvalid", listOf((targetMarket?.name ?: intent.targetMarketId ?: "?") to hl()))
+            }
+            return
+        }
         val carrier: Carrier? = when (intent.carrierKindName ?: record.carrier.name) {
             CarrierKind.COURIER.name -> {
                 val originId = intent.carrierOriginMarketId ?: record.originMarketId ?: return orphanNoCarrier(record, site, "no_origin")
@@ -901,7 +979,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
             return orphanNoCarrier(record, site, "dispatch.notify.intentNoRoom")
         }
         val actualCost = carrier.tripCost(site, targetMarket.primaryEntity, mode, record.manifestUnits().toFloat())
-        if (intent.priceLimit > 0f && actualCost > intent.priceLimit + PRICE_TOLERANCE) {
+        if (intent.exceedsPriceLimit(actualCost, PRICE_TOLERANCE)) {
             notify("dispatch.notify.intentFailedTitle") {
                 Text.line(this, "dispatch.notify.intentPriceExceeded", listOf(targetMarket.name to hl(), Text.credits(actualCost) to hl()))
             }
@@ -1284,6 +1362,21 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         return record.remainingGroundDays(elapsed, ModSettings.current.dispatch.cacheLifetimeDays, onGround = groundOrigin != NEVER)
     }
 
+    /** One-time migration freeze for all existing un-frozen sites loaded from legacy saves (m04). */
+    fun migrateLegacySites() {
+        val legacyLimit = ModSettings.current.dispatch.cacheLifetimeDays
+        for (record in records.values) {
+            if (record.siteId != null && !record.cacheLifetimeFrozen) {
+                if (record.groundSince == NEVER || record.groundSince == 0L) {
+                    val legacyStart = if (record.siteSince != 0L && record.siteSince != NEVER) record.siteSince else CampaignClock.now()
+                    record.siteSince = legacyStart
+                    record.groundSince = legacyStart
+                }
+                record.migrateLegacyLifetime(legacyLimit)
+            }
+        }
+    }
+
     /** Warns once before salvagers find the cargo's cache or drop, and ends the dispatch when they have. Returns true when it ended. */
     private fun expire(record: DispatchRecord): Boolean {
         if (record.siteId != null) {
@@ -1292,6 +1385,10 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
                 val legacyStart = if (record.siteSince != 0L && record.siteSince != NEVER) record.siteSince else CampaignClock.now()
                 record.siteSince = legacyStart
                 record.groundSince = legacyStart
+            }
+            // Freeze legacy site lifetime once using compatible normal-mode config (m04).
+            if (!record.cacheLifetimeFrozen) {
+                record.migrateLegacyLifetime(ModSettings.current.dispatch.cacheLifetimeDays)
             }
         }
         val left = daysUntilLooted(record) ?: return false
@@ -1815,7 +1912,9 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         /** Makes sure the manager runs; call once per game load. */
         fun install() {
             val sector = Global.getSector()
-            if (!sector.hasScript(LootDispatchManager::class.java)) sector.addScript(get())
+            val mgr = get()
+            mgr.migrateLegacySites()
+            if (!sector.hasScript(LootDispatchManager::class.java)) sector.addScript(mgr)
         }
     }
 }

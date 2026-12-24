@@ -17,6 +17,7 @@ import theinvisiblehand.core.procurement.Delivery
 import theinvisiblehand.core.procurement.OrderStage
 import theinvisiblehand.core.procurement.ProcurementOrder
 import theinvisiblehand.game.CampaignClock
+import theinvisiblehand.game.CommLinks
 import theinvisiblehand.game.Fleets
 import theinvisiblehand.game.IntelEnding
 import theinvisiblehand.game.Markets
@@ -98,6 +99,10 @@ class ProcurementIntel(val orderId: String, private val fleetName: String) : Bas
                     info.addPara(Text.get("combat.intel.pausedNoStorage"), Misc.getNegativeHighlightColor(), pad)
                     addGenericButton(info, width, Text.get("combat.intel.button.resume"), BUTTON_RESUME_PAUSE)
                 }
+                paused == ProcurementManager.PAUSE_FUEL_RANGE -> {
+                    info.addPara(Text.get("handover.intel.pausedFuelRange"), Misc.getNegativeHighlightColor(), pad)
+                    addGenericButton(info, width, Text.get("combat.intel.button.resume"), BUTTON_RESUME_PAUSE)
+                }
                 paused.startsWith("retreat_repair:") -> {
                     info.addPara(Text.get("combat.intel.pausedRetreat"), Misc.getNegativeHighlightColor(), pad)
                     addGenericButton(info, width, Text.get("combat.intel.button.resume"), BUTTON_RESUME_PAUSE)
@@ -134,10 +139,19 @@ class ProcurementIntel(val orderId: String, private val fleetName: String) : Bas
                 Text.para(info, if (i == 0) opad else pad, "proc.intel.stop", name, Counts.units(stop.purchases.sumOf { it.quantity }))
             }
         }
-        if (o.stage == OrderStage.WAITING_FOR_GROUP || o.stage == OrderStage.BUYING) {
+        if (canOfferRendezvousChange(o)) {
+            addGenericButton(info, width, Text.get("handover.intel.button.changeRendezvous"), BUTTON_CHANGE_RENDEZVOUS)
+        }
+        if (o.stage == OrderStage.WAITING_FOR_GROUP || o.stage == OrderStage.BUYING || o.stage == OrderStage.DELIVERING) {
             addGenericButton(info, width, Text.get("proc.intel.button.cancel"), BUTTON_CANCEL)
         }
     }
+
+    private fun canOfferRendezvousChange(o: ProcurementOrder): Boolean =
+        o.delivery == Delivery.PLAYER &&
+            o.stage != OrderStage.RETURNING &&
+            o.stage != OrderStage.WITH_PLAYER &&
+            !CommLinks.isPlayerAtRendezvous(o.rendezvousSystemId, o.rendezvousHyperX, o.rendezvousHyperY)
 
     private fun lines(info: TooltipMakerAPI, o: ProcurementOrder) {
         heading(info, "proc.intel.section.order")
@@ -169,9 +183,16 @@ class ProcurementIntel(val orderId: String, private val fleetName: String) : Bas
         }
     }
 
-    override fun doesButtonHaveConfirmDialog(buttonId: Any?): Boolean = buttonId == BUTTON_CANCEL
+    override fun doesButtonHaveConfirmDialog(buttonId: Any?): Boolean =
+        buttonId == BUTTON_CANCEL || buttonId == BUTTON_CHANGE_RENDEZVOUS
 
     override fun createConfirmationPrompt(buttonId: Any?, prompt: TooltipMakerAPI) {
+        if (buttonId == BUTTON_CHANGE_RENDEZVOUS) {
+            val quote = ProcurementManager.get().quoteRendezvousChange(orderId)
+            val delta = quote?.deltaFee ?: 0L
+            Text.para(prompt, 0f, "handover.intel.changeRendezvousConfirm", Text.credits(delta.toFloat()))
+            return
+        }
         prompt.addPara(Text.get("proc.intel.cancelConfirm"), 0f)
     }
 
@@ -179,6 +200,10 @@ class ProcurementIntel(val orderId: String, private val fleetName: String) : Bas
         when (buttonId) {
             BUTTON_CANCEL -> {
                 ProcurementManager.get().cancelOrQueue(orderId)
+                ui.updateUIForItem(this)
+            }
+            BUTTON_CHANGE_RENDEZVOUS -> {
+                ProcurementManager.get().changeRendezvousOrQueue(orderId)
                 ui.updateUIForItem(this)
             }
             BUTTON_ACK_EXTERNAL -> {
@@ -272,6 +297,7 @@ class ProcurementIntel(val orderId: String, private val fleetName: String) : Bas
     companion object {
         private const val serialVersionUID = 1L
         private const val BUTTON_CANCEL = "tih_procurement_cancel"
+        private const val BUTTON_CHANGE_RENDEZVOUS = "tih_procurement_change_rendezvous"
         private const val BUTTON_ACK_EXTERNAL = "tih_procurement_ack_external"
         private const val BUTTON_RESUME_PAUSE = "tih_procurement_resume_pause"
 

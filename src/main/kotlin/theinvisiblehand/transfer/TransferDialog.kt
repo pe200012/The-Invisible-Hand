@@ -27,6 +27,8 @@ import theinvisiblehand.core.dispatch.CargoKind
 import theinvisiblehand.core.dispatch.CargoRoom
 import theinvisiblehand.core.dispatch.DispatchMode
 import theinvisiblehand.core.dispatch.DispatchRules
+import theinvisiblehand.core.logistics.FuelRangeBlockReason
+import theinvisiblehand.core.logistics.PendingIntentKind
 import theinvisiblehand.core.transfer.TransferDestination
 import theinvisiblehand.core.transfer.TransferLine
 import theinvisiblehand.core.transfer.TransferOrder
@@ -468,11 +470,14 @@ class TransferDialog(
                 }
                 val fuelReq = requestedFuelAmount()
                 if (fuelReq > 0f) {
-                    val towed = ships.sumOf { it.fuelUse.toDouble() }.toFloat()
-                    val (range, nearestPort) = CommLinks.evaluateRemoteFuel(fleet, fuelReq, towed)
+                    val (range, nearestPort) = manager.evaluateFuelRange(fleet, src, emptyList(), lines(), transferShips())
                     if (!range.safe) {
                         val portName = nearestPort?.name ?: Text.get("handover.fuel.nearestStorageFallback")
-                        out += Text.format("handover.fuel.exceedsRange", Math.round(range.maxDeliverableFuel), portName)
+                        out += if (range.reason == FuelRangeBlockReason.NO_RELIABLE_SUPPLY) {
+                            Text.format("handover.fuel.noReliableSupply", portName)
+                        } else {
+                            Text.format("handover.fuel.exceedsRange", Math.round(range.maxDeliverableFuel), portName)
+                        }
                     }
                 }
             }
@@ -548,8 +553,7 @@ class TransferDialog(
                 }
                 val fuelReq = requestedFuelAmount()
                 if (fuelReq > 0f) {
-                    val towed = ships.sumOf { it.fuelUse.toDouble() }.toFloat()
-                    val (range, _) = CommLinks.evaluateRemoteFuel(fleet, fuelReq, towed)
+                    val (range, _) = manager.evaluateFuelRange(fleet, source, emptyList(), lines(), transferShips())
                     if (range.safe && range.requiredReserveFuel > 0f) {
                         Text.para(info, LINE, "handover.fuel.maxSafe", Math.round(range.maxDeliverableFuel))
                     }
@@ -573,7 +577,13 @@ class TransferDialog(
         }
         manager.keepTransferDraft(fleet.id, null)
         val text = dialog.textPanel
-        if (order.stage == TransferStage.WAITING_FOR_GROUP) text.addPara(Text.get("xfer.dialog.placedWaiting")) else Text.para(text, "xfer.dialog.placed", src.name)
+        when {
+            order.pendingIntent?.kind == PendingIntentKind.START_ORDER ->
+                Text.para(text, "xfer.dialog.placedQueued", Text.days(CommLinks.delayDays(fleet)))
+            order.stage == TransferStage.WAITING_FOR_GROUP ->
+                text.addPara(Text.get("xfer.dialog.placedWaiting"))
+            else -> Text.para(text, "xfer.dialog.placed", src.name)
+        }
         done()
     }
 

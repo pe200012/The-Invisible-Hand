@@ -238,17 +238,44 @@ object Fleets {
 
     private const val ORDER_DAYS = 999f
 
-    /** Sends [fleet] to [target], or only updates the text when it is already on its way there. Never overrides fleeing or engaged fleets. */
+    /**
+     * Sends [fleet] to [target], or only updates the text when it is already heading to the same target
+     * (by entity identity OR same containing location within [SAME_TARGET_EPSILON] units so rebuilt
+     * hyperspace rendezvous tokens never thrash assignments — M15). Never overrides fleeing or engaged fleets.
+     */
     fun goTo(fleet: CampaignFleetAPI, target: SectorEntityToken, text: String) {
         if (!FleetDutyPolicy.canModifyAssignments(fleet)) return
         val current = fleet.currentAssignment
-        if (current != null && current.assignment == FleetAssignment.GO_TO_LOCATION && current.target === target) {
+        val existingTarget = current?.target
+        val samePlace = current != null &&
+            current.assignment == FleetAssignment.GO_TO_LOCATION &&
+            existingTarget != null &&
+            isSameGoToTarget(
+                sameReference = existingTarget === target,
+                sameLocation = existingTarget.containingLocation != null &&
+                    existingTarget.containingLocation === target.containingLocation,
+                distance = if (existingTarget.location != null && target.location != null) {
+                    Misc.getDistance(existingTarget.location, target.location)
+                } else {
+                    Float.POSITIVE_INFINITY
+                },
+            )
+        if (samePlace) {
             current.actionText = text
         } else {
             fleet.clearAssignments()
             fleet.addAssignment(FleetAssignment.GO_TO_LOCATION, target, ORDER_DAYS, text)
         }
     }
+
+    internal const val SAME_TARGET_EPSILON = 25f
+
+    internal fun isSameGoToTarget(
+        sameReference: Boolean,
+        sameLocation: Boolean,
+        distance: Float,
+        epsilon: Float = SAME_TARGET_EPSILON,
+    ): Boolean = sameReference || (sameLocation && distance.isFinite() && distance <= epsilon)
 
     /** Measured from the target's edge: a fleet sent to a gas giant stops farther from its centre than [distance]. */
     fun arrived(fleet: CampaignFleetAPI, target: SectorEntityToken, distance: Float): Boolean =

@@ -17,6 +17,7 @@ import theinvisiblehand.core.transfer.TransferOrder
 import theinvisiblehand.core.transfer.TransferShipState
 import theinvisiblehand.core.transfer.TransferStage
 import theinvisiblehand.game.CampaignClock
+import theinvisiblehand.game.CommLinks
 import theinvisiblehand.game.Fleets
 import theinvisiblehand.game.IntelEnding
 import theinvisiblehand.game.Markets
@@ -140,10 +141,19 @@ class TransferIntel(val orderId: String, private val fleetName: String) : BaseIn
             info.addPara(Text.get("xfer.intel.withPlayerHelp"), Misc.getHighlightColor(), opad)
         }
         lines(info, o)
+        if (canOfferRendezvousChange(o)) {
+            addGenericButton(info, width, Text.get("handover.intel.button.changeRendezvous"), BUTTON_CHANGE_RENDEZVOUS)
+        }
         if (o.stage == TransferStage.WAITING_FOR_GROUP || o.stage == TransferStage.PICKING_UP || o.stage == TransferStage.DELIVERING) {
             addGenericButton(info, width, Text.get("xfer.intel.button.cancel"), BUTTON_CANCEL)
         }
     }
+
+    private fun canOfferRendezvousChange(o: TransferOrder): Boolean =
+        o.destination == TransferDestination.PLAYER &&
+            o.stage != TransferStage.RETURNING &&
+            o.stage != TransferStage.WITH_PLAYER &&
+            !CommLinks.isPlayerAtRendezvous(o.rendezvousSystemId, o.rendezvousHyperX, o.rendezvousHyperY)
 
     private fun lines(info: TooltipMakerAPI, o: TransferOrder) {
         heading(info, "xfer.intel.section.order")
@@ -172,9 +182,16 @@ class TransferIntel(val orderId: String, private val fleetName: String) : BaseIn
         }
     }
 
-    override fun doesButtonHaveConfirmDialog(buttonId: Any?): Boolean = buttonId == BUTTON_CANCEL
+    override fun doesButtonHaveConfirmDialog(buttonId: Any?): Boolean =
+        buttonId == BUTTON_CANCEL || buttonId == BUTTON_CHANGE_RENDEZVOUS
 
     override fun createConfirmationPrompt(buttonId: Any?, prompt: TooltipMakerAPI) {
+        if (buttonId == BUTTON_CHANGE_RENDEZVOUS) {
+            val quote = TransferManager.get().quoteRendezvousChange(orderId)
+            val delta = quote?.deltaFee ?: 0L
+            Text.para(prompt, 0f, "handover.intel.changeRendezvousConfirm", Text.credits(delta.toFloat()))
+            return
+        }
         prompt.addPara(Text.get("xfer.intel.cancelConfirm"), 0f)
     }
 
@@ -182,6 +199,10 @@ class TransferIntel(val orderId: String, private val fleetName: String) : BaseIn
         when (buttonId) {
             BUTTON_CANCEL -> {
                 TransferManager.get().cancelOrQueue(orderId)
+                ui.updateUIForItem(this)
+            }
+            BUTTON_CHANGE_RENDEZVOUS -> {
+                TransferManager.get().changeRendezvousOrQueue(orderId)
                 ui.updateUIForItem(this)
             }
             BUTTON_ACK_EXTERNAL -> {
@@ -235,6 +256,7 @@ class TransferIntel(val orderId: String, private val fleetName: String) : BaseIn
     companion object {
         private const val serialVersionUID = 1L
         private const val BUTTON_CANCEL = "tih_transfer_cancel"
+        private const val BUTTON_CHANGE_RENDEZVOUS = "tih_transfer_change_rendezvous"
         private const val BUTTON_ACK_EXTERNAL = "tih_transfer_ack_external"
         private const val BUTTON_RESUME_PAUSE = "tih_transfer_resume_pause"
 

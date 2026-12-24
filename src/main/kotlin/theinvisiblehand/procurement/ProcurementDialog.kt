@@ -15,6 +15,8 @@ import com.fs.starfarer.api.util.Misc
 import org.lwjgl.input.Keyboard
 import theinvisiblehand.config.ModSettings
 import theinvisiblehand.core.dispatch.CargoKind
+import theinvisiblehand.core.logistics.FuelRangeBlockReason
+import theinvisiblehand.core.logistics.PendingIntentKind
 import theinvisiblehand.core.procurement.Cart
 import theinvisiblehand.core.procurement.Delivery
 import theinvisiblehand.core.procurement.OrderLine
@@ -253,11 +255,19 @@ class ProcurementDialog(
             }
             val fuelReq = requestedFuelAmount()
             if (fuelReq > 0f) {
-                val towed = orderLines(emptyMap()).filter { it.isShip }.sumOf { it.fuelPerLy.toDouble() }.toFloat()
-                val (range, nearestPort) = CommLinks.evaluateRemoteFuel(fleet, fuelReq, towed)
+                val (range, nearestPort) = manager.evaluateFuelRange(fleet, orderLines(emptyMap()), r)
                 if (!range.safe) {
                     val portName = nearestPort?.name ?: Text.get("handover.fuel.nearestStorageFallback")
-                    out += Text.format("handover.fuel.exceedsRange", Math.round(range.maxDeliverableFuel), portName)
+                    val key = if (range.reason == FuelRangeBlockReason.NO_RELIABLE_SUPPLY) {
+                        "handover.fuel.noReliableSupply"
+                    } else {
+                        "handover.fuel.exceedsRange"
+                    }
+                    out += if (range.reason == FuelRangeBlockReason.NO_RELIABLE_SUPPLY) {
+                        Text.format(key, portName)
+                    } else {
+                        Text.format(key, Math.round(range.maxDeliverableFuel), portName)
+                    }
                 }
             }
         }
@@ -306,8 +316,7 @@ class ProcurementDialog(
                 }
                 val fuelReq = requestedFuelAmount()
                 if (fuelReq > 0f) {
-                    val towed = orderLines(emptyMap()).filter { it.isShip }.sumOf { it.fuelPerLy.toDouble() }.toFloat()
-                    val (range, _) = CommLinks.evaluateRemoteFuel(fleet, fuelReq, towed)
+                    val (range, _) = manager.evaluateFuelRange(fleet, orderLines(emptyMap()), r)
                     if (range.safe && range.requiredReserveFuel > 0f) {
                         Text.para(info, 3f, "handover.fuel.maxSafe", Math.round(range.maxDeliverableFuel))
                     }
@@ -359,11 +368,15 @@ class ProcurementDialog(
         }
         manager.keepDraft(fleet.id, null)
         val text = dialog.textPanel
-        if (order.stage == OrderStage.WAITING_FOR_GROUP) {
-            text.addPara(Text.get("proc.dialog.placedWaiting"))
-        } else {
-            val first = order.stops.firstOrNull()?.let { Markets.byId(it.marketId)?.name } ?: "?"
-            Text.para(text, "proc.dialog.placed", first)
+        when {
+            order.pendingIntent?.kind == PendingIntentKind.START_ORDER ->
+                Text.para(text, "proc.dialog.placedQueued", Text.days(CommLinks.delayDays(fleet)))
+            order.stage == OrderStage.WAITING_FOR_GROUP ->
+                text.addPara(Text.get("proc.dialog.placedWaiting"))
+            else -> {
+                val first = order.stops.firstOrNull()?.let { Markets.byId(it.marketId)?.name } ?: "?"
+                Text.para(text, "proc.dialog.placed", first)
+            }
         }
         done()
     }

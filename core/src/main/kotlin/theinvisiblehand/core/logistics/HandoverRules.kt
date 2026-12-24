@@ -59,6 +59,22 @@ object HandoverRules {
         return now to deadline
     }
 
+    /** Deterministic same-frame resolution when checking rendezvous arrival against pursuit expiry (M15). */
+    enum class PursuitStep {
+        /** Carrier is within meet distance: prioritize entering the follow window over expiry on the same tick. */
+        MEET,
+        /** Not arrived and pursuit deadline reached: return cargo to storage. */
+        EXPIRE,
+        /** Still en route to the confirmed rendezvous. */
+        CONTINUE,
+    }
+
+    fun resolvePursuitStep(arrived: Boolean, now: Long, pursuitDeadlineAt: Long): PursuitStep = when {
+        arrived -> PursuitStep.MEET
+        isPursuitExpired(now, pursuitDeadlineAt) -> PursuitStep.EXPIRE
+        else -> PursuitStep.CONTINUE
+    }
+
     fun isPursuitExpired(now: Long, pursuitDeadlineAt: Long): Boolean =
         pursuitDeadlineAt > 0L && now >= pursuitDeadlineAt
 

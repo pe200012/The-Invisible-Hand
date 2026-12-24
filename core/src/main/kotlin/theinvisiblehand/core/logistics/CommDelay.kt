@@ -11,6 +11,10 @@ enum class PendingIntentKind {
     DISPATCH_CANCEL,
     ORDER_CANCEL,
     ORDER_REDIRECT_STORAGE,
+    /** Queued new procurement/transfer order dispatch while the player is outside comm relay range (M13). */
+    START_ORDER,
+    /** Explicit rendezvous update for an active player-handover order (M15). */
+    ORDER_CHANGE_RENDEZVOUS,
 }
 
 /**
@@ -32,14 +36,69 @@ class PendingOrderIntent(
     val escortFP: Int = 0,
     val escortFee: Float = 0f,
     val expectedTripCost: Float = 0f,
+    /** True when [priceLimit] is an explicit cap (including 0f = free cap); false means unlimited (M14). */
+    var hasPriceLimit: Boolean = false,
+    /** Optional hyperspace target coordinates for [PendingIntentKind.ORDER_CHANGE_RENDEZVOUS] (M15). */
+    val targetHyperX: Float = 0f,
+    val targetHyperY: Float = 0f,
 ) : Serializable {
+
+    /** Explicit nullable cap: null = unlimited, 0f = must stay free, >0f = max allowed charge (M14). */
+    fun effectivePriceLimit(): Float? = if (hasPriceLimit) priceLimit else null
+
+    /** True when [actualCost] exceeds an explicit cap (including a free cap of 0f). */
+    fun exceedsPriceLimit(actualCost: Float, tolerance: Float = 0f): Boolean {
+        val cap = effectivePriceLimit() ?: return false
+        return actualCost > cap + tolerance
+    }
 
     fun isDue(now: Long): Boolean = now >= deliverAt
 
     fun shouldDeliver(inCommRange: Boolean, now: Long): Boolean = inCommRange || now >= deliverAt
 
+    private fun readResolve(): Any {
+        // Legacy saves lacked hasPriceLimit; preserve positive numeric caps saved before M14.
+        if (!hasPriceLimit && priceLimit > 0f) hasPriceLimit = true
+        return this
+    }
+
     companion object {
         private const val serialVersionUID = 1L
+
+        fun of(
+            kind: PendingIntentKind,
+            version: Int,
+            createdAt: Long,
+            deliverAt: Long,
+            targetMarketId: String? = null,
+            modeName: String? = null,
+            carrierKindName: String? = null,
+            carrierFleetId: String? = null,
+            carrierOriginMarketId: String? = null,
+            priceLimit: Float? = null,
+            escortFP: Int = 0,
+            escortFee: Float = 0f,
+            expectedTripCost: Float = 0f,
+            targetHyperX: Float = 0f,
+            targetHyperY: Float = 0f,
+        ): PendingOrderIntent = PendingOrderIntent(
+            kind = kind,
+            version = version,
+            createdAt = createdAt,
+            deliverAt = deliverAt,
+            targetMarketId = targetMarketId,
+            modeName = modeName,
+            carrierKindName = carrierKindName,
+            carrierFleetId = carrierFleetId,
+            carrierOriginMarketId = carrierOriginMarketId,
+            priceLimit = priceLimit ?: 0f,
+            escortFP = escortFP,
+            escortFee = escortFee,
+            expectedTripCost = expectedTripCost,
+            hasPriceLimit = priceLimit != null,
+            targetHyperX = targetHyperX,
+            targetHyperY = targetHyperY,
+        )
     }
 }
 

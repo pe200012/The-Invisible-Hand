@@ -225,6 +225,9 @@ class ProcurementOrder(
     var rendezvousHyperX: Float = 0f
     var rendezvousHyperY: Float = 0f
 
+    /** True once a confirmed rendezvous has been explicitly recorded (handles hyperspace origin 0,0) (M15). */
+    var hasRendezvous: Boolean = false
+
     /** Pursuit deadline timestamp (ms) locked when departing toward the player. */
     var pursuitDeadlineAt: Long = NEVER
 
@@ -290,6 +293,9 @@ class ProcurementOrder(
         if (pursuitDeadlineAt == 0L) pursuitDeadlineAt = NEVER
         if (followStartedAt == 0L) followStartedAt = NEVER
         if (followDeadlineAt == 0L) followDeadlineAt = NEVER
+        if (!hasRendezvous && (rendezvousSystemId != null || rendezvousHyperX != 0f || rendezvousHyperY != 0f)) {
+            hasRendezvous = true
+        }
         return this
     }
 
