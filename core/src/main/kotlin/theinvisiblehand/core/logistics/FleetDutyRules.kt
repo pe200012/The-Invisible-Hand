@@ -99,11 +99,15 @@ object FleetDutyRules {
     }
 
     /**
-     * Only clears a legacy bare `FLEET_BUSY` boolean when corroborated by our own legacy safety reason
-     * and active task ownership so third-party busy flags are never wiped.
+     * Only clears a legacy bare `FLEET_BUSY` boolean during explicit one-time legacy save migration
+     * corroborated by our own legacy safety reason and active task ownership, so third-party mods'
+     * reason-scoped `FLEET_BUSY` flags (which also store a Boolean root value) are never wiped.
      */
-    fun mayClearLegacyBareBusy(hasLegacyReason: Boolean, holdsOurTask: Boolean): Boolean =
-        hasLegacyReason && holdsOurTask
+    fun mayClearLegacyBareBusy(
+        hasLegacyReason: Boolean,
+        holdsOurTask: Boolean,
+        isLegacyMigration: Boolean = false,
+    ): Boolean = isLegacyMigration && hasLegacyReason && holdsOurTask
 
     fun preFlightBlock(
         tradeable: Boolean,

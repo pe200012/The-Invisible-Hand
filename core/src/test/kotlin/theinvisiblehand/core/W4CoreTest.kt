@@ -70,10 +70,11 @@ class W4CoreTest {
         assertFalse(FleetDutyRules.mayOverwriteOrders(isFleeing = false, inBattle = true))
         assertFalse(FleetDutyRules.mayOverwriteOrders(isFleeing = true, inBattle = true))
 
-        // Bare legacy FLEET_BUSY cleanup requires corroboration
-        assertTrue(FleetDutyRules.mayClearLegacyBareBusy(hasLegacyReason = true, holdsOurTask = true))
-        assertFalse(FleetDutyRules.mayClearLegacyBareBusy(hasLegacyReason = false, holdsOurTask = true))
-        assertFalse(FleetDutyRules.mayClearLegacyBareBusy(hasLegacyReason = true, holdsOurTask = false))
+        // Bare legacy FLEET_BUSY cleanup requires explicit legacy migration plus corroboration (m02)
+        assertFalse(FleetDutyRules.mayClearLegacyBareBusy(hasLegacyReason = true, holdsOurTask = true))
+        assertTrue(FleetDutyRules.mayClearLegacyBareBusy(hasLegacyReason = true, holdsOurTask = true, isLegacyMigration = true))
+        assertFalse(FleetDutyRules.mayClearLegacyBareBusy(hasLegacyReason = false, holdsOurTask = true, isLegacyMigration = true))
+        assertFalse(FleetDutyRules.mayClearLegacyBareBusy(hasLegacyReason = true, holdsOurTask = false, isLegacyMigration = true))
     }
 
     @Test
@@ -169,8 +170,10 @@ class W4CoreTest {
         assertEquals(CombatOutcome.NEX_DISBANDED, CombatResolutionRules.decide(base.copy(isNexDisband = true, despawnKind = DespawnKind.REACHED_DESTINATION)))
         // 3. Nex rebuild/repair pauses commercial orders on surviving entity
         assertEquals(CombatOutcome.NEX_REBUILD_TAKEN_OVER, CombatResolutionRules.decide(base.copy(entityAlive = true, hasMembers = true, isNexRebuildOrRepair = true)))
-        // 4. Same groupId rebuilt as new entity never revives old manifests
-        assertEquals(CombatOutcome.ENTITY_REPLACED, CombatResolutionRules.decide(base.copy(groupIdMatchesNewEntity = true, despawnKind = DespawnKind.DESTROYED_BY_BATTLE)))
+        // 4. Confirmed death evidence wins over newer replacement entity sharing groupId (M09)
+        assertEquals(CombatOutcome.CONFIRMED_DESTROYED, CombatResolutionRules.decide(base.copy(groupIdMatchesNewEntity = true, despawnKind = DespawnKind.DESTROYED_BY_BATTLE)))
+        // Without death evidence, same groupId rebuilt as new entity never revives old manifests
+        assertEquals(CombatOutcome.ENTITY_REPLACED, CombatResolutionRules.decide(base.copy(groupIdMatchesNewEntity = true, despawnKind = DespawnKind.OTHER)))
         // 5. abortDespawn (still alive with surviving members, not despawning) resolves as survived with loss
         assertEquals(
             CombatOutcome.SURVIVED_WITH_LOSS,

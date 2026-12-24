@@ -27,6 +27,13 @@ class StarsectorTradeFleet(val fleet: CampaignFleetAPI) : TradeFleet {
 
     override fun quantityOf(commodityId: String): Float = fleet.cargo.getCommodityQuantity(commodityId)
 
+    override fun quarantinedQuantityOf(commodityId: String): Float =
+        CombatReconciler.get().quarantinedQuantity(
+            fleet.id,
+            commodityId,
+            AutoTradeManager.get().agent(fleet.id)?.carrierEpoch,
+        )
+
     override fun addCargo(commodityId: String, quantity: Float) = Fleets.cargo(fleet).addCommodity(commodityId, quantity)
 
     override fun removeCargo(commodityId: String, quantity: Float) {

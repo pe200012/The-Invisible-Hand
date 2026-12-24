@@ -16,6 +16,8 @@ enum class CombatOutcome {
     CONFIRMED_DESTROYED,
     MISSING_GRACE,
     MISSING_EXPIRED,
+    NEX_DISBAND_IN_PROGRESS,
+    EMPTY_MEMBERS_OBSERVING,
 }
 
 /** Normalized subset of Starsector's FleetDespawnReason relevant to终态 confirmation. */
@@ -47,6 +49,8 @@ class PendingCombatIncident(
     var missingSince: Long = NEVER
     var resolved: Boolean = false
     var outcome: CombatOutcome = CombatOutcome.NONE
+    var emptyMembersObservedAt: Long = NEVER
+    var emptyMembersTicks: Int = 0
 
     @Suppress("SENSELESS_COMPARISON")
     private fun readResolve(): Any {
@@ -56,6 +60,8 @@ class PendingCombatIncident(
         if (preBattleCargo == null) preBattleCargo = LinkedHashMap()
         if (outcome == null) outcome = CombatOutcome.NONE
         if (missingSince == 0L) missingSince = NEVER
+        if (emptyMembersObservedAt == 0L) emptyMembersObservedAt = NEVER
+        if (emptyMembersTicks < 0) emptyMembersTicks = 0
         return this
     }
 
@@ -107,10 +113,12 @@ data class CombatResolutionInput(
     val despawnKind: DespawnKind,
     val shipLossObserved: Boolean,
     val missingDays: Float,
+    val isNexDisbandInProgress: Boolean = false,
+    val emptyMembersConfirmed: Boolean = true,
 )
 
 /**
- * Pure 7-step terminal confirmation protocol (C1 / C2).
+ * Pure terminal confirmation protocol (C1 / C2 / M09 / Q01).
  * Callbacks only record candidate events; actual write-offs run here strictly after battle settlement.
  */
 object CombatResolutionRules {
@@ -120,13 +128,13 @@ object CombatResolutionRules {
     fun decide(input: CombatResolutionInput): CombatOutcome {
         // 1. Active battle freezes trading, redirecting, cancelling, pickup and auto-recovery.
         if (input.inBattle) return CombatOutcome.IN_BATTLE
-        // 2. Nexerelin disband() already copied cargo to the player before REACHED_DESTINATION despawn.
+        // 2. Confirmed Nexerelin disband delivery (intel ending/ended after REACHED_DESTINATION cargo handoff).
         if (input.isNexDisband) return CombatOutcome.NEX_DISBANDED
-        // 3. Nexerelin independent-mode rebuild/resupply on the surviving entity pauses commercial orders.
+        // 2.5. DISBAND order in flight on a surviving fleet only freezes; never settle handover early.
+        if (input.entityAlive && input.isNexDisbandInProgress) return CombatOutcome.NEX_DISBAND_IN_PROGRESS
+        // 3. Nexerelin independent-mode rebuild/resupply/post-rebuild ASSEMBLE on the surviving entity pauses orders.
         if (input.entityAlive && input.isNexRebuildOrRepair) return CombatOutcome.NEX_REBUILD_TAKEN_OVER
-        // 4. Same groupId spawned a different fleet entity; never revive old manifests or LotBasis onto it.
-        if (input.groupIdMatchesNewEntity) return CombatOutcome.ENTITY_REPLACED
-        // 5. Entity survived (including abortDespawn resetting fadeout with surviving members).
+        // 4. Entity survived (including abortDespawn resetting fadeout with surviving members).
         if (input.entityAlive && input.hasMembers && !input.isDespawning) {
             return if (input.battleReported || input.despawnReported || input.shipLossObserved) {
                 CombatOutcome.SURVIVED_WITH_LOSS
@@ -134,13 +142,44 @@ object CombatResolutionRules {
                 CombatOutcome.NONE
             }
         }
-        // 6. Confirmed destruction: battle-destroyed or zero-member terminal state without abortDespawn.
+        // 5. Confirmed destruction takes precedence over a newer replacement entity sharing groupId (M09).
         val confirmedDeadKind = input.despawnKind == DespawnKind.DESTROYED_BY_BATTLE || input.despawnKind == DespawnKind.NO_MEMBERS
         val deadNoMembers = !input.entityAlive || !input.hasMembers
-        if (deadNoMembers && confirmedDeadKind) return CombatOutcome.CONFIRMED_DESTROYED
-        if (input.entityAlive && !input.hasMembers && !input.isDespawning) return CombatOutcome.CONFIRMED_DESTROYED
+        if (deadNoMembers && confirmedDeadKind) {
+            if (input.entityAlive && !input.hasMembers && !input.emptyMembersConfirmed) {
+                return CombatOutcome.EMPTY_MEMBERS_OBSERVING
+            }
+            return CombatOutcome.CONFIRMED_DESTROYED
+        }
+        if (input.entityAlive && !input.hasMembers && !input.isDespawning) {
+            return if (input.emptyMembersConfirmed) CombatOutcome.CONFIRMED_DESTROYED else CombatOutcome.EMPTY_MEMBERS_OBSERVING
+        }
+        // 6. Same groupId spawned a different fleet entity without confirmed death evidence on the old entity.
+        if (input.groupIdMatchesNewEntity) return CombatOutcome.ENTITY_REPLACED
         // 7. Unknown disappearance: hold for up to 2 days before giving up; never kill on one null lookup.
         return if (input.missingDays < UNKNOWN_MISSING_GRACE_DAYS) CombatOutcome.MISSING_GRACE else CombatOutcome.MISSING_EXPIRED
+    }
+
+    /**
+     * Computes updated quarantine balance for one item key after battle without double-counting
+     * pre-battle owned non-order cargo or repeating prior quarantine balances across consecutive fights.
+     */
+    fun updatedQuarantine(
+        preBattleTotalQty: Float,
+        preBattleExpectedQty: Float,
+        alreadyQuarantinedQty: Float,
+        orderRemainingQty: Float,
+        postBattleQty: Float,
+    ): Float {
+        val safePost = postBattleQty.coerceAtLeast(0f)
+        val safeRem = orderRemainingQty.coerceAtLeast(0f)
+        val maxExcess = (safePost - safeRem).coerceAtLeast(0f)
+        if (maxExcess <= 0.01f) return 0f
+        val preOwn = (preBattleTotalQty.coerceAtLeast(0f) - preBattleExpectedQty.coerceAtLeast(0f)).coerceAtLeast(0f)
+        val prevQ = alreadyQuarantinedQty.coerceAtLeast(0f)
+        val baseline = maxOf(preOwn, prevQ)
+        val newLoot = (maxExcess - baseline).coerceAtLeast(0f)
+        return minOf(maxExcess, prevQ + newLoot).coerceAtLeast(0f)
     }
 
     /** Only the provable net shortfall below expected order cargo is written off. */
@@ -284,17 +323,55 @@ class CombatIncidentLedger : Serializable {
         return defeatWarnings.firstOrNull { it.fleetId == fleetId && it.systemId == systemId }
     }
 
-    fun quarantineLoot(fleetId: String, commodityId: String, quantity: Float) {
+    fun quarantineLoot(fleetOrCarrierKey: String, commodityId: String, quantity: Float) {
         if (quantity <= 0.01f) return
-        val map = quarantinedByFleet.getOrPut(fleetId) { HashMap() }
+        val map = quarantinedByFleet.getOrPut(fleetOrCarrierKey) { HashMap() }
         map.merge(commodityId, quantity) { a, b -> a + b }
     }
 
-    fun quarantinedQuantity(fleetId: String, commodityId: String): Float =
-        quarantinedByFleet[fleetId]?.get(commodityId) ?: 0f
+    /** Sets exact quarantined balance (capped by post-battle non-order excess), clearing the entry when <= 0.01. */
+    fun setQuarantined(fleetOrCarrierKey: String, commodityId: String, quantity: Float) {
+        if (quantity <= 0.01f) {
+            val map = quarantinedByFleet[fleetOrCarrierKey] ?: return
+            map.remove(commodityId)
+            if (map.isEmpty()) quarantinedByFleet.remove(fleetOrCarrierKey)
+            return
+        }
+        quarantinedByFleet.getOrPut(fleetOrCarrierKey) { HashMap() }[commodityId] = quantity
+    }
 
-    fun clearQuarantine(fleetId: String) {
-        quarantinedByFleet.remove(fleetId)
+    /** Clamps quarantined balance for [commodityId] to [currentCargoQty] (e.g. after pickup/transfer/loss). */
+    fun syncQuarantineToCargo(fleetOrCarrierKey: String, commodityId: String, currentCargoQty: Float) {
+        val map = quarantinedByFleet[fleetOrCarrierKey] ?: return
+        val existing = map[commodityId] ?: return
+        val clamped = minOf(existing, currentCargoQty.coerceAtLeast(0f))
+        if (clamped <= 0.01f) {
+            map.remove(commodityId)
+            if (map.isEmpty()) quarantinedByFleet.remove(fleetOrCarrierKey)
+        } else {
+            map[commodityId] = clamped
+        }
+    }
+
+    /** Reduces quarantined balance after cargo leaves the fleet explicitly. */
+    fun consumeQuarantine(fleetOrCarrierKey: String, commodityId: String, removedQty: Float) {
+        if (removedQty <= 0f) return
+        val map = quarantinedByFleet[fleetOrCarrierKey] ?: return
+        val existing = map[commodityId] ?: return
+        val left = (existing - removedQty).coerceAtLeast(0f)
+        if (left <= 0.01f) {
+            map.remove(commodityId)
+            if (map.isEmpty()) quarantinedByFleet.remove(fleetOrCarrierKey)
+        } else {
+            map[commodityId] = left
+        }
+    }
+
+    fun quarantinedQuantity(fleetOrCarrierKey: String, commodityId: String): Float =
+        quarantinedByFleet[fleetOrCarrierKey]?.get(commodityId) ?: 0f
+
+    fun clearQuarantine(fleetOrCarrierKey: String) {
+        quarantinedByFleet.remove(fleetOrCarrierKey)
     }
 
     fun resolve(incident: PendingCombatIncident, outcome: CombatOutcome) {

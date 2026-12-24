@@ -94,6 +94,31 @@ class TransferIntel(val orderId: String, private val fleetName: String) : BaseIn
         }
         val o = order ?: return
         info.addPara(status(o), opad)
+        val paused = o.pausedReason
+        if (paused != null) {
+            when {
+                paused.startsWith(TransferManager.EXTERNAL_UNKNOWN_PREFIX) ||
+                    paused.startsWith(TransferManager.LTV_DEPOSIT_UNKNOWN_PREFIX) -> {
+                    info.addPara(Text.get("combat.intel.pausedExternalUnknown"), Misc.getNegativeHighlightColor(), pad)
+                    addGenericButton(info, width, Text.get("combat.intel.button.ackExternal"), BUTTON_ACK_EXTERNAL)
+                }
+                paused == TransferManager.PAUSE_NO_STORAGE -> {
+                    info.addPara(Text.get("combat.intel.pausedNoStorage"), Misc.getNegativeHighlightColor(), pad)
+                    addGenericButton(info, width, Text.get("combat.intel.button.resume"), BUTTON_RESUME_PAUSE)
+                }
+                paused.startsWith("retreat_repair:") -> {
+                    info.addPara(Text.get("combat.intel.pausedRetreat"), Misc.getNegativeHighlightColor(), pad)
+                    addGenericButton(info, width, Text.get("combat.intel.button.resume"), BUTTON_RESUME_PAUSE)
+                }
+                paused == "nex_rebuild_paused" -> info.addPara(Text.get("combat.intel.pausedRebuild"), Misc.getNegativeHighlightColor(), pad)
+                paused == "nex_disband_pending" -> info.addPara(Text.get("combat.intel.pausedDisband"), Misc.getNegativeHighlightColor(), pad)
+                paused == "missing_grace" -> info.addPara(Text.get("combat.intel.pausedMissingGrace"), Misc.getNegativeHighlightColor(), pad)
+                else -> {
+                    info.addPara(Text.get("combat.intel.pausedRetreat"), Misc.getNegativeHighlightColor(), pad)
+                    addGenericButton(info, width, Text.get("combat.intel.button.resume"), BUTTON_RESUME_PAUSE)
+                }
+            }
+        }
         o.pendingIntent?.let { intent ->
             val left = 0f.coerceAtLeast(((intent.deliverAt - CampaignClock.now()).toDouble() / CommDelayRules.MS_PER_DAY).toFloat())
             Text.para(info, pad, "handover.intel.pendingIntent", Text.days(left))
@@ -154,12 +179,21 @@ class TransferIntel(val orderId: String, private val fleetName: String) : BaseIn
     }
 
     override fun buttonPressConfirmed(buttonId: Any?, ui: IntelUIAPI) {
-        if (buttonId == BUTTON_CANCEL) {
-            TransferManager.get().cancelOrQueue(orderId)
-            ui.updateUIForItem(this)
-            return
+        when (buttonId) {
+            BUTTON_CANCEL -> {
+                TransferManager.get().cancelOrQueue(orderId)
+                ui.updateUIForItem(this)
+            }
+            BUTTON_ACK_EXTERNAL -> {
+                TransferManager.get().acknowledgeExternalUnknown(orderId)
+                ui.updateUIForItem(this)
+            }
+            BUTTON_RESUME_PAUSE -> {
+                order?.fleetId?.let { theinvisiblehand.game.CombatReconciler.get().resumeFromPause(it) }
+                ui.updateUIForItem(this)
+            }
+            else -> super.buttonPressConfirmed(buttonId, ui)
         }
-        super.buttonPressConfirmed(buttonId, ui)
     }
 
     override fun getMapLocation(map: SectorMapAPI?): SectorEntityToken? = order?.let { Fleets.byId(it.fleetId) }
@@ -201,6 +235,8 @@ class TransferIntel(val orderId: String, private val fleetName: String) : BaseIn
     companion object {
         private const val serialVersionUID = 1L
         private const val BUTTON_CANCEL = "tih_transfer_cancel"
+        private const val BUTTON_ACK_EXTERNAL = "tih_transfer_ack_external"
+        private const val BUTTON_RESUME_PAUSE = "tih_transfer_resume_pause"
 
         /** What the group does now, with the days to where it is headed. */
         fun status(o: TransferOrder): String {

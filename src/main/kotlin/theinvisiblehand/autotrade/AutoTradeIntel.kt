@@ -95,15 +95,27 @@ class AutoTradeIntel(val fleetId: String, fleetName: String) : BaseIntelPlugin()
         info.addPara(ActivityText.forAgent(a), opad)
         val paused = a.pausedReason
         if (paused != null) {
-            val statusKey = when {
-                paused.startsWith(AutoTradeAgent.PAUSE_RETREAT_PREFIX) -> "combat.intel.pausedRetreat"
-                paused == AutoTradeAgent.PAUSE_NEX_REBUILD -> "combat.intel.pausedRebuild"
-                paused == AutoTradeAgent.PAUSE_MISSING_GRACE -> "combat.intel.pausedMissingGrace"
-                else -> null
-            }
-            if (statusKey != null) {
-                info.addPara(Text.get(statusKey), Misc.getNegativeHighlightColor(), pad)
-                addGenericButton(info, width, Text.get("combat.intel.button.resume"), BUTTON_RESUME_PAUSE)
+            when {
+                paused.startsWith("external_unknown:") -> {
+                    info.addPara(Text.get("combat.intel.pausedExternalUnknown"), Misc.getNegativeHighlightColor(), pad)
+                    addGenericButton(info, width, Text.get("combat.intel.button.ackExternal"), BUTTON_ACK_EXTERNAL)
+                }
+                paused.startsWith(AutoTradeAgent.PAUSE_RETREAT_PREFIX) -> {
+                    info.addPara(Text.get("combat.intel.pausedRetreat"), Misc.getNegativeHighlightColor(), pad)
+                    addGenericButton(info, width, Text.get("combat.intel.button.resume"), BUTTON_RESUME_PAUSE)
+                }
+                paused == AutoTradeAgent.PAUSE_NEX_REBUILD -> {
+                    info.addPara(Text.get("combat.intel.pausedRebuild"), Misc.getNegativeHighlightColor(), pad)
+                }
+                paused == AutoTradeAgent.PAUSE_NEX_DISBAND -> {
+                    info.addPara(Text.get("combat.intel.pausedDisband"), Misc.getNegativeHighlightColor(), pad)
+                }
+                paused == AutoTradeAgent.PAUSE_STOP_PENDING -> {
+                    info.addPara(Text.get("combat.intel.pausedStopPending"), Misc.getNegativeHighlightColor(), pad)
+                }
+                paused == AutoTradeAgent.PAUSE_MISSING_GRACE -> {
+                    info.addPara(Text.get("combat.intel.pausedMissingGrace"), Misc.getNegativeHighlightColor(), pad)
+                }
             }
         }
         if (fleet?.starSystem != null && CombatReconciler.get().defeatWarningFor(fleet.id, fleet.starSystem.id)) {
@@ -230,8 +242,14 @@ class AutoTradeIntel(val fleetId: String, fleetName: String) : BaseIntelPlugin()
 
     override fun buttonPressConfirmed(buttonId: Any?, ui: IntelUIAPI) {
         if (stopReasonKey != null) return
+        if (buttonId == BUTTON_ACK_EXTERNAL) {
+            AutoTradeManager.get().acknowledgeExternalUnknown(fleetId)
+            ui.updateUIForItem(this)
+            return
+        }
         if (buttonId == BUTTON_RESUME_PAUSE) {
             CombatReconciler.get().resumeFromPause(fleetId)
+            ui.updateUIForItem(this)
             return
         }
         if (buttonId != BUTTON_BLACK_MARKETS) return
@@ -277,6 +295,7 @@ class AutoTradeIntel(val fleetId: String, fleetName: String) : BaseIntelPlugin()
         private const val serialVersionUID = 1L
         private const val BUTTON_BLACK_MARKETS = "tih_auto_trade_black_markets"
         private const val BUTTON_RESUME_PAUSE = "tih_auto_trade_resume_pause"
+        private const val BUTTON_ACK_EXTERNAL = "tih_auto_trade_ack_external"
 
         /** Room a table cell needs beside its text. */
         private const val CELL_PADDING = 16f

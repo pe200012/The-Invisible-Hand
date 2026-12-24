@@ -76,7 +76,7 @@ object SaveMigrationV1 {
                 adopted = true
             } else {
                 mem.unset(AutoTradeManager.MEM_TRADING)
-                FleetDutyPolicy.release(fleet, hasOurTaskOrLegacyOwnership = true)
+                FleetDutyPolicy.release(fleet, hasOurTaskOrLegacyOwnership = true, clearLegacyBareBusy = true)
             }
         }
         for (key in mem.keys.toList()) {

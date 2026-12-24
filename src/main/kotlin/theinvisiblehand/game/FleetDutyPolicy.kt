@@ -68,9 +68,10 @@ object FleetDutyPolicy {
         mode: DutyMode,
         reasonOwner: String = FleetDutyRules.DUTY_REASON,
         holdsOurTask: Boolean = true,
+        clearLegacyBareBusy: Boolean = false,
     ) {
         val adapter = MemoryAdapter(fleet.memoryWithoutUpdate)
-        val externalKept = reconcileMemory(adapter, mode, reasonOwner, holdsOurTask)
+        val externalKept = reconcileMemory(adapter, mode, reasonOwner, holdsOurTask, clearLegacyBareBusy)
         if (externalKept.isNotEmpty() && externalProtectionLogged.add("${fleet.id}:${externalKept.joinToString(",")}")) {
             log.info("Preserved external protection flag(s) on ${fleet.name}[${fleet.id}]: $externalKept")
         }
@@ -81,9 +82,10 @@ object FleetDutyPolicy {
         fleet: CampaignFleetAPI,
         hasOurTaskOrLegacyOwnership: Boolean = true,
         reasonOwner: String = FleetDutyRules.DUTY_REASON,
+        clearLegacyBareBusy: Boolean = false,
     ) {
         val adapter = MemoryAdapter(fleet.memoryWithoutUpdate)
-        releaseMemory(adapter, hasOurTaskOrLegacyOwnership, reasonOwner)
+        releaseMemory(adapter, hasOurTaskOrLegacyOwnership, reasonOwner, clearLegacyBareBusy)
         externalProtectionLogged.removeAll { it.startsWith("${fleet.id}:") }
     }
 
@@ -92,6 +94,7 @@ object FleetDutyPolicy {
         mode: DutyMode,
         reasonOwner: String = FleetDutyRules.DUTY_REASON,
         holdsOurTask: Boolean = true,
+        clearLegacyBareBusy: Boolean = false,
     ): List<String> {
         val plan = FleetDutyRules.planFlags(mode)
         val hasLegacy = SAFETY_FLAGS.any { mem.hasReason(it, FleetDutyRules.LEGACY_SAFETY_REASON) }
@@ -121,7 +124,7 @@ object FleetDutyPolicy {
                 FleetDutyRules.DO_NOT_SIDETRACK_DAYS,
             )
         }
-        if (FleetDutyRules.mayClearLegacyBareBusy(hasLegacy, holdsOurTask) &&
+        if (FleetDutyRules.mayClearLegacyBareBusy(hasLegacy, holdsOurTask, isLegacyMigration = clearLegacyBareBusy) &&
             mem.hasBareBoolean(MemFlags.FLEET_BUSY) &&
             !mem.hasReason(MemFlags.FLEET_BUSY, reasonOwner) &&
             !mem.hasReason(MemFlags.FLEET_BUSY, FleetDutyRules.DUTY_REASON)
@@ -141,6 +144,7 @@ object FleetDutyPolicy {
         mem: FlagMemory,
         hasOurTaskOrLegacyOwnership: Boolean = true,
         reasonOwner: String = FleetDutyRules.DUTY_REASON,
+        clearLegacyBareBusy: Boolean = false,
     ) {
         val hasLegacy = SAFETY_FLAGS.any { mem.hasReason(it, FleetDutyRules.LEGACY_SAFETY_REASON) }
         for (flag in SAFETY_FLAGS) {
@@ -157,7 +161,7 @@ object FleetDutyPolicy {
             mem.setWithReason(MemFlags.FLEET_BUSY, reasonOwner, false, 0f)
             mem.setWithReason(MemFlags.FLEET_NO_MILITARY_RESPONSE, reasonOwner, false, 0f)
         }
-        if (FleetDutyRules.mayClearLegacyBareBusy(hasLegacy, hasOurTaskOrLegacyOwnership) &&
+        if (FleetDutyRules.mayClearLegacyBareBusy(hasLegacy, hasOurTaskOrLegacyOwnership, isLegacyMigration = clearLegacyBareBusy) &&
             mem.hasBareBoolean(MemFlags.FLEET_BUSY)
         ) {
             mem.unsetBare(MemFlags.FLEET_BUSY)

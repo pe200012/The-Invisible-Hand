@@ -50,13 +50,13 @@ class W4FixesTest {
         }
         mem.bareBooleans[MemFlags.FLEET_BUSY] = true
 
-        // Normal mode keeps safety flags and sets TIH busy/no-military-response leases.
+        // Normal mode keeps safety flags and sets TIH busy/no-military-response leases without wiping bare/external FLEET_BUSY (m02).
         FleetDutyPolicy.reconcileMemory(mem, DutyMode.SHIELDED, holdsOurTask = true)
         for (flag in FleetDutyPolicy.SAFETY_FLAGS) {
             assertTrue(mem.isTrue(flag))
             assertTrue(mem.hasReason(flag, FleetDutyRules.SAFETY_REASON))
         }
-        assertFalse(mem.hasBareBoolean(MemFlags.FLEET_BUSY))
+        assertTrue(mem.hasBareBoolean(MemFlags.FLEET_BUSY))
         assertTrue(mem.hasReason(MemFlags.FLEET_BUSY, FleetDutyRules.DUTY_REASON))
         assertTrue(mem.hasReason(MemFlags.FLEET_NO_MILITARY_RESPONSE, FleetDutyRules.DUTY_REASON))
         assertFalse(mem.hasReason(MemFlags.MEMORY_KEY_FLEET_DO_NOT_GET_SIDETRACKED, FleetDutyRules.DUTY_REASON))
@@ -73,11 +73,12 @@ class W4FixesTest {
         assertTrue(mem.hasReason(MemFlags.FLEET_BUSY, FleetDutyRules.DUTY_REASON))
         assertTrue(mem.hasReason(MemFlags.FLEET_NO_MILITARY_RESPONSE, FleetDutyRules.DUTY_REASON))
 
-        // Release removes only TIH reasons, leaving external mod flag intact.
+        // Release removes only TIH reasons, leaving external mod flag and uncorroborated bare flag intact.
         FleetDutyPolicy.releaseMemory(mem, hasOurTaskOrLegacyOwnership = true)
         assertTrue(mem.isTrue(MemFlags.MEMORY_KEY_MAKE_NON_HOSTILE))
         assertFalse(mem.isTrue(MemFlags.MEMORY_KEY_FLEET_DO_NOT_GET_SIDETRACKED))
-        assertFalse(mem.isTrue(MemFlags.FLEET_BUSY))
+        assertFalse(mem.hasReason(MemFlags.FLEET_BUSY, FleetDutyRules.DUTY_REASON))
+        assertTrue(mem.hasBareBoolean(MemFlags.FLEET_BUSY))
         assertFalse(mem.isTrue(MemFlags.FLEET_NO_MILITARY_RESPONSE))
     }
 

@@ -480,10 +480,11 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
         val loose = cargo.stacksCopy.filter(CargoRules::isLooseCommodity)
         val candidateIds = (loose.mapNotNull { it.commodityId } + trackedFuelLots.keys).distinct()
         refresh(marketId, candidateIds, allowBlackMarkets)
+        val carrierEpoch = theinvisiblehand.autotrade.AutoTradeManager.get().agent(fleet.id)?.carrierEpoch
         for (stack in loose) {
             val id = stack.commodityId ?: continue
             // Exclude quarantined post-battle enemy loot so auto-offload never washes it into free trade cash.
-            val quarantined = CombatReconciler.get().quarantinedQuantity(fleet.id, id)
+            val quarantined = CombatReconciler.get().quarantinedQuantity(fleet.id, id, carrierEpoch)
             val quantity = (stack.size - quarantined).coerceAtLeast(0f)
             if (quantity <= 0f) {
                 if (quarantined > 0f) keptSummaries += "$id:${stack.size.toInt()}"
@@ -511,7 +512,7 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
         for ((fuelId, lotQty) in trackedFuelLots) {
             if (lotQty <= 0) continue
             val aboard = cargo.getCommodityQuantity(fuelId)
-            val quarantined = CombatReconciler.get().quarantinedQuantity(fleet.id, fuelId)
+            val quarantined = CombatReconciler.get().quarantinedQuantity(fleet.id, fuelId, carrierEpoch)
             val sellableQty = minOf(lotQty.toFloat(), (aboard - quarantined).coerceAtLeast(0f))
             if (sellableQty <= 0f) continue
             val black = market.isIllegal(fuelId)

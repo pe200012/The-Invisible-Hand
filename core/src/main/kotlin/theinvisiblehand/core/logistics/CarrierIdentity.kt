@@ -20,7 +20,11 @@ object CarrierIdentity {
         return parts.size == 3 && parts[1] == fleetId
     }
 
-    /** Checks task token ownership while remaining compatible with legacy saves lacking tokens. */
+    /**
+     * Checks task token ownership strictly: an order with an explicit [expectedOrderId] never matches
+     * an untokenized legacy task (`taskOrderId == null && taskEpoch == 0`). Untokenized tasks must be
+     * migrated once on save load before matching.
+     */
     fun matchesToken(
         taskOrderId: String?,
         taskEpoch: Int,
@@ -28,7 +32,7 @@ object CarrierIdentity {
         expectedEpoch: Int?,
     ): Boolean {
         if (expectedOrderId == null) return true
-        if (taskOrderId == null && taskEpoch == 0) return true
+        if (taskOrderId == null) return false
         if (taskOrderId != expectedOrderId) return false
         return expectedEpoch == null || expectedEpoch == 0 || taskEpoch == expectedEpoch
     }

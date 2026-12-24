@@ -240,6 +240,9 @@ class ProcurementOrder(
     /** Latest queued remote command while outside comm relay range. */
     var pendingIntent: PendingOrderIntent? = null
 
+    /** Remote player-handover fee deferred because the fleet was fleeing, in battle or frozen when placed (M07). */
+    var pendingHandoverFee: Long = 0L
+
     fun line(id: String): OrderLine? = lines.firstOrNull { it.id == id }
 
     fun hasOpenLines(): Boolean = lines.any { it.open > 0 }
@@ -282,6 +285,7 @@ class ProcurementOrder(
         if (purchases == null) purchases = ArrayList()
         if (insurancePaid < 0L) insurancePaid = 0L
         if (handoverFeePaid < 0L) handoverFeePaid = 0L
+        if (pendingHandoverFee < 0L) pendingHandoverFee = 0L
         if (intentVersion < 0) intentVersion = 0
         if (pursuitDeadlineAt == 0L) pursuitDeadlineAt = NEVER
         if (followStartedAt == 0L) followStartedAt = NEVER

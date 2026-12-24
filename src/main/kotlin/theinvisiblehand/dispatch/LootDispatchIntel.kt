@@ -85,6 +85,35 @@ class LootDispatchIntel(val recordId: String) : BaseIntelPlugin() {
         val r = record ?: return
 
         info.addPara(DispatchText.status(r), opad)
+        val paused = r.pausedReason
+        if (paused != null) {
+            when {
+                paused.startsWith(LootDispatchManager.EXTERNAL_UNKNOWN_PREFIX) -> {
+                    info.addPara(Text.get("combat.intel.pausedExternalUnknown"), Misc.getNegativeHighlightColor(), pad)
+                    addGenericButton(info, width, Text.get("combat.intel.button.ackExternal"), BUTTON_ACK_EXTERNAL)
+                }
+                paused.startsWith(LootDispatchManager.STORE_FREIGHT_DUE_PREFIX) -> {
+                    val parts = paused.removePrefix(LootDispatchManager.STORE_FREIGHT_DUE_PREFIX).split(':')
+                    val due = parts.getOrNull(1)?.toFloatOrNull() ?: 0f
+                    val destName = Markets.byId(parts.getOrNull(0))?.name ?: (parts.getOrNull(0) ?: "?")
+                    Text.para(info, pad, "dispatch.intel.storeFreightDue", listOf(destName to Misc.getHighlightColor(), Text.credits(due) to Misc.getNegativeHighlightColor()))
+                    addGenericButton(info, width, Text.get("dispatch.intel.button.payStoreFreight"), BUTTON_PAY_STORE_FREIGHT)
+                    addGenericButton(info, width, Text.get("dispatch.intel.button.cancelPaused"), BUTTON_CANCEL_PAUSED)
+                }
+                paused.startsWith("retreat_repair:") -> {
+                    info.addPara(Text.get("combat.intel.pausedRetreat"), Misc.getNegativeHighlightColor(), pad)
+                    addGenericButton(info, width, Text.get("combat.intel.button.resume"), BUTTON_RESUME_PAUSE)
+                }
+                paused == "nex_rebuild_paused" -> info.addPara(Text.get("combat.intel.pausedRebuild"), Misc.getNegativeHighlightColor(), pad)
+                paused == "nex_disband_pending" -> info.addPara(Text.get("combat.intel.pausedDisband"), Misc.getNegativeHighlightColor(), pad)
+                paused == "missing_grace" -> info.addPara(Text.get("combat.intel.pausedMissingGrace"), Misc.getNegativeHighlightColor(), pad)
+                else -> {
+                    info.addPara(Text.get("dispatch.intel.pausedGeneric"), Misc.getNegativeHighlightColor(), pad)
+                    addGenericButton(info, width, Text.get("combat.intel.button.resume"), BUTTON_RESUME_PAUSE)
+                    addGenericButton(info, width, Text.get("dispatch.intel.button.cancelPaused"), BUTTON_CANCEL_PAUSED)
+                }
+            }
+        }
         r.pendingIntent?.let { intent ->
             val left = (0f).coerceAtLeast(((intent.deliverAt - CampaignClock.now()).toDouble() / theinvisiblehand.core.logistics.CommDelayRules.MS_PER_DAY).toFloat())
             Text.para(info, pad, "dispatch.intel.pendingIntent", Text.days(left))
@@ -114,6 +143,22 @@ class LootDispatchIntel(val recordId: String) : BaseIntelPlugin() {
         when (buttonId) {
             BUTTON_ORDERS -> ui.showDialog(null, DispatchOrdersDialog(recordId, refresh))
             BUTTON_CALL -> ui.showDialog(null, LootDispatchDialog(recordId, refresh))
+            BUTTON_ACK_EXTERNAL -> {
+                LootDispatchManager.get().acknowledgeExternalUnknown(recordId)
+                refresh()
+            }
+            BUTTON_PAY_STORE_FREIGHT -> {
+                LootDispatchManager.get().payStoreFreightAndReroute(recordId)
+                refresh()
+            }
+            BUTTON_CANCEL_PAUSED -> {
+                LootDispatchManager.get().cancelPausedDispatch(recordId)
+                refresh()
+            }
+            BUTTON_RESUME_PAUSE -> {
+                record?.fleetId?.let { theinvisiblehand.game.CombatReconciler.get().resumeFromPause(it) }
+                refresh()
+            }
             else -> super.buttonPressConfirmed(buttonId, ui)
         }
     }
@@ -208,6 +253,10 @@ class LootDispatchIntel(val recordId: String) : BaseIntelPlugin() {
         private const val MANIFEST_LINES = 12
         private const val BUTTON_ORDERS = "tih_dispatch_orders"
         private const val BUTTON_CALL = "tih_dispatch_call"
+        private const val BUTTON_ACK_EXTERNAL = "tih_dispatch_ack_external"
+        private const val BUTTON_RESUME_PAUSE = "tih_dispatch_resume_pause"
+        private const val BUTTON_PAY_STORE_FREIGHT = "tih_dispatch_pay_store_freight"
+        private const val BUTTON_CANCEL_PAUSED = "tih_dispatch_cancel_paused"
         private const val END_LOST = "dispatch.intel.end.lost"
         private const val END_GROUP_GONE = "dispatch.intel.end.groupGone"
         private const val END_LOOTED = "dispatch.intel.end.looted"

@@ -62,17 +62,24 @@ object Logistics {
         isDispatched(fleetId, releasingOrderId) || holds(fleetId, releasingOrderId)
 
     /** Task groups that may take a new procurement or transfer order now. */
-    fun isFree(fleet: CampaignFleetAPI): Boolean = !busy(fleet.id) && NexBridge.intel(fleet) != null && NexBridge.mayInterrupt(fleet)
+    fun isFree(fleet: CampaignFleetAPI): Boolean =
+        !busy(fleet.id) &&
+            NexBridge.intel(fleet) != null &&
+            NexBridge.mayInterrupt(fleet) &&
+            theinvisiblehand.game.FleetDutyPolicy.canModifyAssignments(fleet) &&
+            !theinvisiblehand.game.CombatReconciler.get().isFrozen(fleet.id)
 
     /**
-     * Task groups that may take a loot dispatch immediately. Groups carrying auto-trade cargo are
-     * rejected so dispatches never hijack bought cargo or clear active delivery orders.
+     * Task groups that may take a loot dispatch immediately. Groups carrying auto-trade cargo,
+     * fleeing, engaged in battle, or frozen pending reconciliation are rejected.
      */
     fun canAcceptDispatch(fleet: CampaignFleetAPI): Boolean =
         canAcceptDispatch(
             busy = busy(fleet.id),
             isTaskGroup = NexBridge.intel(fleet) != null,
-            mayInterrupt = NexBridge.mayInterrupt(fleet),
+            mayInterrupt = NexBridge.mayInterrupt(fleet) &&
+                theinvisiblehand.game.FleetDutyPolicy.canModifyAssignments(fleet) &&
+                !theinvisiblehand.game.CombatReconciler.get().isFrozen(fleet.id),
             carryingTradeCargo = sellingTradeCargo(fleet),
         )
 

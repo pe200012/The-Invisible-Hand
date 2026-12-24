@@ -78,22 +78,112 @@ object NexBridge {
         return type == TaskType.REBUILD || type == TaskType.RESUPPLY
     }
 
+    /** True while Nexerelin runs [TaskType.ASSEMBLE] (checked with tracked rebuild flag for post-rebuild finish, M09). */
+    fun isAssembleTask(fleet: CampaignFleetAPI): Boolean = currentTask(fleet)?.type == TaskType.ASSEMBLE
+
     /** True when the group's current task is explicitly [TaskType.DISBAND]. */
     fun isDisbandingTask(fleet: CampaignFleetAPI): Boolean = currentTask(fleet)?.type == TaskType.DISBAND
 
     /**
-     * Recognizes Nexerelin's `PlayerSpecialForcesIntel.disband()` path, which copies cargo onto the
-     * player fleet, calls `endAfterDelay()`, and despawns the old fleet with `REACHED_DESTINATION`.
+     * True only once Nexerelin's `PlayerSpecialForcesIntel.disband()` has actually finished delivering
+     * cargo to the player (`intel.isEnding || intel.isEnded`), never while `TaskType.DISBAND` is still
+     * en route on a live fleet (M09).
      */
     fun isGroupDisbanded(groupId: String?, fleetId: String): Boolean {
         if (groupId.isNullOrEmpty()) return false
         val intel = Global.getSector().intelManager.getIntel(PlayerSpecialForcesIntel::class.java)
             .filterIsInstance<PlayerSpecialForcesIntel>()
             .firstOrNull { it.id == groupId } ?: return false
-        val taskDisband = intel.routeAI?.currentTask?.type == TaskType.DISBAND
         val activeFleet = intel.route?.activeFleet
         val isMatchingFleet = activeFleet == null || activeFleet.id == fleetId
-        return isMatchingFleet && (intel.isEnding || intel.isEnded || taskDisband)
+        return isMatchingFleet && (intel.isEnding || intel.isEnded)
+    }
+
+    /** Pure task-mutation guard checking battle, fleeing, frozen incident and entity liveness before Nex calls (M07). */
+    internal fun mayMutateTask(
+        alive: Boolean,
+        expired: Boolean,
+        inBattle: Boolean,
+        isFleeing: Boolean,
+        isFrozen: Boolean,
+    ): Boolean = alive && !expired && !inBattle && !isFleeing && !isFrozen
+
+    private fun canMutateTask(fleet: CampaignFleetAPI): Boolean =
+        mayMutateTask(
+            alive = fleet.isAlive,
+            expired = fleet.isExpired,
+            inBattle = fleet.battle != null,
+            isFleeing = fleet.ai?.isFleeing == true,
+            isFrozen = CombatReconciler.get().isFrozen(fleet.id),
+        )
+
+    /**
+     * One-time load migration helper signing untokenized legacy Nex tasks ONLY for orders/agents that
+     * themselves lack tokens (`orderId == null || assignmentEpoch == 0`). Never touches tokenized orders
+     * or grants tokens to unexpected task replacements (Q03).
+     */
+    fun migrateLegacyTaskTokens(
+        assignEpoch: () -> Int,
+        autoTradeAgents: Collection<theinvisiblehand.core.autotrade.AutoTradeAgent>,
+        dispatchRecords: Collection<theinvisiblehand.core.dispatch.DispatchRecord>,
+        procurementOrders: Collection<theinvisiblehand.core.procurement.ProcurementOrder>,
+        transferOrders: Collection<theinvisiblehand.core.transfer.TransferOrder>,
+    ): Int {
+        var migrated = 0
+        for (agent in autoTradeAgents) {
+            if (agent.orderId != null && agent.assignmentEpoch > 0) continue
+            val fleet = Fleets.byId(agent.fleetId) ?: continue
+            val task = currentTask(fleet) as? AutoTradeTask ?: continue
+            if (task.orderId != null || task.assignmentEpoch != 0) continue
+            val oid = agent.orderId ?: "tih_trade_leg_${agent.fleetId}"
+            val epoch = assignEpoch()
+            task.orderId = oid
+            task.assignmentEpoch = epoch
+            agent.orderId = oid
+            agent.assignmentEpoch = epoch
+            agent.carrierEpoch = carrierEpoch(fleet, epoch)
+            migrated++
+        }
+        for (record in dispatchRecords) {
+            if (record.carrier != theinvisiblehand.core.dispatch.CarrierKind.TASK_GROUP) continue
+            if (record.assignmentEpoch > 0) continue
+            val fleet = Fleets.byId(record.fleetId) ?: continue
+            val task = currentTask(fleet) as? LootHaulTask ?: continue
+            if (task.orderId != null || task.assignmentEpoch != 0) continue
+            val epoch = assignEpoch()
+            task.orderId = record.id
+            task.assignmentEpoch = epoch
+            record.assignmentEpoch = epoch
+            record.carrierEpoch = carrierEpoch(fleet, epoch)
+            migrated++
+        }
+        for (order in procurementOrders) {
+            if (order.stage == theinvisiblehand.core.procurement.OrderStage.WAITING_FOR_GROUP) continue
+            if (order.assignmentEpoch > 0) continue
+            val fleet = Fleets.byId(order.fleetId) ?: continue
+            val task = currentTask(fleet) as? ProcurementTask ?: continue
+            if (task.orderId != null || task.assignmentEpoch != 0) continue
+            val epoch = assignEpoch()
+            task.orderId = order.id
+            task.assignmentEpoch = epoch
+            order.assignmentEpoch = epoch
+            order.carrierEpoch = carrierEpoch(fleet, epoch)
+            migrated++
+        }
+        for (order in transferOrders) {
+            if (order.stage == theinvisiblehand.core.transfer.TransferStage.WAITING_FOR_GROUP) continue
+            if (order.assignmentEpoch > 0) continue
+            val fleet = Fleets.byId(order.fleetId) ?: continue
+            val task = currentTask(fleet) as? TransferTask ?: continue
+            if (task.orderId != null || task.assignmentEpoch != 0) continue
+            val epoch = assignEpoch()
+            task.orderId = order.id
+            task.assignmentEpoch = epoch
+            order.assignmentEpoch = epoch
+            order.carrierEpoch = carrierEpoch(fleet, epoch)
+            migrated++
+        }
+        return migrated
     }
 
     /** Builds a generation token (`groupId|fleetId|epoch`) tying an order to this specific fleet entity. */
@@ -211,19 +301,33 @@ object NexBridge {
      * Ends a haul, a procurement order or a storage transfer: the group gets back the order it had before, if
      * that order can be repeated; otherwise it waits at [orbitTarget].
      */
-    fun endHaul(fleet: CampaignFleetAPI, orbitTarget: SectorEntityToken?) {
-        val sf = intel(fleet) ?: return
-        val previous = when (val task = sf.routeAI?.currentTask) {
+    fun endHaul(
+        fleet: CampaignFleetAPI,
+        orbitTarget: SectorEntityToken?,
+        expectedOrderId: String? = null,
+        expectedEpoch: Int? = null,
+    ): Boolean {
+        if (!canMutateTask(fleet)) return false
+        val sf = intel(fleet) ?: return false
+        val task = sf.routeAI?.currentTask ?: return false
+        val matches = when (task) {
+            is LootHaulTask -> CarrierIdentity.matchesToken(task.orderId, task.assignmentEpoch, expectedOrderId, expectedEpoch)
+            is ProcurementTask -> CarrierIdentity.matchesToken(task.orderId, task.assignmentEpoch, expectedOrderId, expectedEpoch)
+            is TransferTask -> CarrierIdentity.matchesToken(task.orderId, task.assignmentEpoch, expectedOrderId, expectedEpoch)
+            else -> return false
+        }
+        if (!matches) return false
+        val previous = when (task) {
             is LootHaulTask -> task.previousTask
             is ProcurementTask -> task.previousTask
             is TransferTask -> task.previousTask
-            else -> return
+            else -> return false
         }
         if (previous != null && previous.raid == null && previous.type in REPEATABLE_TASKS) {
             sf.routeAI.assignTask(previous)
-        } else {
-            releaseToOrbit(fleet, orbitTarget)
+            return true
         }
+        return releaseToOrbit(fleet, orbitTarget, expectedOrderId, expectedEpoch)
     }
 
     /**
@@ -242,6 +346,7 @@ object NexBridge {
     )
 
     private fun assign(fleet: CampaignFleetAPI, task: SpecialForcesTask, timeLimitDays: Float): Boolean {
+        if (!canMutateTask(fleet)) return false
         val sf = intel(fleet) ?: return false
         task.playerIssued = true
         task.system = fleet.starSystem
@@ -256,17 +361,32 @@ object NexBridge {
      * "Orbit location" command creates. v1 left the auto-trade task in place, which kept stopped groups
      * waiting 99999 days at an unknown destination.
      */
-    fun releaseToOrbit(fleet: CampaignFleetAPI, orbitTarget: SectorEntityToken?) {
-        val sf = intel(fleet) ?: return
+    fun releaseToOrbit(
+        fleet: CampaignFleetAPI,
+        orbitTarget: SectorEntityToken?,
+        expectedOrderId: String? = null,
+        expectedEpoch: Int? = null,
+    ): Boolean {
+        if (!canMutateTask(fleet)) return false
+        val sf = intel(fleet) ?: return false
         val current = sf.routeAI?.currentTask
-        if (!isOurs(current)) return
-        val target = orbitTarget ?: fleet.starSystem?.center ?: return
+        if (!isOurs(current)) return false
+        val tokenMatches = when (current) {
+            is AutoTradeTask -> CarrierIdentity.matchesToken(current.orderId, current.assignmentEpoch, expectedOrderId, expectedEpoch)
+            is LootHaulTask -> CarrierIdentity.matchesToken(current.orderId, current.assignmentEpoch, expectedOrderId, expectedEpoch)
+            is ProcurementTask -> CarrierIdentity.matchesToken(current.orderId, current.assignmentEpoch, expectedOrderId, expectedEpoch)
+            is TransferTask -> CarrierIdentity.matchesToken(current.orderId, current.assignmentEpoch, expectedOrderId, expectedEpoch)
+            else -> false
+        }
+        if (!tokenMatches) return false
+        val target = orbitTarget ?: fleet.starSystem?.center ?: return false
         val task = SpecialForcesTask("wait_orbit", 100f).apply {
             playerIssued = true
             system = target.starSystem
             if (target.market != null) market = target.market else entity = target
         }
         sf.routeAI.assignTask(task)
+        return true
     }
 
     /** Keeps our task from expiring and Nexerelin's assignment AI pointed at a real entity. */

@@ -1194,6 +1194,17 @@
     "proc.wish.state.ACTIVE": "进行中",
     "proc.wish.state.COMPLETED": "已完成",
     "proc.wish.state.EXPIRED": "已过期",
-    "proc.wish.state.CANCELLED": "已取消"
+    "proc.wish.state.CANCELLED": "已取消",
+    "combat.intel.pausedExternalUnknown": "外部市场或仓库写入结果不明。请人工核对账目后点击确认以结清待核对凭据，不会重新出售或重复入库。",
+    "combat.intel.pausedNoStorage": "当前没有可用授权仓库，货物与拖船已安全保全。请靠近该舰队通过交接窗口在场领取，或租用仓库后点击恢复航行。",
+    "combat.intel.pausedDisband": "Nexerelin 正在解散该特遣队。交付完成或战斗结算前，订单保持冻结。",
+    "combat.intel.pausedStopPending": "已收到战中停跑请求。代理与监听保持活跃，待战后对账完成后自动停跑。",
+    "combat.intel.button.ackExternal": "确认已核对（不重放）",
+    "dispatch.notify.storeFreightDueTitle": "战利品派遣 - 需补缴仓储运费",
+    "dispatch.notify.storeFreightDue": "自动转存至 %1$s 需补缴货运队仓储运费 %2$s。货物已就地保全，待你确认补差或取消领取。",
+    "dispatch.intel.storeFreightDue": "转存 %1$s 尚欠仓储运费：%2$s。确认补缴后发往仓库，或取消后就地空投领取。",
+    "dispatch.intel.pausedGeneric": "交接或恢复异常，已暂停推进。请恢复航行或取消后就地空投领取。",
+    "dispatch.intel.button.payStoreFreight": "补缴运费并转仓",
+    "dispatch.intel.button.cancelPaused": "取消并就地空投"
   }
 }

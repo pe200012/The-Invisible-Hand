@@ -130,7 +130,10 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         } else {
             0L
         }
-        if (feeToCharge > 0L && !PlayerTreasury.withdraw(feeToCharge.toFloat())) return null
+        val deferredByCombat = CombatReconciler.get().isFrozen(fleet.id) || !FleetDutyPolicy.canModifyAssignments(fleet)
+        val waitForTrade = Logistics.sellingTradeCargo(fleet)
+        // Defer withdrawal and Nex task replacement while fleeing, in battle or frozen (M07).
+        if (!deferredByCombat && feeToCharge > 0L && !PlayerTreasury.withdraw(feeToCharge.toFloat())) return null
         val order = TransferOrder("tih_transfer_${Misc.genUID()}", fleet.id, CampaignClock.now(), source.id, lines, ships)
         order.destination = destination
         order.destinationMarketId = destinationMarketId
@@ -139,7 +142,13 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         order.currentSourceId = source.id
         order.topUpTargets = topUpTargets?.let { LinkedHashMap(it) }
         if (destination == TransferDestination.PLAYER) {
-            order.handoverFeePaid = feeToCharge
+            if (deferredByCombat) {
+                order.handoverFeePaid = 0L
+                order.pendingHandoverFee = feeToCharge
+            } else {
+                order.handoverFeePaid = feeToCharge
+                order.pendingHandoverFee = 0L
+            }
             val (sysId, hx, hy) = CommLinks.playerRendezvous()
             order.rendezvousSystemId = sysId
             order.rendezvousHyperX = hx
@@ -147,7 +156,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         }
         orders[order.id] = order
         if (standingId == null) TransferIntel.add(order.id)
-        if (Logistics.sellingTradeCargo(fleet)) order.stage = TransferStage.WAITING_FOR_GROUP else start(order, fleet)
+        if (waitForTrade || deferredByCombat) order.stage = TransferStage.WAITING_FOR_GROUP else start(order, fleet)
         return order
     }
 
@@ -164,6 +173,8 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
     fun cancel(orderId: String) {
         val order = orders[orderId] ?: return
         if (CombatReconciler.get().isFrozen(order.fleetId)) return
+        val fleet = Fleets.byId(order.fleetId)
+        if (order.stage != TransferStage.WAITING_FOR_GROUP && fleet != null && !FleetDutyPolicy.canModifyAssignments(fleet)) return
         order.intentVersion = CommDelayRules.revokeVersion(order.intentVersion)
         order.pendingIntent = null
         order.closeAll(TransferShortfall.CANCELLED)
@@ -172,10 +183,13 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
             order.returnAboard(TransferShortfall.CANCELLED)
         }
         when {
-            order.stage == TransferStage.WAITING_FOR_GROUP -> end(order, END_CANCELLED)
+            order.stage == TransferStage.WAITING_FOR_GROUP -> {
+                order.pendingHandoverFee = 0L
+                end(order, END_CANCELLED)
+            }
             order.stage == TransferStage.WITH_PLAYER -> Unit
             !order.hasGoodsAboard() -> {
-                Fleets.byId(order.fleetId)?.let { release(order, it) }
+                fleet?.let { release(order, it) }
                 end(order, END_CANCELLED)
             }
             else -> order.stage = TransferStage.RETURNING
@@ -237,7 +251,10 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         override val introKey = "xfer.handover.intro"
         override val arrivalKey = "xfer.handover.arrival"
 
-        override fun haul() = orders[orderId]?.takeIf { it.stage == TransferStage.WITH_PLAYER && Hauls.nextToPlayer(Fleets.byId(it.fleetId)) }
+        override fun haul() = orders[orderId]?.takeIf {
+            (it.stage == TransferStage.WITH_PLAYER || it.pausedReason == PAUSE_NO_STORAGE) &&
+                Hauls.nextToPlayer(Fleets.byId(it.fleetId))
+        }
 
         override fun fleet() = orders[orderId]?.let { Fleets.byId(it.fleetId) }
 
@@ -589,6 +606,10 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
             order.pendingIntent = null
             return
         }
+        // Keep queued intent intact while fleet is frozen, engaged or fleeing (M07).
+        if (CombatReconciler.get().isFrozen(order.fleetId)) return
+        val fleet = Fleets.byId(order.fleetId)
+        if (order.stage != TransferStage.WAITING_FOR_GROUP && fleet != null && !FleetDutyPolicy.canModifyAssignments(fleet)) return
         order.pendingIntent = null
         when (intent.kind) {
             PendingIntentKind.ORDER_CANCEL -> cancel(order.id)
@@ -612,8 +633,12 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         if (order.stage == TransferStage.WAITING_FOR_GROUP) {
             when {
                 Logistics.sellingTradeCargo(fleet) -> Unit
+                !FleetDutyPolicy.canModifyAssignments(fleet) -> return
+                !AutoTradeManager.get().isTrading(fleet.id) && NexBridge.mayInterrupt(fleet) && order.assignmentEpoch == 0 ->
+                    start(order, fleet)
                 // The player stopped auto-trading or gave the group other orders while it was still selling.
                 !AutoTradeManager.get().isTrading(fleet.id) || !NexBridge.holdsAutoTradeTask(fleet) -> {
+                    order.pendingHandoverFee = 0L
                     notify(order, "xfer.notify.stoppedTitle") { Text.line(this, "xfer.notify.droppedWaiting", listOf(fleet.name to hl())) }
                     end(order, END_DROPPED)
                 }
@@ -644,8 +669,28 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         order.stage == TransferStage.WITH_PLAYER || order.stage == TransferStage.DELIVERING && order.destination == TransferDestination.PLAYER
 
     private fun start(order: TransferOrder, fleet: CampaignFleetAPI) {
+        // Stay WAITING_FOR_GROUP while fleeing, in battle or frozen instead of mistaking guard rejection for groupGone (M07).
+        if (CombatReconciler.get().isFrozen(fleet.id) || !FleetDutyPolicy.canModifyAssignments(fleet)) {
+            order.stage = TransferStage.WAITING_FOR_GROUP
+            return
+        }
+        if (order.pendingHandoverFee > 0L) {
+            if (!PlayerTreasury.withdrawCredits(order.pendingHandoverFee)) {
+                order.pendingHandoverFee = 0L
+                order.closeAll(TransferShortfall.CANCELLED)
+                notify(order, "xfer.notify.stoppedTitle") { Text.line(this, "xfer.notify.droppedWaiting", listOf(fleet.name to hl())) }
+                end(order, END_CANCELLED)
+                return
+            }
+            order.handoverFeePaid += order.pendingHandoverFee
+            order.pendingHandoverFee = 0L
+        }
         val epoch = AutoTradeManager.get().nextEpoch()
         if (!NexBridge.assignTransferTask(fleet, taskTimeLimit(), Text.get("xfer.activity.starting"), order.id, epoch)) {
+            if (NexBridge.intel(fleet) != null && !FleetDutyPolicy.canModifyAssignments(fleet)) {
+                order.stage = TransferStage.WAITING_FOR_GROUP
+                return
+            }
             return groupGone(order)
         }
         order.assignmentEpoch = epoch
@@ -1172,7 +1217,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
             return
         }
         val safePort = Markets.nearest(fleet)
-        order.pausedReason = "handover_expired_no_storage"
+        order.pausedReason = PAUSE_NO_STORAGE
         order.retreatMarketId = safePort?.id
         safePort?.primaryEntity?.let { go(fleet, it, Text.format("xfer.activity.returning", safePort.name)) }
         notify(order, "xfer.notify.handoverExpiredTitle") {
@@ -1181,7 +1226,10 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
     }
 
     private fun finishIfEmpty(order: TransferOrder, fleet: CampaignFleetAPI) {
-        if (!order.hasGoodsAboard()) finish(order, fleet, END_DELIVERED)
+        if (order.hasGoodsAboard()) return
+        order.pausedReason = null
+        order.retreatMarketId = null
+        finish(order, fleet, END_DELIVERED)
     }
 
     // --- bringing it back ----------------------------------------------------------------------
@@ -1193,10 +1241,25 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
             ?: storage(order.sourceMarketId)
             ?: DispatchPricing.nearestStorage(fleet)
         if (market == null) {
+            // M12: Never teleport cargo away via putAway when a flyable fleet loses all authorized storage.
+            if (Hauls.canFly(fleet)) {
+                val safePort = Markets.nearest(fleet)
+                order.pausedReason = PAUSE_NO_STORAGE
+                order.retreatMarketId = safePort?.id
+                safePort?.primaryEntity?.let { go(fleet, it, Text.format("xfer.activity.returning", safePort.name)) }
+                notify(order, "xfer.notify.handoverExpiredTitle") {
+                    Text.line(this, "xfer.notify.handoverExpiredNoStorage", listOf(fleet.name to hl(), (safePort?.name ?: "?") to hl()))
+                }
+                return
+            }
             val put = Hauls.putAway(order, fleet, readyShips = false) { order.shipReturned(it.id) }
             order.clearCargoBySource()
             put?.storage?.let { order.recordReturnedTo(it) }
             notify(order, "xfer.notify.returnedTitle") { put?.let { putAway(it) } }
+            if ((put?.retainedShips ?: 0) > 0 || Hauls.ships(order).isNotEmpty()) {
+                order.pausedReason = PAUSE_NO_STORAGE
+                return
+            }
             return finish(order, fleet, END_RETURNED)
         }
         go(fleet, market.primaryEntity, Text.format("xfer.activity.returning", market.name))
@@ -1215,9 +1278,19 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
             return
         }
         if (order.hasGoodsAboard()) {
+            if (Hauls.canFly(fleet)) {
+                val safePort = Markets.nearest(fleet)
+                order.pausedReason = PAUSE_NO_STORAGE
+                order.retreatMarketId = safePort?.id
+                return
+            }
             val put = Hauls.putAway(order, fleet, readyShips = false) { order.shipReturned(it.id) }
             order.clearCargoBySource()
             put?.storage?.let { order.recordReturnedTo(it) }
+            if ((put?.retainedShips ?: 0) > 0 || Hauls.ships(order).isNotEmpty()) {
+                order.pausedReason = PAUSE_NO_STORAGE
+                return
+            }
         }
         finish(order, fleet, END_RETURNED)
     }
@@ -1229,8 +1302,10 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
      * source/authorized storage ([TransferStage.RETURNING]) instead of teleporting cargo.
      */
     private fun reassigned(order: TransferOrder, fleet: CampaignFleetAPI) {
+        if (CombatReconciler.get().isFrozen(fleet.id) || !FleetDutyPolicy.canModifyAssignments(fleet)) return
         order.closeAll(TransferShortfall.CANCELLED)
-        if (!order.returnReassigned && order.hasGoodsAboard() && Hauls.canFly(fleet)) {
+        val hasCustody = hasUndeliveredCustody(order)
+        if (!order.returnReassigned && hasCustody && Hauls.canFly(fleet)) {
             val pending = order.pendingReturnSources()
             val target = pending.mapNotNull { storage(it) }.minByOrNull { Misc.getDistanceLY(fleet, it.primaryEntity) }
                 ?: storage(order.sourceMarketId)
@@ -1250,8 +1325,26 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
             }
         }
         FleetDutyPolicy.release(fleet, hasOurTaskOrLegacyOwnership = true)
+        // M12: Never delete the last owning order while towed ships or undelivered cargo remain on a flyable fleet.
+        if (hasCustody && Hauls.canFly(fleet)) {
+            val safePort = Markets.nearest(fleet)
+            order.pausedReason = PAUSE_NO_STORAGE
+            order.retreatMarketId = safePort?.id
+            notify(order, "xfer.notify.handoverExpiredTitle") {
+                Text.line(this, "xfer.notify.handoverExpiredNoStorage", listOf(fleet.name to hl(), (safePort?.name ?: "?") to hl()))
+            }
+            return
+        }
         val put = if (Hauls.canFly(fleet)) null else Hauls.putAway(order, fleet, readyShips = false) { order.shipDelivered(it.id) }
         if (!Hauls.canFly(fleet)) order.clearCargoBySource()
+        if ((put?.retainedShips ?: 0) > 0 || Hauls.ships(order).isNotEmpty()) {
+            order.pausedReason = PAUSE_NO_STORAGE
+            notify(order, "xfer.notify.stoppedTitle") {
+                Text.line(this, "xfer.notify.reassigned", listOf(fleet.name to hl()))
+                put?.let { putAway(it) }
+            }
+            return
+        }
         notify(order, "xfer.notify.stoppedTitle") {
             Text.line(this, "xfer.notify.reassigned", listOf(fleet.name to hl()))
             put?.let { putAway(it) }
@@ -1267,8 +1360,15 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
             Text.line(this, "xfer.notify.groupGone", emptyList())
             put?.let { putAway(it) }
         }
+        if ((put?.retainedShips ?: 0) > 0 || Hauls.ships(order).isNotEmpty()) {
+            order.pausedReason = PAUSE_NO_STORAGE
+            return
+        }
         end(order, END_GROUP_GONE)
     }
+
+    private fun hasUndeliveredCustody(order: TransferOrder): Boolean =
+        order.manifest.any { it.quantity > 0.01f } || Hauls.ships(order).isNotEmpty()
 
     private fun MessageIntel.putAway(put: Hauls.PutAway) {
         if (put.storage != null || put.units > 0 || put.ships > 0) {
@@ -1310,7 +1410,12 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         end(order, key)
     }
 
-    private fun end(order: TransferOrder, key: String) {
+    private fun end(order: TransferOrder, key: String, allowCustodyRelease: Boolean = false) {
+        if (!allowCustodyRelease && !mayDeleteOrder(0f, Hauls.ships(order).size)) {
+            log.error("Refused deleting transfer order ${order.id} while towed ships remain in custody.")
+            order.pausedReason = PAUSE_NO_STORAGE
+            return
+        }
         orders.remove(order.id)
         Hauls.markForPlayer(Fleets.byId(order.fleetId), false)
         TransferIntel.end(order, key)
@@ -1322,14 +1427,23 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         if (!NexBridge.holdsTransferTask(fleet, order.id, order.assignmentEpoch.takeIf { it > 0 })) {
             return FleetDutyPolicy.release(fleet, hasOurTaskOrLegacyOwnership = true)
         }
-        if (FleetDutyPolicy.canModifyAssignments(fleet)) fleet.clearAssignments()
+        if (!FleetDutyPolicy.canModifyAssignments(fleet) || CombatReconciler.get().isFrozen(fleet.id)) return
+        fleet.clearAssignments()
         if (AutoTradeManager.get().resume(fleet, releasingOrderId = order.id, releasingEpoch = order.carrierEpoch)) return
         FleetDutyPolicy.release(fleet, hasOurTaskOrLegacyOwnership = true)
         TIHCombatListener.retireAll(fleet)
-        NexBridge.endHaul(fleet, (AutoTradeManager.get().idleMarket(fleet) ?: Markets.nearest(fleet))?.primaryEntity)
+        NexBridge.endHaul(fleet, (AutoTradeManager.get().idleMarket(fleet) ?: Markets.nearest(fleet))?.primaryEntity, order.id, order.assignmentEpoch.takeIf { it > 0 })
     }
 
     // --- combat reconciliation hooks -----------------------------------------------------------
+
+    fun pauseForDisband(fleetId: String) {
+        orderOf(fleetId)?.let { if (it.pausedReason == null) it.pausedReason = "nex_disband_pending" }
+    }
+
+    fun resumeFromDisband(fleetId: String) {
+        orderOf(fleetId)?.let { if (it.pausedReason == "nex_disband_pending") it.pausedReason = null }
+    }
 
     fun pauseForRebuild(fleetId: String) {
         orderOf(fleetId)?.let { if (it.pausedReason == null) it.pausedReason = "nex_rebuild_paused" }
@@ -1356,8 +1470,27 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
 
     fun resumeFromPause(fleetId: String) {
         orderOf(fleetId)?.let {
+            if (it.pausedReason?.startsWith(EXTERNAL_UNKNOWN_PREFIX) == true ||
+                it.pausedReason?.startsWith(LTV_DEPOSIT_UNKNOWN_PREFIX) == true
+            ) return
             it.pausedReason = null
             it.retreatMarketId = null
+        }
+    }
+
+    /** Acknowledges an external_unknown sale or ltv_deposit_unknown write without re-selling or re-depositing (M11). */
+    fun acknowledgeExternalUnknown(orderId: String) {
+        val order = orders[orderId] ?: return
+        val reason = order.pausedReason ?: return
+        if (!reason.startsWith(EXTERNAL_UNKNOWN_PREFIX) && !reason.startsWith(LTV_DEPOSIT_UNKNOWN_PREFIX)) return
+        order.pausedReason = null
+        val fleet = Fleets.byId(order.fleetId)
+        if (order.manifest.isNotEmpty()) {
+            // Never replay an uncertain sale or stockpile deposit; return remaining aboard cargo to storage.
+            order.markUnsold()
+            order.stage = TransferStage.RETURNING
+        } else if (fleet != null) {
+            afterTrip(order, fleet)
         }
     }
 
@@ -1526,6 +1659,13 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         const val END_DROPPED = "xfer.intel.end.dropped"
         const val END_GROUP_GONE = "xfer.intel.end.groupGone"
         const val END_FAILED = "xfer.intel.end.failed"
+        const val PAUSE_NO_STORAGE = "handover_expired_no_storage"
+        const val EXTERNAL_UNKNOWN_PREFIX = "external_unknown:"
+        const val LTV_DEPOSIT_UNKNOWN_PREFIX = "ltv_deposit_unknown:"
+
+        /** M12: never delete the last owning order while cargo or towed ships remain in custody. */
+        internal fun mayDeleteOrder(manifestUnits: Float, towedCount: Int): Boolean =
+            manifestUnits <= 0.01f && towedCount <= 0
 
         private const val TICK_MIN_DAYS = 0.05f
         private const val TICK_MAX_DAYS = 0.1f

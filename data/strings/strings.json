@@ -1194,6 +1194,17 @@
     "proc.wish.state.ACTIVE": "active",
     "proc.wish.state.COMPLETED": "completed",
     "proc.wish.state.EXPIRED": "expired",
-    "proc.wish.state.CANCELLED": "cancelled"
+    "proc.wish.state.CANCELLED": "cancelled",
+    "combat.intel.pausedExternalUnknown": "External market or stockpile write outcome is uncertain. Verify manually, then acknowledge to clear the pending flag without replaying the sale or deposit.",
+    "combat.intel.pausedNoStorage": "No authorized storage is available. Approach this fleet in person to claim cargo/ships via the handover dialog, or rent storage and resume.",
+    "combat.intel.pausedDisband": "Nexerelin is disbanding this task group. Orders stay frozen until delivery completes or combat resolves.",
+    "combat.intel.pausedStopPending": "Stop requested during combat or evasion. Agent and listeners stay active until post-battle reconciliation finishes.",
+    "combat.intel.button.ackExternal": "Acknowledge verified (no replay)",
+    "dispatch.notify.storeFreightDueTitle": "Loot Dispatch - storage freight due",
+    "dispatch.notify.storeFreightDue": "Auto-reroute to storage at %1$s requires %2$s in unpaid courier freight. Cargo is held safely until you pay or retrieve it.",
+    "dispatch.intel.storeFreightDue": "Unpaid storage freight for %1$s: %2$s. Confirm payment to store remaining cargo, or cancel to drop/retrieve.",
+    "dispatch.intel.pausedGeneric": "Paused after an incomplete handoff or recovery error. Resume or cancel to drop cargo safely.",
+    "dispatch.intel.button.payStoreFreight": "Pay freight and store",
+    "dispatch.intel.button.cancelPaused": "Cancel and drop cargo"
   }
 }

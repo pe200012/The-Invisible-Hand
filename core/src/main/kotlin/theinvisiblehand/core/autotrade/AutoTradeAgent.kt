@@ -267,6 +267,33 @@ class AutoTradeAgent(
         retreatMarketId = null
     }
 
+    /** Acknowledges an external_unknown write without replaying the trade (M11). */
+    fun acknowledgeExternalUnknown() {
+        if (pausedReason?.startsWith("external_unknown:") == true) {
+            pausedReason = null
+            if (phase == AgentPhase.TO_DEST && leg == null) {
+                phase = AgentPhase.EVALUATING
+            }
+        }
+    }
+
+    /** Synchronizes in-transit leg lots and cargoCost after a surviving-combat write-off (M10). */
+    fun applySurvivingCargoLoss(commodityId: String, lostQty: Int, lostCost: Float) {
+        if (lostQty <= 0) return
+        val current = leg
+        if (current != null && phase == AgentPhase.TO_DEST) {
+            current.shrinkLot(commodityId, lostQty, lostCost)
+            cargoCost = (cargoCost - lostCost.coerceAtLeast(0f)).coerceAtLeast(0f)
+            if (current.lots.isEmpty()) {
+                leg = null
+                queued.clear()
+                cargoCost = 0f
+                costOnAccount = false
+                phase = AgentPhase.EVALUATING
+            }
+        }
+    }
+
     /** Sets a combat/rebuild/retreat pause managed by the game layer's CombatReconciler. */
     fun setManagedPause(reason: String, retreatMarket: String? = null) {
         pausedReason = reason
@@ -276,6 +303,8 @@ class AutoTradeAgent(
     private fun shouldSuppressHold(reason: String): Boolean =
         reason.startsWith(PAUSE_RETREAT_PREFIX) ||
             reason == PAUSE_NEX_REBUILD ||
+            reason == PAUSE_NEX_DISBAND ||
+            reason == PAUSE_STOP_PENDING ||
             reason == PAUSE_MISSING_GRACE ||
             reason == PAUSE_IN_BATTLE
 
@@ -1274,10 +1303,12 @@ class AutoTradeAgent(
         )
     }
 
-    /** Units of each of [l]'s commodities in the hold, up to its lot; commodities with none aboard are left out. */
+    /** Non-quarantined units of each of [l]'s commodities in the hold, up to its lot (M10). */
     private fun heldGoods(fleet: TradeFleet, l: PlannedLeg): Map<String, Int> =
-        l.lots.associate { it.commodityId to min(fleet.quantityOf(it.commodityId), it.quantity.toFloat()).toInt() }
-            .filterValues { it > 0 }
+        l.lots.associate { lot ->
+            val available = (fleet.quantityOf(lot.commodityId) - fleet.quarantinedQuantityOf(lot.commodityId)).coerceAtLeast(0f)
+            lot.commodityId to min(available, lot.quantity.toFloat()).toInt()
+        }.filterValues { it > 0 }
 
     private fun plan(
         firstHopSearch: RouteSearch,
@@ -1695,6 +1726,8 @@ class AutoTradeAgent(
         internal const val PAUSE_DEST_REJECTED_PREFIX = "dest_rejected:"
         const val PAUSE_RETREAT_PREFIX = "retreat_repair:"
         const val PAUSE_NEX_REBUILD = "nex_rebuild_paused"
+        const val PAUSE_NEX_DISBAND = "nex_disband_pending"
+        const val PAUSE_STOP_PENDING = "stop_pending"
         const val PAUSE_MISSING_GRACE = "missing_grace"
         const val PAUSE_IN_BATTLE = "in_battle"
     }

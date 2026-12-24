@@ -255,6 +255,9 @@ class TransferOrder(
     /** Latest queued remote command while outside comm relay range. */
     var pendingIntent: PendingOrderIntent? = null
 
+    /** Remote player-handover fee deferred because the fleet was fleeing, in battle or frozen when placed (M07). */
+    var pendingHandoverFee: Long = 0L
+
     /** The market ID of the pickup stop currently targeted. */
     fun activeSourceId(): String = currentSourceId ?: sourceMarketId
 
@@ -594,6 +597,7 @@ class TransferOrder(
         if (currentSourceId == null) currentSourceId = sourceMarketId
         if (insurancePaid < 0L) insurancePaid = 0L
         if (handoverFeePaid < 0L) handoverFeePaid = 0L
+        if (pendingHandoverFee < 0L) pendingHandoverFee = 0L
         if (intentVersion < 0) intentVersion = 0
         if (pursuitDeadlineAt == 0L) pursuitDeadlineAt = NEVER
         if (followStartedAt == 0L) followStartedAt = NEVER
@@ -631,11 +635,12 @@ class TransferOrder(
             for (order in orders) {
                 if (order.id == excludeOrderId) continue
                 if (order.destination != wantedDest || order.destinationMarketId != destinationMarketId) continue
-                if (order.stage == TransferStage.RETURNING || order.pausedReason != null) continue
+                if (order.stage == TransferStage.RETURNING) continue
+                // Loaded cargo still bound for destination remains in transit even while paused (e.g. retreat/repair, m03).
                 for (aboard in order.manifest) {
                     if (aboard.quantity > EPSILON) out.merge(aboard.key, aboard.quantity) { a, b -> a + b }
                 }
-                if (!order.stopAfterDelivery && order.stage != TransferStage.WITH_PLAYER) {
+                if (order.pausedReason == null && !order.stopAfterDelivery && order.stage != TransferStage.WITH_PLAYER) {
                     for (line in order.lines) {
                         val rem = line.remaining
                         if (rem > EPSILON) out.merge(line.key, rem) { a, b -> a + b }

@@ -30,6 +30,9 @@ interface TradeFleet {
 
     fun quantityOf(commodityId: String): Float
 
+    /** Quantity of [commodityId] quarantined as non-order post-battle loot (excluded from normal sales and offload). */
+    fun quarantinedQuantityOf(commodityId: String): Float = 0f
+
     fun addCargo(commodityId: String, quantity: Float)
 
     fun removeCargo(commodityId: String, quantity: Float)

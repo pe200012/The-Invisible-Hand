@@ -99,6 +99,24 @@ class PlannedLeg(
             it.unshieldedContract = unshieldedContract
         }
 
+    /** Shrinks an in-transit lot after surviving-combat write-off so subsequent cargo never sells under unmatchedRev (M10). */
+    fun shrinkLot(commodityId: String, lostQty: Int, lostCost: Float) {
+        if (lostQty <= 0) return
+        val updated = ArrayList<PlannedLot>(lots.size)
+        for (lot in lots) {
+            if (lot.commodityId != commodityId) {
+                updated += lot
+                continue
+            }
+            val newQty = (lot.quantity - lostQty).coerceAtLeast(0)
+            if (newQty > 0) {
+                val newCost = (lot.buyCost - lostCost.coerceAtLeast(0f)).coerceAtLeast(0f)
+                updated += lot.copy(quantity = newQty, buyCost = newCost)
+            }
+        }
+        lots = updated
+    }
+
     override fun toString(): String = "${lots.joinToString(", ")} $sourceId->$destId"
 
     /** Called by XStream after reading. */

@@ -158,6 +158,14 @@ class DispatchRecord(
     /** True once [cacheLifetimeLimit] has been frozen; false distinguishes legacy saves whose Float defaulted to 0f. */
     var cacheLifetimeFrozen: Boolean = false
 
+    /** Original site hyperspace coordinates (ly) used for consistent STORE freight pricing on redirects/reroutes (M17). */
+    var siteHyperX: Float = 0f
+    var siteHyperY: Float = 0f
+    var hasSiteHyper: Boolean = false
+
+    /** Cumulative courier storage freight actually paid for this manifest; preserved across STORE -> SELL -> STORE switches (M17). */
+    var storeFreightPaid: Float = 0f
+
     fun manifestUnits(): Int = manifest.sumOf { it.quantity.toDouble() }.toInt()
 
     /** Freezes the site lifetime limit once at initial site creation; never overwrites an already-frozen limit. */
@@ -232,6 +240,9 @@ class DispatchRecord(
         if (!groundDaysUsed.isFinite() || groundDaysUsed < 0f) groundDaysUsed = 0f
         if (groundSince == 0L) groundSince = NEVER
         if (!cacheLifetimeFrozen) cacheLifetimeLimit = -1f
+        if (!siteHyperX.isFinite()) siteHyperX = 0f
+        if (!siteHyperY.isFinite()) siteHyperY = 0f
+        if (!storeFreightPaid.isFinite() || storeFreightPaid < 0f) storeFreightPaid = 0f
         return this
     }
 
@@ -260,6 +271,10 @@ object DispatchEstimates {
     /** A courier's freight charge for taking [units] of cargo [ly] light-years to a storage. */
     fun storeFee(units: Float, ly: Float, ratePerUnitLy: Float): Float = units * ly * ratePerUnitLy
 
+    /** Additional storage freight due after offsetting already-paid [storeFreightPaid] (never negative). */
+    fun storeFreightDue(units: Float, siteToTargetLy: Float, ratePerUnitLy: Float, storeFreightPaid: Float): Float =
+        maxOf(0f, storeFee(maxOf(0f, units), maxOf(0f, siteToTargetLy), maxOf(0f, ratePerUnitLy)) - maxOf(0f, storeFreightPaid))
+
     /**
      * Non-refundable escort hiring fee for an Extended Mode courier (`max(5000, burnCost * 0.25)`).
      * Always 0 in normal mode or when [escortFP] is 0; never stacks with normal-mode route insurance.
@@ -272,8 +287,8 @@ object DispatchEstimates {
 
     /**
      * Additional courier charge when redirecting from [currentMode] to [newMode].
-     * Switching SELL -> STORE charges full freight for [coveredStoreLy] (at least the original site distance),
-     * preventing near-port mode switches from dodging storage freight.
+     * Switching to STORE always prices freight from the original site to the destination minus
+     * cumulative [storeFreightPaid], so STORE -> SELL -> STORE never double-charges or dodges freight.
      */
     fun redirectCost(
         currentMode: DispatchMode,
@@ -284,12 +299,20 @@ object DispatchEstimates {
         paidStoreLy: Float,
         newStoreLy: Float,
         ratePerUnitLy: Float,
+        storeFreightPaid: Float = -1f,
     ): Float {
         val burnDiff = maxOf(0f, newBurn - currentBurn)
-        val freightDiff = when {
-            newMode != DispatchMode.STORE -> 0f
-            currentMode == DispatchMode.SELL -> storeFee(units, maxOf(0f, newStoreLy), ratePerUnitLy)
-            else -> maxOf(0f, storeFee(units, maxOf(0f, newStoreLy), ratePerUnitLy) - storeFee(units, maxOf(0f, paidStoreLy), ratePerUnitLy))
+        val paidFreight = if (storeFreightPaid >= 0f) {
+            storeFreightPaid
+        } else if (currentMode == DispatchMode.STORE) {
+            storeFee(units, maxOf(0f, paidStoreLy), ratePerUnitLy)
+        } else {
+            0f
+        }
+        val freightDiff = if (newMode == DispatchMode.STORE) {
+            storeFreightDue(units, newStoreLy, ratePerUnitLy, paidFreight)
+        } else {
+            0f
         }
         return burnDiff + freightDiff
     }

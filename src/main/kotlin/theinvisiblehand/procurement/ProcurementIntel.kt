@@ -87,6 +87,30 @@ class ProcurementIntel(val orderId: String, private val fleetName: String) : Bas
         }
         val o = order ?: return
         info.addPara(status(o), opad)
+        val paused = o.pausedReason
+        if (paused != null) {
+            when {
+                paused.startsWith(ProcurementManager.EXTERNAL_UNKNOWN_PREFIX) -> {
+                    info.addPara(Text.get("combat.intel.pausedExternalUnknown"), Misc.getNegativeHighlightColor(), pad)
+                    addGenericButton(info, width, Text.get("combat.intel.button.ackExternal"), BUTTON_ACK_EXTERNAL)
+                }
+                paused == ProcurementManager.PAUSE_NO_STORAGE -> {
+                    info.addPara(Text.get("combat.intel.pausedNoStorage"), Misc.getNegativeHighlightColor(), pad)
+                    addGenericButton(info, width, Text.get("combat.intel.button.resume"), BUTTON_RESUME_PAUSE)
+                }
+                paused.startsWith("retreat_repair:") -> {
+                    info.addPara(Text.get("combat.intel.pausedRetreat"), Misc.getNegativeHighlightColor(), pad)
+                    addGenericButton(info, width, Text.get("combat.intel.button.resume"), BUTTON_RESUME_PAUSE)
+                }
+                paused == "nex_rebuild_paused" -> info.addPara(Text.get("combat.intel.pausedRebuild"), Misc.getNegativeHighlightColor(), pad)
+                paused == "nex_disband_pending" -> info.addPara(Text.get("combat.intel.pausedDisband"), Misc.getNegativeHighlightColor(), pad)
+                paused == "missing_grace" -> info.addPara(Text.get("combat.intel.pausedMissingGrace"), Misc.getNegativeHighlightColor(), pad)
+                else -> {
+                    info.addPara(Text.get("combat.intel.pausedRetreat"), Misc.getNegativeHighlightColor(), pad)
+                    addGenericButton(info, width, Text.get("combat.intel.button.resume"), BUTTON_RESUME_PAUSE)
+                }
+            }
+        }
         o.pendingIntent?.let { intent ->
             val left = 0f.coerceAtLeast(((intent.deliverAt - CampaignClock.now()).toDouble() / CommDelayRules.MS_PER_DAY).toFloat())
             Text.para(info, pad, "handover.intel.pendingIntent", Text.days(left))
@@ -152,12 +176,21 @@ class ProcurementIntel(val orderId: String, private val fleetName: String) : Bas
     }
 
     override fun buttonPressConfirmed(buttonId: Any?, ui: IntelUIAPI) {
-        if (buttonId == BUTTON_CANCEL) {
-            ProcurementManager.get().cancelOrQueue(orderId)
-            ui.updateUIForItem(this)
-            return
+        when (buttonId) {
+            BUTTON_CANCEL -> {
+                ProcurementManager.get().cancelOrQueue(orderId)
+                ui.updateUIForItem(this)
+            }
+            BUTTON_ACK_EXTERNAL -> {
+                ProcurementManager.get().acknowledgeExternalUnknown(orderId)
+                ui.updateUIForItem(this)
+            }
+            BUTTON_RESUME_PAUSE -> {
+                order?.fleetId?.let { theinvisiblehand.game.CombatReconciler.get().resumeFromPause(it) }
+                ui.updateUIForItem(this)
+            }
+            else -> super.buttonPressConfirmed(buttonId, ui)
         }
-        super.buttonPressConfirmed(buttonId, ui)
     }
 
     override fun getMapLocation(map: SectorMapAPI?): SectorEntityToken? = order?.let { Fleets.byId(it.fleetId) }
@@ -239,6 +272,8 @@ class ProcurementIntel(val orderId: String, private val fleetName: String) : Bas
     companion object {
         private const val serialVersionUID = 1L
         private const val BUTTON_CANCEL = "tih_procurement_cancel"
+        private const val BUTTON_ACK_EXTERNAL = "tih_procurement_ack_external"
+        private const val BUTTON_RESUME_PAUSE = "tih_procurement_resume_pause"
 
         fun add(orderId: String) {
             val order = ProcurementManager.get().order(orderId) ?: return

@@ -49,6 +49,13 @@ class InvisibleHandModPlugin : BaseModPlugin() {
         IntelEnding.resume(TransferIntel::class.java)
         SaveMigrationV1.run()
         AutoTradeManager.get().migrateLegacyLotsIfNeeded()
+        theinvisiblehand.game.NexBridge.migrateLegacyTaskTokens(
+            assignEpoch = { AutoTradeManager.get().nextEpoch() },
+            autoTradeAgents = AutoTradeManager.get().allAgents(),
+            dispatchRecords = LootDispatchManager.get().activeCarrierRecords(),
+            procurementOrders = ProcurementManager.get().allOrders(),
+            transferOrders = TransferManager.get().allOrders(),
+        )
         AutoTradeManager.get().ensureOperatingFeeStartPeriod(newGame)
         TradeReport.recomputeOperatingFee()
         CombatReconciler.get().ensureListenersOnLoad()

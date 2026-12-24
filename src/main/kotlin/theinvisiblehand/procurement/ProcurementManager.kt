@@ -348,12 +348,21 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         } else {
             0L
         }
-        if (feeToCharge > 0L && !PlayerTreasury.withdraw(feeToCharge.toFloat())) return null
+        val deferredByCombat = CombatReconciler.get().isFrozen(fleet.id) || !FleetDutyPolicy.canModifyAssignments(fleet)
+        val waitForTrade = Logistics.sellingTradeCargo(fleet)
+        // Defer withdrawal and Nex task replacement while the fleet is fleeing, in battle, or frozen (M07).
+        if (!deferredByCombat && feeToCharge > 0L && !PlayerTreasury.withdraw(feeToCharge.toFloat())) return null
         val order = ProcurementOrder("tih_procurement_${Misc.genUID()}", fleet.id, CampaignClock.now(), lines, allowBlackMarkets)
         order.delivery = delivery
         order.storageMarketId = storageMarketId
         if (delivery == Delivery.PLAYER) {
-            order.handoverFeePaid = feeToCharge
+            if (deferredByCombat) {
+                order.handoverFeePaid = 0L
+                order.pendingHandoverFee = feeToCharge
+            } else {
+                order.handoverFeePaid = feeToCharge
+                order.pendingHandoverFee = 0L
+            }
             val (sysId, hx, hy) = CommLinks.playerRendezvous()
             order.rendezvousSystemId = sysId
             order.rendezvousHyperX = hx
@@ -361,8 +370,8 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         }
         orders[order.id] = order
         ProcurementIntel.add(order.id)
-        if (Logistics.sellingTradeCargo(fleet)) {
-            // Planned again, with the room it really has, once the sale is done.
+        if (waitForTrade || deferredByCombat) {
+            // Planned again, with the room and balance it really has, once the group can safely take orders.
             order.stage = OrderStage.WAITING_FOR_GROUP
         } else {
             dropUnplanned(order, route)
@@ -384,12 +393,16 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
     fun cancel(orderId: String) {
         val order = orders[orderId] ?: return
         if (CombatReconciler.get().isFrozen(order.fleetId)) return
+        val fleet = Fleets.byId(order.fleetId)
+        if (order.stage != OrderStage.WAITING_FOR_GROUP && fleet != null && !FleetDutyPolicy.canModifyAssignments(fleet)) return
         order.intentVersion = CommDelayRules.revokeVersion(order.intentVersion)
         order.pendingIntent = null
         order.closeAll(Shortfall.CANCELLED)
-        val fleet = Fleets.byId(order.fleetId)
         when {
-            order.stage == OrderStage.WAITING_FOR_GROUP -> end(order, END_CANCELLED)
+            order.stage == OrderStage.WAITING_FOR_GROUP -> {
+                order.pendingHandoverFee = 0L
+                end(order, END_CANCELLED)
+            }
             !order.hasGoodsAboard() -> {
                 fleet?.let { release(order, it) }
                 end(order, END_CANCELLED)
@@ -467,7 +480,10 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         override val introKey = "proc.handover.intro"
         override val arrivalKey = "proc.handover.arrival"
 
-        override fun haul() = orders[orderId]?.takeIf { it.stage == OrderStage.WITH_PLAYER && Hauls.nextToPlayer(Fleets.byId(it.fleetId)) }
+        override fun haul() = orders[orderId]?.takeIf {
+            (it.stage == OrderStage.WITH_PLAYER || it.pausedReason == PAUSE_NO_STORAGE) &&
+                Hauls.nextToPlayer(Fleets.byId(it.fleetId))
+        }
 
         override fun fleet() = orders[orderId]?.let { Fleets.byId(it.fleetId) }
 
@@ -496,7 +512,9 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
     fun dismiss(orderId: String) {
         val order = orders[orderId]?.takeIf { !it.hasGoodsAboard() } ?: return
         if (CombatReconciler.get().isFrozen(order.fleetId)) return
-        Fleets.byId(order.fleetId)?.let { release(order, it) }
+        val fleet = Fleets.byId(order.fleetId)
+        if (fleet != null && !FleetDutyPolicy.canModifyAssignments(fleet)) return
+        fleet?.let { release(order, it) }
         end(order, END_DELIVERED)
     }
 
@@ -530,6 +548,10 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
             order.pendingIntent = null
             return
         }
+        // Keep queued intent until combat/fleeing/freeze clears (M07).
+        if (CombatReconciler.get().isFrozen(order.fleetId)) return
+        val fleet = Fleets.byId(order.fleetId)
+        if (order.stage != OrderStage.WAITING_FOR_GROUP && fleet != null && !FleetDutyPolicy.canModifyAssignments(fleet)) return
         order.pendingIntent = null
         when (intent.kind) {
             PendingIntentKind.ORDER_CANCEL -> cancel(order.id)
@@ -553,8 +575,12 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         if (order.stage == OrderStage.WAITING_FOR_GROUP) {
             when {
                 Logistics.sellingTradeCargo(fleet) -> Unit
+                !FleetDutyPolicy.canModifyAssignments(fleet) -> return
+                !AutoTradeManager.get().isTrading(fleet.id) && NexBridge.mayInterrupt(fleet) && order.assignmentEpoch == 0 ->
+                    start(order, fleet, null)
                 // The player stopped auto-trading or gave the group other orders while it was still selling.
                 !AutoTradeManager.get().isTrading(fleet.id) || !NexBridge.holdsAutoTradeTask(fleet) -> {
+                    order.pendingHandoverFee = 0L
                     notify(order, "proc.notify.reassignedTitle") { Text.line(this, "proc.notify.droppedWaiting", listOf(fleet.name to hl())) }
                     end(order, END_DROPPED)
                 }
@@ -584,8 +610,28 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         order.stage == OrderStage.WITH_PLAYER || order.stage == OrderStage.DELIVERING && order.delivery == Delivery.PLAYER
 
     private fun start(order: ProcurementOrder, fleet: CampaignFleetAPI, route: PlannedRoute?) {
+        // Stay WAITING_FOR_GROUP while fleeing, in battle or frozen instead of mistaking guard rejection for groupGone (M07).
+        if (CombatReconciler.get().isFrozen(fleet.id) || !FleetDutyPolicy.canModifyAssignments(fleet)) {
+            order.stage = OrderStage.WAITING_FOR_GROUP
+            return
+        }
+        if (order.pendingHandoverFee > 0L) {
+            if (!PlayerTreasury.withdrawCredits(order.pendingHandoverFee)) {
+                order.pendingHandoverFee = 0L
+                order.closeAll(Shortfall.UNAFFORDABLE)
+                notify(order, "proc.notify.reassignedTitle") { Text.line(this, "proc.notify.droppedWaiting", listOf(fleet.name to hl())) }
+                end(order, END_CANCELLED)
+                return
+            }
+            order.handoverFeePaid += order.pendingHandoverFee
+            order.pendingHandoverFee = 0L
+        }
         val epoch = AutoTradeManager.get().nextEpoch()
         if (!NexBridge.assignProcurementTask(fleet, taskTimeLimit(), Text.get("proc.activity.starting"), order.id, epoch)) {
+            if (NexBridge.intel(fleet) != null && !FleetDutyPolicy.canModifyAssignments(fleet)) {
+                order.stage = OrderStage.WAITING_FOR_GROUP
+                return
+            }
             return groupGone(order)
         }
         order.assignmentEpoch = epoch
@@ -688,8 +734,14 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         val market = Markets.byId(order.storageMarketId)?.takeIf { it.primaryEntity != null && Misc.playerHasStorageAccess(it) }
             ?: DispatchPricing.nearestStorage(fleet)
         if (market == null) {
-            order.delivery = Delivery.PLAYER
-            order.stage = OrderStage.DELIVERING
+            // Never teleport cargo away from a flyable fleet when all storages are gone; hold at a safe port (M12).
+            val safePort = Markets.nearest(fleet)
+            order.pausedReason = PAUSE_NO_STORAGE
+            order.retreatMarketId = safePort?.id
+            safePort?.primaryEntity?.let { go(fleet, it, Text.format("proc.activity.returning", safePort.name)) }
+            notify(order, "proc.notify.handoverExpiredTitle") {
+                Text.line(this, "proc.notify.handoverExpiredNoStorage", listOf(fleet.name to hl(), (safePort?.name ?: "?") to hl()))
+            }
             return
         }
         val entity = market.primaryEntity
@@ -824,7 +876,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
             return
         }
         val safePort = Markets.nearest(fleet)
-        order.pausedReason = "handover_expired_no_storage"
+        order.pausedReason = PAUSE_NO_STORAGE
         order.retreatMarketId = safePort?.id
         safePort?.primaryEntity?.let { go(fleet, it, Text.format("proc.activity.returning", safePort.name)) }
         notify(order, "proc.notify.handoverExpiredTitle") {
@@ -834,6 +886,8 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
 
     private fun finishIfEmpty(order: ProcurementOrder, fleet: CampaignFleetAPI) {
         if (order.hasGoodsAboard()) return
+        order.pausedReason = null
+        order.retreatMarketId = null
         release(order, fleet)
         end(order, END_DELIVERED)
     }
@@ -1122,8 +1176,10 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
      * fly back to an authorized storage physically ([OrderStage.RETURNING]) instead of teleporting cargo.
      */
     private fun reassigned(order: ProcurementOrder, fleet: CampaignFleetAPI) {
+        if (CombatReconciler.get().isFrozen(fleet.id) || !FleetDutyPolicy.canModifyAssignments(fleet)) return
         order.closeAll(Shortfall.CANCELLED)
-        if (!order.returnReassigned && order.hasGoodsAboard() && Hauls.canFly(fleet)) {
+        val hasCustody = hasUndeliveredCustody(order)
+        if (!order.returnReassigned && hasCustody && Hauls.canFly(fleet)) {
             val target = Markets.byId(order.storageMarketId)?.takeIf { it.primaryEntity != null && Misc.playerHasStorageAccess(it) }
                 ?: DispatchPricing.nearestStorage(fleet)
             val epoch = AutoTradeManager.get().nextEpoch()
@@ -1143,7 +1199,25 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
             }
         }
         FleetDutyPolicy.release(fleet, hasOurTaskOrLegacyOwnership = true)
+        // M12: Never delete the last owning order while towed ships or undelivered cargo remain on a flyable fleet.
+        if (hasCustody && Hauls.canFly(fleet)) {
+            val safePort = Markets.nearest(fleet)
+            order.pausedReason = PAUSE_NO_STORAGE
+            order.retreatMarketId = safePort?.id
+            notify(order, "proc.notify.handoverExpiredTitle") {
+                Text.line(this, "proc.notify.handoverExpiredNoStorage", listOf(fleet.name to hl(), (safePort?.name ?: "?") to hl()))
+            }
+            return
+        }
         val put = if (Hauls.canFly(fleet)) null else Hauls.putAway(order, fleet, readyShips = true)
+        if ((put?.retainedShips ?: 0) > 0 || Hauls.ships(order).isNotEmpty()) {
+            order.pausedReason = PAUSE_NO_STORAGE
+            notify(order, "proc.notify.reassignedTitle") {
+                Text.line(this, "proc.notify.reassigned", listOf(fleet.name to hl()))
+                put?.let { putAway(it) }
+            }
+            return
+        }
         notify(order, "proc.notify.reassignedTitle") {
             Text.line(this, "proc.notify.reassigned", listOf(fleet.name to hl()))
             put?.let { putAway(it) }
@@ -1157,8 +1231,15 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
             Text.line(this, "proc.notify.groupGone", emptyList())
             put?.let { putAway(it) }
         }
+        if ((put?.retainedShips ?: 0) > 0 || Hauls.ships(order).isNotEmpty()) {
+            order.pausedReason = PAUSE_NO_STORAGE
+            return
+        }
         end(order, END_GROUP_GONE)
     }
+
+    private fun hasUndeliveredCustody(order: ProcurementOrder): Boolean =
+        order.manifest.any { it.quantity > 0.01f } || Hauls.ships(order).isNotEmpty()
 
     private fun MessageIntel.putAway(put: Hauls.PutAway) {
         if (put.storage != null || put.units > 0 || put.ships > 0) {
@@ -1202,7 +1283,12 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         }
     }
 
-    private fun end(order: ProcurementOrder, key: String) {
+    private fun end(order: ProcurementOrder, key: String, allowCustodyRelease: Boolean = false) {
+        if (!allowCustodyRelease && !mayDeleteOrder(0f, Hauls.ships(order).size)) {
+            log.error("Refused deleting procurement order ${order.id} while towed ships remain in custody.")
+            order.pausedReason = PAUSE_NO_STORAGE
+            return
+        }
         orders.remove(order.id)
         settleWishForEndedOrder(order)
         Hauls.markForPlayer(Fleets.byId(order.fleetId), false)
@@ -1214,14 +1300,23 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         if (!NexBridge.holdsProcurementTask(fleet, order.id, order.assignmentEpoch.takeIf { it > 0 })) {
             return FleetDutyPolicy.release(fleet, hasOurTaskOrLegacyOwnership = true)
         }
-        if (FleetDutyPolicy.canModifyAssignments(fleet)) fleet.clearAssignments()
+        if (!FleetDutyPolicy.canModifyAssignments(fleet) || CombatReconciler.get().isFrozen(fleet.id)) return
+        fleet.clearAssignments()
         if (AutoTradeManager.get().resume(fleet, releasingOrderId = order.id, releasingEpoch = order.carrierEpoch)) return
         FleetDutyPolicy.release(fleet, hasOurTaskOrLegacyOwnership = true)
         TIHCombatListener.retireAll(fleet)
-        NexBridge.endHaul(fleet, (AutoTradeManager.get().idleMarket(fleet) ?: Markets.nearest(fleet))?.primaryEntity)
+        NexBridge.endHaul(fleet, (AutoTradeManager.get().idleMarket(fleet) ?: Markets.nearest(fleet))?.primaryEntity, order.id, order.assignmentEpoch.takeIf { it > 0 })
     }
 
     // --- combat reconciliation hooks -----------------------------------------------------------
+
+    fun pauseForDisband(fleetId: String) {
+        orderOf(fleetId)?.let { if (it.pausedReason == null) it.pausedReason = "nex_disband_pending" }
+    }
+
+    fun resumeFromDisband(fleetId: String) {
+        orderOf(fleetId)?.let { if (it.pausedReason == "nex_disband_pending") it.pausedReason = null }
+    }
 
     fun pauseForRebuild(fleetId: String) {
         orderOf(fleetId)?.let { if (it.pausedReason == null) it.pausedReason = "nex_rebuild_paused" }
@@ -1248,8 +1343,25 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
 
     fun resumeFromPause(fleetId: String) {
         orderOf(fleetId)?.let {
+            if (it.pausedReason?.startsWith(EXTERNAL_UNKNOWN_PREFIX) == true) return
             it.pausedReason = null
             it.retreatMarketId = null
+        }
+    }
+
+    /** Acknowledges an external_unknown receipt without replaying purchases (M11). */
+    fun acknowledgeExternalUnknown(orderId: String) {
+        val order = orders[orderId] ?: return
+        if (order.pausedReason?.startsWith(EXTERNAL_UNKNOWN_PREFIX) != true) return
+        order.pausedReason = null
+        if (order.stops.isEmpty()) {
+            val fleet = Fleets.byId(order.fleetId)
+            if (fleet != null && !order.hasGoodsAboard()) {
+                release(order, fleet)
+                end(order, END_DELIVERED)
+            } else if (order.hasGoodsAboard()) {
+                order.stage = OrderStage.DELIVERING
+            }
         }
     }
 
@@ -1442,6 +1554,12 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
         const val END_DROPPED = "proc.intel.end.dropped"
         const val END_GROUP_GONE = "proc.intel.end.groupGone"
         const val END_FAILED = "proc.intel.end.failed"
+        const val PAUSE_NO_STORAGE = "handover_expired_no_storage"
+        const val EXTERNAL_UNKNOWN_PREFIX = "external_unknown:"
+
+        /** M12: never delete the last owning order while cargo or towed ships remain in custody. */
+        internal fun mayDeleteOrder(manifestUnits: Float, towedCount: Int): Boolean =
+            manifestUnits <= 0.01f && towedCount <= 0
 
         private const val TICK_MIN_DAYS = 0.05f
         private const val TICK_MAX_DAYS = 0.1f

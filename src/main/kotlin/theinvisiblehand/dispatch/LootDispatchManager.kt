@@ -293,6 +293,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         val prevCarrierEpoch = record.carrierEpoch
         val prevOrigin = record.originMarketId
         val prevSiteLy = record.siteLy
+        val prevStoreFreightPaid = record.storeFreightPaid
         val launched = try {
             launchCarrier(record, carrier, targetMarket, mode, tripCost, site)
         } catch (e: RuntimeException) {
@@ -311,6 +312,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
             record.carrierEpoch = prevCarrierEpoch
             record.originMarketId = prevOrigin
             record.siteLy = prevSiteLy
+            record.storeFreightPaid = prevStoreFreightPaid
             PlayerTreasury.deposit(tripCost)
             return false
         }
@@ -390,6 +392,10 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
             log.warn("Rejected out-of-range retrieve for $recordId")
             return 0
         }
+        val carrierFleet = Fleets.byId(record.fleetId)
+        if (carrierFleet != null && record.carrier == CarrierKind.TASK_GROUP && !FleetDutyPolicy.canModifyAssignments(carrierFleet)) {
+            return 0
+        }
         // Bump intent version so any stale queued launch/redirect can never resurrect after local retrieval.
         record.intentVersion = CommDelayRules.revokeVersion(record.intentVersion)
         record.pendingIntent = null
@@ -399,7 +405,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         record.returnedUnits += units
         CargoSites.remove(site)
         record.siteId = null
-        Fleets.byId(record.fleetId)?.let { release(record, it) }
+        carrierFleet?.let { release(record, it) }
         end(record, "dispatch.intel.end.retrieved")
         return units
     }
@@ -440,14 +446,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         val currentTarget = Markets.byId(record.targetMarketId)?.primaryEntity
         val currentBurn = currentTarget?.let { DispatchPricing.burnCost(fleet, from, it) } ?: 0f
         val newBurn = DispatchPricing.burnCost(fleet, from, market.primaryEntity)
-        val remainingLy = Misc.getDistanceLY(from, market.primaryEntity)
-        val baseSiteLy = if (record.siteLy > 0f) {
-            record.siteLy
-        } else {
-            val origin = Markets.byId(record.originMarketId)?.primaryEntity
-            origin?.let { Misc.getDistanceLY(it, market.primaryEntity) } ?: remainingLy
-        }
-        val newStoreLy = maxOf(baseSiteLy, remainingLy)
+        val newStoreLy = siteToMarketLy(record, from, market.primaryEntity)
         val paidStoreLy = if (record.mode == DispatchMode.STORE) {
             maxOf(record.siteLy, currentTarget?.let { Misc.getDistanceLY(from, it) } ?: 0f)
         } else {
@@ -462,7 +461,28 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
             paidStoreLy = paidStoreLy,
             newStoreLy = newStoreLy,
             ratePerUnitLy = ModSettings.current.dispatch.courierStoreFeePerUnitLy,
+            storeFreightPaid = record.storeFreightPaid,
         )
+    }
+
+    /** Distance (ly) from the original site to [target], falling back to max(siteLy, remaining) on legacy saves (M17). */
+    private fun siteToMarketLy(record: DispatchRecord, fallbackFrom: SectorEntityToken, target: SectorEntityToken): Float {
+        if (record.hasSiteHyper) {
+            val unitsPerLy = Misc.getUnitsPerLightYear()
+            val tx = target.locationInHyperspace.x / unitsPerLy
+            val ty = target.locationInHyperspace.y / unitsPerLy
+            val dx = tx - record.siteHyperX
+            val dy = ty - record.siteHyperY
+            val dist = kotlin.math.sqrt((dx * dx + dy * dy).toDouble()).toFloat()
+            if (dist.isFinite()) return maxOf(0f, dist)
+        }
+        val remainingLy = Misc.getDistanceLY(fallbackFrom, target)
+        val baseSiteLy = if (record.siteLy > 0f) {
+            record.siteLy
+        } else {
+            Markets.byId(record.originMarketId)?.primaryEntity?.let { Misc.getDistanceLY(it, target) } ?: remainingLy
+        }
+        return maxOf(baseSiteLy, remainingLy)
     }
 
     sealed interface RedirectResult {
@@ -512,9 +532,17 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         } else {
             if (mode == DispatchMode.STORE) {
                 val from = cargoLocation(record)
-                val dist = from?.let { Misc.getDistanceLY(it, market.primaryEntity) } ?: 0f
-                record.siteLy = maxOf(record.siteLy, dist)
+                val siteLy = from?.let { siteToMarketLy(record, it, market.primaryEntity) } ?: record.siteLy
+                val freightDue = DispatchEstimates.storeFreightDue(
+                    record.manifestUnits().toFloat(),
+                    siteLy,
+                    ModSettings.current.dispatch.courierStoreFeePerUnitLy,
+                    record.storeFreightPaid,
+                )
+                record.storeFreightPaid += freightDue
+                record.siteLy = maxOf(record.siteLy, siteLy)
             }
+            // Note: switching STORE -> SELL intentionally preserves storeFreightPaid so round-trips never double-charge (M17).
             record.prepaid += cost
         }
         record.mode = mode
@@ -563,6 +591,10 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         if (expire(record)) return false
         if (!hasOrders(record)) return false
         if (CombatReconciler.get().isFrozen(record.fleetId)) return false
+        val carrierFleet = Fleets.byId(record.fleetId)
+        if (carrierFleet != null && record.carrier == CarrierKind.TASK_GROUP && !FleetDutyPolicy.canModifyAssignments(carrierFleet)) {
+            return false
+        }
         record.intentVersion = CommDelayRules.revokeVersion(record.intentVersion)
         record.pendingIntent = null
         if (record.stage == DispatchStage.AWAITING_DISPATCH) {
@@ -576,7 +608,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
             orphan(record, site, announce = false)
             return true
         }
-        val fleet = Fleets.byId(record.fleetId) ?: return false
+        val fleet = carrierFleet ?: return false
         dropOrDefer(record, fleet, announce = false)
         return true
     }
@@ -660,47 +692,120 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         val extended = GameMode.isExtended()
         val courierEscortFP = if (carrier is Carrier.Courier) carrier.escortFP else 0
         val courierEscortFee = if (carrier is Carrier.Courier) carrier.escortFee(site, targetMarket.primaryEntity) else 0f
-        when (carrier) {
-            is Carrier.Courier -> {
-                carrier.spawn()
-                record.originMarketId = carrier.origin.id
-                record.siteLy = Misc.getDistanceLY(site, targetMarket.primaryEntity)
-            }
-            is Carrier.TaskGroup -> {
-                if (!Logistics.canAcceptDispatch(fleet)) return false
-                if (!NexBridge.assignHaulTask(fleet, taskTimeLimit(), Text.get("dispatch.activity.toSiteShort"), record.id, epoch)) {
-                    return false
+        var spawnedCourier: CampaignFleetAPI? = null
+        var assignedTaskGroup: CampaignFleetAPI? = null
+        val prevSnapshot = SnapshotForRollback(record)
+        try {
+            when (carrier) {
+                is Carrier.Courier -> {
+                    carrier.spawn()
+                    spawnedCourier = fleet
+                    record.originMarketId = carrier.origin.id
+                    record.siteLy = Misc.getDistanceLY(site, targetMarket.primaryEntity)
+                    record.storeFreightPaid = if (mode == DispatchMode.STORE) {
+                        DispatchEstimates.storeFee(
+                            record.manifestUnits().toFloat(),
+                            record.siteLy,
+                            ModSettings.current.dispatch.courierStoreFeePerUnitLy,
+                        )
+                    } else {
+                        0f
+                    }
                 }
-                record.originMarketId = null
-                record.siteLy = Misc.getDistanceLY(site, targetMarket.primaryEntity)
+                is Carrier.TaskGroup -> {
+                    if (!Logistics.canAcceptDispatch(fleet)) return false
+                    if (!NexBridge.assignHaulTask(fleet, taskTimeLimit(), Text.get("dispatch.activity.toSiteShort"), record.id, epoch)) {
+                        return false
+                    }
+                    assignedTaskGroup = fleet
+                    record.originMarketId = null
+                    record.siteLy = Misc.getDistanceLY(site, targetMarket.primaryEntity)
+                    record.storeFreightPaid = 0f
+                }
             }
+            record.carrier = carrier.kind
+            record.feeRate = carrier.feeRate
+            record.prepaid += tripCost
+            record.targetMarketId = targetMarket.id
+            record.mode = mode
+            record.fleetId = fleet.id
+            record.assignmentEpoch = epoch
+            record.carrierEpoch = if (carrier is Carrier.TaskGroup) {
+                NexBridge.carrierEpoch(fleet, epoch)
+            } else {
+                CarrierIdentity.format("courier", fleet.id, epoch)
+            }
+            record.unshieldedContract = extended && record.insurancePaid == 0L
+            record.escortFP = courierEscortFP
+            record.escortFeePaid = courierEscortFee
+            record.stage = DispatchStage.TO_SITE
+            record.pausedReason = null
+            FleetDutyPolicy.reconcile(fleet, dutyModeOf(record), holdsOurTask = true)
+            CombatReconciler.get().trackFleet(
+                fleet = fleet,
+                groupId = if (carrier is Carrier.TaskGroup) NexBridge.groupId(fleet) else null,
+                carrierEpoch = record.carrierEpoch,
+                unshieldedContract = record.unshieldedContract,
+            )
+            if (FleetDutyPolicy.canModifyAssignments(fleet)) fleet.clearAssignments()
+            return true
+        } catch (e: RuntimeException) {
+            log.error("launchCarrier failed for ${record.id}; rolling back spawned courier or assigned Nex task.", e)
+            prevSnapshot.restore(record)
+            rollbackLaunchedCarrier(
+                spawnedCourier = spawnedCourier != null,
+                assignedTaskGroup = assignedTaskGroup != null,
+                retireListener = { runCatching { TIHCombatListener.retireAll(fleet) } },
+                releaseFlags = { runCatching { FleetDutyPolicy.release(fleet, hasOurTaskOrLegacyOwnership = true) } },
+                despawnCourier = {
+                    if (fleet.isAlive && !fleet.isExpired) {
+                        runCatching { fleet.despawn(FleetDespawnReason.OTHER, null) }
+                    }
+                },
+                restoreTaskGroup = {
+                    runCatching { NexBridge.endHaul(fleet, Markets.nearest(fleet)?.primaryEntity, record.id, epoch) }
+                },
+            )
+            throw e
         }
-        record.carrier = carrier.kind
-        record.feeRate = carrier.feeRate
-        record.prepaid += tripCost
-        record.targetMarketId = targetMarket.id
-        record.mode = mode
-        record.fleetId = fleet.id
-        record.assignmentEpoch = epoch
-        record.carrierEpoch = if (carrier is Carrier.TaskGroup) {
-            NexBridge.carrierEpoch(fleet, epoch)
-        } else {
-            CarrierIdentity.format("courier", fleet.id, epoch)
+    }
+
+    private class SnapshotForRollback(record: DispatchRecord) {
+        private val carrier = record.carrier
+        private val feeRate = record.feeRate
+        private val prepaid = record.prepaid
+        private val targetMarketId = record.targetMarketId
+        private val mode = record.mode
+        private val fleetId = record.fleetId
+        private val assignmentEpoch = record.assignmentEpoch
+        private val carrierEpoch = record.carrierEpoch
+        private val originMarketId = record.originMarketId
+        private val siteLy = record.siteLy
+        private val storeFreightPaid = record.storeFreightPaid
+        private val unshielded = record.unshieldedContract
+        private val escortFP = record.escortFP
+        private val escortFeePaid = record.escortFeePaid
+        private val stage = record.stage
+        private val pausedReason = record.pausedReason
+
+        fun restore(record: DispatchRecord) {
+            record.carrier = carrier
+            record.feeRate = feeRate
+            record.prepaid = prepaid
+            record.targetMarketId = targetMarketId
+            record.mode = mode
+            record.fleetId = fleetId
+            record.assignmentEpoch = assignmentEpoch
+            record.carrierEpoch = carrierEpoch
+            record.originMarketId = originMarketId
+            record.siteLy = siteLy
+            record.storeFreightPaid = storeFreightPaid
+            record.unshieldedContract = unshielded
+            record.escortFP = escortFP
+            record.escortFeePaid = escortFeePaid
+            record.stage = stage
+            record.pausedReason = pausedReason
         }
-        record.unshieldedContract = extended && record.insurancePaid == 0L
-        record.escortFP = courierEscortFP
-        record.escortFeePaid = courierEscortFee
-        record.stage = DispatchStage.TO_SITE
-        record.pausedReason = null
-        FleetDutyPolicy.reconcile(fleet, dutyModeOf(record), holdsOurTask = true)
-        CombatReconciler.get().trackFleet(
-            fleet = fleet,
-            groupId = if (carrier is Carrier.TaskGroup) NexBridge.groupId(fleet) else null,
-            carrierEpoch = record.carrierEpoch,
-            unshieldedContract = record.unshieldedContract,
-        )
-        if (FleetDutyPolicy.canModifyAssignments(fleet)) fleet.clearAssignments()
-        return true
     }
 
     private fun notifyLaunched(carrier: Carrier, targetMarketId: String, tripCost: Float) {
@@ -736,6 +841,12 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         if (!CommLinks.shouldDeliver(intent)) return
         if (!CommDelayRules.isFresh(intent, record.intentVersion)) {
             record.pendingIntent = null
+            return
+        }
+        // Keep queued intent intact while fleet is frozen, engaged or fleeing (M07).
+        if (CombatReconciler.get().isFrozen(record.fleetId)) return
+        val existingFleet = Fleets.byId(intent.carrierFleetId ?: record.fleetId)
+        if (existingFleet != null && record.carrier == CarrierKind.TASK_GROUP && !FleetDutyPolicy.canModifyAssignments(existingFleet)) {
             return
         }
         record.pendingIntent = null
@@ -887,35 +998,41 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         transferSiteToCarrier(record, site, fleet)
     }
 
-    /** Single handoff point: removes site and transitions stage together so cargo never exists in two places. */
+    /**
+     * Single atomic handoff commit point (C02): verifies every line added in full before removing [site]
+     * and switching stage to [DispatchStage.TRAVELING]. Post-commit insurance or notification failures
+     * NEVER roll back committed cargo or pass the already-removed site to [orphan].
+     */
     private fun transferSiteToCarrier(record: DispatchRecord, site: SectorEntityToken, fleet: CampaignFleetAPI): Boolean {
         val transfers = activeTransfers()
         if (!transfers.add(record.id)) return false
-        val added = ArrayList<ManifestLine>()
-        try {
+        return try {
             val cargo = Fleets.cargo(fleet)
-            for (line in record.manifest) {
-                if (!line.quantity.isFinite() || line.quantity <= 0f) continue
-                val before = CargoRules.quantity(cargo, line.key)
-                cargo.addItems(CargoRules.itemType(line.kind), CargoRules.itemData(line.key), line.quantity)
-                val delta = (CargoRules.quantity(cargo, line.key) - before).coerceAtLeast(0f)
-                if (delta > 0f) added += ManifestLine(line.kind, line.id, line.data, delta)
-            }
-            CargoSites.remove(site)
-            if (record.groundSince != NEVER && record.groundSince != 0L) {
-                record.pauseGroundClock(CampaignClock.daysSince(record.groundSince))
-            }
-            record.siteId = null
-            record.stage = DispatchStage.TRAVELING
-            // Normal-mode route insurance applies to loaded task-group dispatches only (never couriers).
-            chargeTaskGroupInsurance(record, fleet)
-            return true
-        } catch (e: RuntimeException) {
-            log.error("Site handoff failed for ${record.id}; rolling back aboard cargo and keeping site.", e)
-            val cargo = Fleets.cargo(fleet)
-            for (line in added) CargoRules.removeActual(cargo, line.key, line.quantity)
-            orphan(record, site, announce = true)
-            return false
+            val lines = record.manifest.filter { it.quantity.isFinite() && it.quantity > 0f }
+            val ok = executeSiteHandoff(
+                lines = lines,
+                addLine = { line -> CargoRules.addActual(cargo, line.key, line.quantity) },
+                removeAdded = { line, qty -> CargoRules.removeActual(cargo, line.key, qty) },
+                commit = {
+                    CargoSites.remove(site)
+                    if (record.groundSince != NEVER && record.groundSince != 0L) {
+                        record.pauseGroundClock(CampaignClock.daysSince(record.groundSince))
+                    }
+                    record.siteId = null
+                    record.stage = DispatchStage.TRAVELING
+                },
+                onAfterCommit = {
+                    chargeTaskGroupInsurance(record, fleet)
+                },
+                onRollbackError = { e ->
+                    log.error("Site handoff failed for ${record.id}; rolled back carrier cargo and kept site.", e)
+                    orphan(record, site, announce = true)
+                },
+                onAfterCommitError = { e ->
+                    log.error("Post-commit insurance/notification failed for ${record.id}; handoff stays committed.", e)
+                },
+            )
+            ok
         } finally {
             transfers.remove(record.id)
         }
@@ -1041,6 +1158,26 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
                 }
             }
             is Reroute.Store -> {
+                val targetMarket = Markets.byId(next.marketId)
+                if (record.carrier == CarrierKind.COURIER && targetMarket?.primaryEntity != null) {
+                    val siteLy = siteToMarketLy(record, fleet, targetMarket.primaryEntity)
+                    val freightDiff = DispatchEstimates.storeFreightDue(
+                        record.manifestUnits().toFloat(),
+                        siteLy,
+                        ModSettings.current.dispatch.courierStoreFeePerUnitLy,
+                        record.storeFreightPaid,
+                    )
+                    // Never let partial sale / lost buyer auto-reroute dodge unpaid courier storage freight,
+                    // and never charge unauthorized credits silently (M17).
+                    if (freightDiff > 0.5f) {
+                        val dueLong = Math.round(freightDiff.toDouble())
+                        record.pausedReason = "$STORE_FREIGHT_DUE_PREFIX${next.marketId}:$dueLong"
+                        notify("dispatch.notify.storeFreightDueTitle") {
+                            Text.line(this, "dispatch.notify.storeFreightDue", listOf(nameOf(next.marketId) to hl(), Text.credits(dueLong.toFloat()) to hl()))
+                        }
+                        return
+                    }
+                }
                 record.mode = DispatchMode.STORE
                 record.targetMarketId = next.marketId
                 record.stage = DispatchStage.TRAVELING
@@ -1078,13 +1215,46 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         dropping(record)
     }
 
-    /** Takes the cargo off [fleet] and leaves it in a site where the fleet is. */
+    /**
+     * Takes the cargo off [fleet] and leaves it in a site where the fleet is (C02).
+     * Creates and verifies the site BEFORE removing cargo from the fleet so any failure keeps cargo aboard
+     * and the stage unchanged.
+     */
     private fun dropFrom(record: DispatchRecord, fleet: CampaignFleetAPI, announce: Boolean = true) {
-        CargoRules.takeManifest(record.manifest, fleet.cargo)
         if (record.manifest.isEmpty()) return lose(record)
-        val site = CargoSites.drop(fleet.containingLocation, fleet.location.x, fleet.location.y, record.id)
-        placeAt(record, site)
-        orphan(record, site, announce)
+        val snapshot = record.manifest.map { ManifestLine(it.kind, it.id, it.data, it.quantity) }
+        val result = executeDropFrom(
+            createSite = { CargoSites.drop(fleet.containingLocation, fleet.location.x, fleet.location.y, record.id) },
+            removeSite = { site -> runCatching { CargoSites.remove(site) } },
+            takeFromFleet = {
+                val taken = ArrayList<ManifestLine>()
+                try {
+                    for (line in snapshot) {
+                        val removed = CargoRules.removeActual(fleet.cargo, line.key, line.quantity)
+                        if (removed > 0f) taken += ManifestLine(line.kind, line.id, line.data, removed)
+                    }
+                    fleet.cargo.removeEmptyStacks()
+                    taken
+                } catch (e: RuntimeException) {
+                    runCatching { CargoRules.put(taken, fleet.cargo) }
+                    throw e
+                }
+            },
+            restoreToFleet = { taken -> CargoRules.put(taken, fleet.cargo) },
+            onSiteBound = { site, taken ->
+                record.manifest = taken.toMutableList()
+                placeAt(record, site)
+                orphan(record, site, announce)
+            },
+        )
+        when (result) {
+            DropOutcome.DROPPED -> Unit
+            DropOutcome.EMPTY_TAKEN -> lose(record)
+            DropOutcome.FAILED -> {
+                record.manifest = snapshot.toMutableList()
+                log.error("dropFrom failed for ${record.id}; kept cargo aboard and preserved stage=${record.stage}.")
+            }
+        }
     }
 
     /** The manifest now waits in [site]; cumulative ground lifetime resumes without resetting. */
@@ -1094,6 +1264,10 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         val now = CampaignClock.now()
         record.siteId = site.id
         record.siteSince = now
+        val unitsPerLy = Misc.getUnitsPerLightYear()
+        record.siteHyperX = site.locationInHyperspace.x / unitsPerLy
+        record.siteHyperY = site.locationInHyperspace.y / unitsPerLy
+        record.hasSiteHyper = true
         record.startGroundClock(now)
         record.expiryWarned = false
     }
@@ -1196,15 +1370,19 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
 
     /** The carrier's work is done: a courier leaves, a task group goes back to auto-trading or its previous order. */
     private fun release(record: DispatchRecord, fleet: CampaignFleetAPI) {
-        TIHCombatListener.retireAll(fleet)
         when (record.carrier) {
-            CarrierKind.COURIER -> dismissCourier(fleet)
+            CarrierKind.COURIER -> {
+                TIHCombatListener.retireAll(fleet)
+                dismissCourier(fleet)
+            }
             CarrierKind.TASK_GROUP -> {
                 if (!NexBridge.holdsHaulTask(fleet, record.id, record.assignmentEpoch.takeIf { it > 0 })) return abandon(record, fleet)
-                if (FleetDutyPolicy.canModifyAssignments(fleet)) fleet.clearAssignments()
+                if (!FleetDutyPolicy.canModifyAssignments(fleet) || CombatReconciler.get().isFrozen(fleet.id)) return
+                TIHCombatListener.retireAll(fleet)
+                fleet.clearAssignments()
                 if (AutoTradeManager.get().resume(fleet, releasingOrderId = record.id, releasingEpoch = record.carrierEpoch)) return
                 FleetDutyPolicy.release(fleet, hasOurTaskOrLegacyOwnership = true)
-                NexBridge.endHaul(fleet, Markets.nearest(fleet)?.primaryEntity)
+                NexBridge.endHaul(fleet, Markets.nearest(fleet)?.primaryEntity, record.id, record.assignmentEpoch.takeIf { it > 0 })
             }
         }
     }
@@ -1222,6 +1400,18 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
     }
 
     // --- combat reconciliation hooks -----------------------------------------------------------
+
+    fun pauseForDisband(fleetId: String) {
+        records.values.filter { it.fleetId == fleetId && (hasOrders(it) || hasCargoAboard(it)) }.forEach {
+            if (it.pausedReason == null) it.pausedReason = "nex_disband_pending"
+        }
+    }
+
+    fun resumeFromDisband(fleetId: String) {
+        records.values.filter { it.fleetId == fleetId && it.pausedReason == "nex_disband_pending" }.forEach {
+            it.pausedReason = null
+        }
+    }
 
     fun pauseForRebuild(fleetId: String) {
         records.values.filter { it.fleetId == fleetId && (hasOrders(it) || hasCargoAboard(it)) }.forEach {
@@ -1254,9 +1444,67 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
     }
 
     fun resumeFromPause(fleetId: String) {
-        records.values.filter { it.fleetId == fleetId && it.pausedReason != null }.forEach {
+        records.values.filter {
+            it.fleetId == fleetId &&
+                it.pausedReason != null &&
+                it.pausedReason?.startsWith(EXTERNAL_UNKNOWN_PREFIX) != true &&
+                it.pausedReason?.startsWith(STORE_FREIGHT_DUE_PREFIX) != true
+        }.forEach {
             it.pausedReason = null
         }
+    }
+
+    /** Acknowledges an external_unknown sale report without re-selling sold goods (M11). */
+    fun acknowledgeExternalUnknown(recordId: String) {
+        val record = records[recordId] ?: return
+        if (record.pausedReason?.startsWith(EXTERNAL_UNKNOWN_PREFIX) != true) return
+        record.pausedReason = null
+        val fleet = carrier(record) ?: Fleets.byId(record.fleetId) ?: return
+        if (record.manifest.isEmpty()) complete(record, fleet) else reroute(record, fleet, afterSale = true)
+    }
+
+    /** Player confirms paying unpaid courier storage freight differential after auto-reroute (M17). */
+    fun payStoreFreightAndReroute(recordId: String): Boolean {
+        val record = records[recordId] ?: return false
+        val reason = record.pausedReason ?: return false
+        if (!reason.startsWith(STORE_FREIGHT_DUE_PREFIX)) return false
+        val parts = reason.removePrefix(STORE_FREIGHT_DUE_PREFIX).split(':')
+        val marketId = parts.getOrNull(0) ?: return false
+        val market = Markets.byId(marketId)?.takeIf { it.primaryEntity != null && Misc.playerHasStorageAccess(it) } ?: return false
+        val fleet = Fleets.byId(record.fleetId) ?: return false
+        val siteLy = siteToMarketLy(record, fleet, market.primaryEntity)
+        val freightDiff = DispatchEstimates.storeFreightDue(
+            record.manifestUnits().toFloat(),
+            siteLy,
+            ModSettings.current.dispatch.courierStoreFeePerUnitLy,
+            record.storeFreightPaid,
+        )
+        val dueLong = Math.round(freightDiff.toDouble())
+        if (dueLong > 0L && !PlayerTreasury.withdrawCredits(dueLong)) return false
+        record.storeFreightPaid += freightDiff
+        record.prepaid += dueLong.toFloat()
+        record.siteLy = maxOf(record.siteLy, siteLy)
+        record.mode = DispatchMode.STORE
+        record.targetMarketId = market.id
+        record.stage = DispatchStage.TRAVELING
+        record.pausedReason = null
+        return true
+    }
+
+    /** Cancels a paused dispatch holding unpaid store freight or incomplete storage, dropping cargo safely (M11/M17). */
+    fun cancelPausedDispatch(recordId: String): Boolean {
+        val record = records[recordId] ?: return false
+        if (record.pausedReason == null) return cancel(recordId)
+        if (CombatReconciler.get().isFrozen(record.fleetId)) return false
+        val fleet = Fleets.byId(record.fleetId) ?: return false
+        if (record.carrier == CarrierKind.TASK_GROUP && !FleetDutyPolicy.canModifyAssignments(fleet)) return false
+        record.pausedReason = null
+        if (hasCargoAboard(record)) dropOrDefer(record, fleet, announce = true)
+        else {
+            val site = CargoSites.byId(record.siteId) ?: return false
+            orphan(record, site, announce = false)
+        }
+        return true
     }
 
     /** Writes off only the net shortfall of loaded manifest items after surviving combat. */
@@ -1444,7 +1692,107 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         private const val EXPIRY_WARNING_DAYS = 30f
         private const val PRICE_TOLERANCE = 1f
         private const val ORDER_DAYS = 999f
+        const val EXTERNAL_UNKNOWN_PREFIX = "external_unknown:"
+        const val STORE_FREIGHT_DUE_PREFIX = "store_freight_due:"
         private val log = Global.getLogger(LootDispatchManager::class.java)
+
+        internal enum class DropOutcome { DROPPED, EMPTY_TAKEN, FAILED }
+
+        /**
+         * Pure single-commit-point handoff helper (C02).
+         * Verifies every line received its full requested quantity before invoking [commit].
+         * Any short write or exception prior to [commit] reverses every previously added line in reverse
+         * order; errors inside [onAfterCommit] never roll back committed cargo.
+         */
+        internal fun <L> executeSiteHandoff(
+            lines: List<L>,
+            addLine: (L) -> Float,
+            removeAdded: (L, Float) -> Unit,
+            commit: () -> Unit,
+            onAfterCommit: () -> Unit,
+            onRollbackError: (Throwable) -> Unit,
+            onAfterCommitError: (Throwable) -> Unit,
+            expectedQuantity: (L) -> Float = { (it as ManifestLine).quantity },
+        ): Boolean {
+            val added = ArrayList<Pair<L, Float>>()
+            var committed = false
+            try {
+                for (line in lines) {
+                    val wanted = expectedQuantity(line)
+                    val delta = addLine(line)
+                    if (delta > 0f) added += line to delta
+                    if (delta + 1e-3f < wanted) {
+                        throw IllegalStateException("Short write during site handoff: added $delta < wanted $wanted")
+                    }
+                }
+                commit()
+                committed = true
+            } catch (e: RuntimeException) {
+                if (!committed) {
+                    for ((line, qty) in added.asReversed()) runCatching { removeAdded(line, qty) }
+                    onRollbackError(e)
+                    return false
+                }
+                onAfterCommitError(e)
+                return true
+            }
+            try {
+                onAfterCommit()
+            } catch (e: RuntimeException) {
+                onAfterCommitError(e)
+            }
+            return true
+        }
+
+        /**
+         * Pure reverse-drop helper (C02): builds and binds [site] BEFORE removing cargo from the fleet.
+         */
+        internal fun <S, L> executeDropFrom(
+            createSite: () -> S,
+            removeSite: (S) -> Unit,
+            takeFromFleet: () -> List<L>,
+            restoreToFleet: (List<L>) -> Unit,
+            onSiteBound: (S, List<L>) -> Unit,
+        ): DropOutcome {
+            val site = try {
+                createSite()
+            } catch (_: RuntimeException) {
+                return DropOutcome.FAILED
+            }
+            val taken = try {
+                takeFromFleet()
+            } catch (_: RuntimeException) {
+                removeSite(site)
+                return DropOutcome.FAILED
+            }
+            if (taken.isEmpty()) {
+                removeSite(site)
+                return DropOutcome.EMPTY_TAKEN
+            }
+            return try {
+                onSiteBound(site, taken)
+                DropOutcome.DROPPED
+            } catch (_: RuntimeException) {
+                runCatching { restoreToFleet(taken) }
+                removeSite(site)
+                DropOutcome.FAILED
+            }
+        }
+
+        /** Rolls back a spawned courier or replaced Nex task when launch fails after creation/assignment (C02). */
+        internal fun rollbackLaunchedCarrier(
+            spawnedCourier: Boolean,
+            assignedTaskGroup: Boolean,
+            retireListener: () -> Unit,
+            releaseFlags: () -> Unit,
+            despawnCourier: () -> Unit,
+            restoreTaskGroup: () -> Unit,
+        ) {
+            retireListener()
+            releaseFlags()
+            if (spawnedCourier) despawnCourier()
+            if (assignedTaskGroup) restoreTaskGroup()
+        }
 
         internal fun canLoadWholeManifest(room: theinvisiblehand.core.dispatch.CargoRoom, load: theinvisiblehand.core.dispatch.CargoRoom): Boolean =
             room.holds(load)

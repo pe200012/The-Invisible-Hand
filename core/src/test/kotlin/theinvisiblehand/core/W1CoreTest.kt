@@ -54,8 +54,9 @@ class W1CoreTest {
         assertTrue(CarrierIdentity.matchesToken("ord_1", 7, "ord_1", 7))
         assertFalse(CarrierIdentity.matchesToken("ord_2", 7, "ord_1", 7)) // same task type, new order
         assertFalse(CarrierIdentity.matchesToken("ord_1", 8, "ord_1", 7)) // stale epoch
-        assertTrue(CarrierIdentity.matchesToken(null, 0, "ord_1", 7)) // legacy task without token
+        assertFalse(CarrierIdentity.matchesToken(null, 0, "ord_1", 7)) // Q03: tokenized order rejects untokenized task
         assertTrue(CarrierIdentity.matchesToken("ord_2", 9, null, null)) // untokenized check
+        assertTrue(CarrierIdentity.matchesToken(null, 0, null, null)) // untokenized check on untokenized legacy task
     }
 
     // --- AutoTradeAgent atomic commit order, re-entrancy & EXTERNAL_UNKNOWN pause --------------

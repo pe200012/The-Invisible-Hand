@@ -10,6 +10,7 @@ import com.fs.starfarer.api.util.IntervalUtil
 import com.fs.starfarer.api.util.Misc
 import theinvisiblehand.autotrade.AutoTradeManager
 import theinvisiblehand.autotrade.TradeNotifications
+import theinvisiblehand.config.ModSettings
 import theinvisiblehand.core.combat.CombatIncidentLedger
 import theinvisiblehand.core.combat.CombatOutcome
 import theinvisiblehand.core.combat.CombatResolutionInput
@@ -38,10 +39,14 @@ class TrackedFleetMeta(
     var unshieldedContract: Boolean,
     var lastKnownSystemId: String? = null,
     var lastSeenCargo: HashMap<String, Float> = HashMap(),
+    var inNexRebuild: Boolean = false,
+    var lastExpectedGoods: HashMap<String, Float> = HashMap(),
+    var pendingRetreatPortId: String? = null,
 ) : Serializable {
     @Suppress("SENSELESS_COMPARISON")
     private fun readResolve(): Any {
         if (lastSeenCargo == null) lastSeenCargo = HashMap()
+        if (lastExpectedGoods == null) lastExpectedGoods = HashMap()
         return this
     }
 
@@ -84,8 +89,27 @@ class CombatReconciler private constructor() : EveryFrameScript, Serializable {
     fun defeatWarningFor(fleetId: String, systemId: String?): Boolean =
         ledger.defeatWarningFor(fleetId, systemId, CampaignClock::daysSince) != null
 
-    fun quarantinedQuantity(fleetId: String, commodityId: String): Float =
-        ledger.quarantinedQuantity(fleetId, TIHCombatListener.encodeKey("COMMODITY", commodityId, null))
+    fun quarantinedQuantity(fleetId: String, commodityId: String, carrierEpoch: String? = null): Float {
+        val encoded = TIHCombatListener.encodeKey("COMMODITY", commodityId, null)
+        if (!carrierEpoch.isNullOrEmpty() && ledger.quarantinedByFleet.containsKey(carrierEpoch)) {
+            return ledger.quarantinedQuantity(carrierEpoch, encoded)
+        }
+        return ledger.quarantinedQuantity(fleetId, encoded)
+    }
+
+    fun onCargoRemoved(fleetId: String, commodityId: String, removedQty: Float, carrierEpoch: String? = null) {
+        val encoded = TIHCombatListener.encodeKey("COMMODITY", commodityId, null)
+        if (!carrierEpoch.isNullOrEmpty()) ledger.consumeQuarantine(carrierEpoch, encoded, removedQty)
+        ledger.consumeQuarantine(fleetId, encoded, removedQty)
+    }
+
+    private fun clearQuarantineFor(fleetId: String, carrierEpoch: String?) {
+        if (!carrierEpoch.isNullOrEmpty()) ledger.clearQuarantine(carrierEpoch)
+        ledger.clearQuarantine(fleetId)
+    }
+
+    private fun quarantineKey(fleetId: String, carrierEpoch: String?): String =
+        if (!carrierEpoch.isNullOrEmpty()) carrierEpoch else fleetId
 
     fun trackFleet(
         fleet: CampaignFleetAPI,
@@ -131,7 +155,11 @@ class CombatReconciler private constructor() : EveryFrameScript, Serializable {
         systemId: String?,
     ) {
         val meta = tracked[fleetId]
-        val expected = collectExpectedGoods(fleetId).ifEmpty { meta?.lastSeenCargo.orEmpty() }
+        val expected = if (meta != null && meta.lastExpectedGoods.isNotEmpty()) {
+            meta.lastExpectedGoods
+        } else {
+            collectExpectedGoods(fleetId)
+        }
         ledger.recordBattle(
             fleetId = fleetId,
             groupId = groupId ?: meta?.groupId,
@@ -143,10 +171,6 @@ class CombatReconciler private constructor() : EveryFrameScript, Serializable {
             preBattleCargo = meta?.lastSeenCargo.orEmpty(),
             systemId = systemId ?: meta?.lastKnownSystemId,
         )
-        if (meta != null && currentCargo.isNotEmpty() && !shipLossObserved) {
-            meta.lastSeenCargo.clear()
-            meta.lastSeenCargo.putAll(currentCargo)
-        }
     }
 
     /** Callback entry from [TIHCombatListener.reportFleetDespawnedToListener]: only marks dirty and records reason. */
@@ -159,7 +183,11 @@ class CombatReconciler private constructor() : EveryFrameScript, Serializable {
         systemId: String?,
     ) {
         val meta = tracked[fleetId]
-        val expected = collectExpectedGoods(fleetId).ifEmpty { meta?.lastSeenCargo.orEmpty() }
+        val expected = if (meta != null && meta.lastExpectedGoods.isNotEmpty()) {
+            meta.lastExpectedGoods
+        } else {
+            collectExpectedGoods(fleetId)
+        }
         val inc = ledger.recordDespawn(
             fleetId = fleetId,
             groupId = groupId ?: meta?.groupId,
@@ -211,6 +239,7 @@ class CombatReconciler private constructor() : EveryFrameScript, Serializable {
 
     /** Player action clearing a retreat/repair or external-unknown pause so commercial duty resumes. */
     fun resumeFromPause(fleetId: String) {
+        tracked[fleetId]?.pendingRetreatPortId = null
         AutoTradeManager.get().resumeFromPause(fleetId)
         LootDispatchManager.get().resumeFromPause(fleetId)
         ProcurementManager.get().resumeFromPause(fleetId)
@@ -270,6 +299,7 @@ class CombatReconciler private constructor() : EveryFrameScript, Serializable {
             }
             val groupId = info.groupId ?: NexBridge.groupId(fleet)
             trackFleet(fleet, groupId, info.carrierEpoch, info.unshielded)
+            val meta = tracked[fleet.id]
             // Capture an active battle even if no callback fired yet.
             if (fleet.battle != null) {
                 ledger.getOrCreateActive(
@@ -277,24 +307,118 @@ class CombatReconciler private constructor() : EveryFrameScript, Serializable {
                     groupId = groupId,
                     carrierEpoch = info.carrierEpoch,
                     now = now,
-                    expectedGoods = collectExpectedGoods(fleet.id),
+                    expectedGoods = meta?.lastExpectedGoods?.takeIf { it.isNotEmpty() } ?: collectExpectedGoods(fleet.id),
+                    preBattleCargo = meta?.lastSeenCargo.orEmpty(),
                     systemId = fleet.starSystem?.id,
                 )
                 continue
             }
+            // Refresh pre-battle baseline and clamp quarantined loot while fleet is out of battle (M10).
+            if (meta != null && ledger.activeFor(fleet.id, info.carrierEpoch) == null) {
+                val snap = TIHCombatListener.snapshotCargo(fleet)
+                meta.lastSeenCargo.clear()
+                meta.lastSeenCargo.putAll(snap)
+                val exp = collectExpectedGoods(fleet.id)
+                meta.lastExpectedGoods.clear()
+                meta.lastExpectedGoods.putAll(exp)
+                val qKey = quarantineKey(fleet.id, info.carrierEpoch)
+                for (qId in ledger.quarantinedByFleet[qKey]?.keys?.toList().orEmpty()) {
+                    ledger.syncQuarantineToCargo(qKey, qId, snap[qId] ?: 0f)
+                }
+                if (qKey != fleet.id) {
+                    for (qId in ledger.quarantinedByFleet[fleet.id]?.keys?.toList().orEmpty()) {
+                        ledger.syncQuarantineToCargo(fleet.id, qId, snap[qId] ?: 0f)
+                    }
+                }
+            }
             // Release any missing-grace pause once the fleet is confirmed alive again.
             resumeMissingGraceIfAlive(fleet.id)
-            if (NexBridge.isRebuildOrRepairOrder(fleet)) {
-                pauseForRebuild(fleet.id)
+            // Freeze (never close out) while Nex DISBAND task is still flying to deliver cargo (M09).
+            if (NexBridge.isDisbandingTask(fleet)) {
+                pauseForDisband(fleet.id)
                 continue
             } else {
+                resumeFromDisband(fleet.id)
+            }
+            // Keep paused across REBUILD/RESUPPLY and follow-up ASSEMBLE, then restore token (M09).
+            val wasInRebuild = meta?.inNexRebuild == true
+            val (stayPausedForRebuild, nextSawRebuild) = shouldStayPausedForRebuild(
+                sawRebuild = wasInRebuild,
+                isRebuildOrResupply = NexBridge.isRebuildOrRepairOrder(fleet),
+                isAssemble = NexBridge.isAssembleTask(fleet),
+            )
+            if (meta != null) meta.inNexRebuild = nextSawRebuild
+            if (stayPausedForRebuild) {
+                pauseForRebuild(fleet.id)
+                continue
+            }
+            if (wasInRebuild) {
+                if (!FleetDutyPolicy.canModifyAssignments(fleet)) {
+                    if (meta != null) meta.inNexRebuild = true
+                    continue
+                }
+                restoreTokensAfterRebuild(fleet, info)
                 resumeFromRebuild(fleet.id)
+            } else {
+                resumeFromRebuild(fleet.id)
+            }
+            // Re-issue deferred retreat/repair navigation once fleeing or battle ends (M11).
+            val pendingPortId = meta?.pendingRetreatPortId
+            if (pendingPortId != null && isPausedForRetreat(fleet.id) && FleetDutyPolicy.canModifyAssignments(fleet)) {
+                val port = Markets.byId(pendingPortId)?.takeIf { it.primaryEntity != null }
+                if (port != null) {
+                    Fleets.goTo(fleet, port.primaryEntity, Text.format("combat.activity.retreating", port.name))
+                }
+                meta.pendingRetreatPortId = null
             }
             // Keep duty flags reconciled and leases renewed independently of Economy.busy() (never touch stopped lots-only fleets).
             if (!info.lotsOnly && !isPausedForRetreat(fleet.id)) {
                 val mode = if (info.unshielded) DutyMode.UNSHIELDED else DutyMode.SHIELDED
                 FleetDutyPolicy.reconcile(fleet, mode, holdsOurTask = true)
             }
+        }
+    }
+
+    private fun restoreTokensAfterRebuild(fleet: CampaignFleetAPI, info: ActiveFleetInfo) {
+        when (info.ownerKind) {
+            OwnerKind.AUTO_TRADE -> {
+                val agent = AutoTradeManager.get().agent(fleet.id) ?: return
+                val holds = NexBridge.holdsAutoTradeTask(fleet, agent.orderId, agent.assignmentEpoch.takeIf { it > 0 })
+                if (!holds) AutoTradeManager.get().resume(fleet)
+            }
+            OwnerKind.DISPATCH -> {
+                val rec = LootDispatchManager.get().recordOfFleet(fleet.id) ?: return
+                if (rec.carrier == theinvisiblehand.core.dispatch.CarrierKind.TASK_GROUP &&
+                    !NexBridge.holdsHaulTask(fleet, rec.id, rec.assignmentEpoch.takeIf { it > 0 })
+                ) {
+                    val epoch = AutoTradeManager.get().nextEpoch()
+                    if (NexBridge.assignHaulTask(fleet, ModSettings.current.behavior.taskTimeLimitDays, Text.get("dispatch.activity.toSiteShort"), rec.id, epoch)) {
+                        rec.assignmentEpoch = epoch
+                        rec.carrierEpoch = NexBridge.carrierEpoch(fleet, epoch)
+                    }
+                }
+            }
+            OwnerKind.PROCUREMENT -> {
+                val order = ProcurementManager.get().orderOf(fleet.id) ?: return
+                if (!NexBridge.holdsProcurementTask(fleet, order.id, order.assignmentEpoch.takeIf { it > 0 })) {
+                    val epoch = AutoTradeManager.get().nextEpoch()
+                    if (NexBridge.assignProcurementTask(fleet, ModSettings.current.behavior.taskTimeLimitDays, Text.get("proc.activity.starting"), order.id, epoch)) {
+                        order.assignmentEpoch = epoch
+                        order.carrierEpoch = NexBridge.carrierEpoch(fleet, epoch)
+                    }
+                }
+            }
+            OwnerKind.TRANSFER -> {
+                val order = TransferManager.get().orderOf(fleet.id) ?: return
+                if (!NexBridge.holdsTransferTask(fleet, order.id, order.assignmentEpoch.takeIf { it > 0 })) {
+                    val epoch = AutoTradeManager.get().nextEpoch()
+                    if (NexBridge.assignTransferTask(fleet, ModSettings.current.behavior.taskTimeLimitDays, Text.get("xfer.activity.starting"), order.id, epoch)) {
+                        order.assignmentEpoch = epoch
+                        order.carrierEpoch = NexBridge.carrierEpoch(fleet, epoch)
+                    }
+                }
+            }
+            OwnerKind.LOTS_ONLY -> Unit
         }
     }
 
@@ -306,14 +430,34 @@ class CombatReconciler private constructor() : EveryFrameScript, Serializable {
         val isDespawning = rawEntity?.isDespawning == true
         val inBattle = rawEntity?.battle != null
         val isNexDisband = NexBridge.isGroupDisbanded(inc.groupId, inc.fleetId) &&
-            (inc.despawnKind == DespawnKind.REACHED_DESTINATION || !entityAlive || rawEntity?.let { NexBridge.isDisbandingTask(it) } == true)
-        val isNexRebuild = entityAlive && NexBridge.isRebuildOrRepairOrder(rawEntity)
+            (inc.despawnKind == DespawnKind.REACHED_DESTINATION || !entityAlive)
+        val isNexDisbandInProgress = entityAlive && NexBridge.isDisbandingTask(rawEntity)
+        val meta = tracked[inc.fleetId]
+        val isNexRebuild = entityAlive && (
+            NexBridge.isRebuildOrRepairOrder(rawEntity) ||
+                (meta?.inNexRebuild == true && NexBridge.isAssembleTask(rawEntity))
+            )
         val replacement = NexBridge.findActiveFleetByGroupId(inc.groupId)?.takeIf { it.id != inc.fleetId }
         val groupIdMatchesNewEntity = replacement != null && !entityAlive
         if (!entityAlive && !isNexDisband && inc.missingSince == NEVER) {
             inc.missingSince = now
         }
         val missingDays = if (inc.missingSince != NEVER) CampaignClock.daysSince(inc.missingSince) else 0f
+        // Q01: wait one stable campaign tick before treating an alive zero-member entity as destroyed.
+        val emptyMembersConfirmed = if (entityAlive && !hasMembers) {
+            if (inc.emptyMembersObservedAt == NEVER) {
+                inc.emptyMembersObservedAt = now
+                inc.emptyMembersTicks = 0
+                false
+            } else {
+                inc.emptyMembersTicks += 1
+                true
+            }
+        } else {
+            inc.emptyMembersObservedAt = NEVER
+            inc.emptyMembersTicks = 0
+            true
+        }
 
         val outcome = CombatResolutionRules.decide(
             CombatResolutionInput(
@@ -329,21 +473,29 @@ class CombatReconciler private constructor() : EveryFrameScript, Serializable {
                 despawnKind = inc.despawnKind,
                 shipLossObserved = inc.shipLossObserved,
                 missingDays = missingDays,
+                isNexDisbandInProgress = isNexDisbandInProgress,
+                emptyMembersConfirmed = emptyMembersConfirmed,
             ),
         )
         log.info("Reconciling ${inc.incidentId} fleet=${inc.fleetId} outcome=$outcome despawn=${inc.despawnKind} missingDays=$missingDays")
         when (outcome) {
             CombatOutcome.NONE -> ledger.resolve(inc, outcome)
             CombatOutcome.IN_BATTLE -> Unit
+            CombatOutcome.EMPTY_MEMBERS_OBSERVING -> Unit
+            CombatOutcome.NEX_DISBAND_IN_PROGRESS -> {
+                pauseForDisband(inc.fleetId)
+            }
             CombatOutcome.NEX_DISBANDED -> {
                 AutoTradeManager.get().settleNexDisbanded(inc.fleetId)
                 LootDispatchManager.get().settleNexDisbanded(inc.fleetId)
                 ProcurementManager.get().settleNexDisbanded(inc.fleetId)
                 TransferManager.get().settleNexDisbanded(inc.fleetId)
+                clearQuarantineFor(inc.fleetId, inc.carrierEpoch)
                 ledger.resolve(inc, outcome)
                 tracked.remove(inc.fleetId)
             }
             CombatOutcome.NEX_REBUILD_TAKEN_OVER -> {
+                if (meta != null) meta.inNexRebuild = true
                 pauseForRebuild(inc.fleetId)
                 if (rawEntity != null && (inc.battleReported || inc.shipLossObserved)) {
                     applySurvivingReconciliation(rawEntity, inc, retreatAfter = false)
@@ -355,6 +507,7 @@ class CombatReconciler private constructor() : EveryFrameScript, Serializable {
                 LootDispatchManager.get().settleEntityReplaced(inc.fleetId, inc.incidentId, ledger)
                 ProcurementManager.get().settleEntityReplaced(inc.fleetId, inc.incidentId, ledger)
                 TransferManager.get().settleEntityReplaced(inc.fleetId, inc.incidentId, ledger)
+                clearQuarantineFor(inc.fleetId, inc.carrierEpoch)
                 ledger.resolve(inc, outcome)
                 tracked.remove(inc.fleetId)
             }
@@ -370,6 +523,7 @@ class CombatReconciler private constructor() : EveryFrameScript, Serializable {
                 LootDispatchManager.get().settleConfirmedDestroyed(inc.fleetId, inc.incidentId, ledger)
                 ProcurementManager.get().settleConfirmedDestroyed(inc.fleetId, inc.incidentId, ledger)
                 TransferManager.get().settleConfirmedDestroyed(inc.fleetId, inc.incidentId, ledger)
+                clearQuarantineFor(inc.fleetId, inc.carrierEpoch)
                 ledger.resolve(inc, outcome)
                 tracked.remove(inc.fleetId)
             }
@@ -381,6 +535,7 @@ class CombatReconciler private constructor() : EveryFrameScript, Serializable {
                 LootDispatchManager.get().settleMissingExpired(inc.fleetId, inc.incidentId, ledger)
                 ProcurementManager.get().settleMissingExpired(inc.fleetId, inc.incidentId, ledger)
                 TransferManager.get().settleMissingExpired(inc.fleetId, inc.incidentId, ledger)
+                clearQuarantineFor(inc.fleetId, inc.carrierEpoch)
                 ledger.resolve(inc, outcome)
                 tracked.remove(inc.fleetId)
             }
@@ -396,16 +551,41 @@ class CombatReconciler private constructor() : EveryFrameScript, Serializable {
         if (LootDispatchManager.get().applySurvivingLoss(fleet, inc.incidentId, ledger)) anyLoss = true
         if (ProcurementManager.get().applySurvivingLoss(fleet, inc.incidentId, ledger)) anyLoss = true
         if (TransferManager.get().applySurvivingLoss(fleet, inc.incidentId, ledger)) anyLoss = true
-        // Quarantine non-order loot exceeding pre-battle expectations so auto-offload never washes enemy drops.
+        // M10: isolate newly gained non-order loot for BOTH loaded and empty fleets, without double-counting
+        // pre-battle owned cargo or repeating prior quarantine balances across consecutive fights.
         val expectedNow = collectExpectedGoods(fleet.id)
-        for (stack in fleet.cargo.stacksCopy) {
-            val key = CargoRules.keyOf(stack) ?: continue
-            val encoded = TIHCombatListener.encodeKey(key.kind.name, key.id, key.data)
-            val expected = expectedNow[encoded] ?: inc.expectedGoods[encoded] ?: 0f
-            val excess = CombatResolutionRules.excessLoot(expected, stack.size)
-            if (excess > 0.01f && (inc.expectedGoods.isNotEmpty() || expectedNow.isNotEmpty())) {
-                ledger.quarantineLoot(fleet.id, encoded, excess)
+        val postCargo = TIHCombatListener.snapshotCargo(fleet)
+        val qKey = quarantineKey(fleet.id, inc.carrierEpoch)
+        val existingKeys = ledger.quarantinedByFleet[qKey]?.keys.orEmpty() +
+            (if (qKey != fleet.id) ledger.quarantinedByFleet[fleet.id]?.keys.orEmpty() else emptySet())
+        val allKeys = LinkedHashSet<String>()
+        allKeys += postCargo.keys
+        allKeys += existingKeys
+        for (encoded in allKeys) {
+            val postQty = postCargo[encoded] ?: 0f
+            val preTotal = inc.preBattleCargo[encoded] ?: 0f
+            val preExpected = inc.expectedGoods[encoded] ?: 0f
+            val prevQ = if (ledger.quarantinedByFleet.containsKey(qKey)) {
+                ledger.quarantinedQuantity(qKey, encoded)
+            } else {
+                ledger.quarantinedQuantity(fleet.id, encoded)
             }
+            val orderRem = expectedNow[encoded] ?: 0f
+            val nextQ = CombatResolutionRules.updatedQuarantine(
+                preBattleTotalQty = preTotal,
+                preBattleExpectedQty = preExpected,
+                alreadyQuarantinedQty = prevQ,
+                orderRemainingQty = orderRem,
+                postBattleQty = postQty,
+            )
+            ledger.setQuarantined(qKey, encoded, nextQ)
+            if (qKey != fleet.id) ledger.setQuarantined(fleet.id, encoded, 0f)
+        }
+        tracked[fleet.id]?.let { meta ->
+            meta.lastSeenCargo.clear()
+            meta.lastSeenCargo.putAll(postCargo)
+            meta.lastExpectedGoods.clear()
+            meta.lastExpectedGoods.putAll(expectedNow)
         }
         if (anyLoss) {
             ledger.recordDefeatWarning(systemId, fleet.id, CampaignClock.now())
@@ -452,6 +632,10 @@ class CombatReconciler private constructor() : EveryFrameScript, Serializable {
         TransferManager.get().pauseForRetreat(fleet.id, reasonCode, safePort.id)
         if (FleetDutyPolicy.canModifyAssignments(fleet)) {
             Fleets.goTo(fleet, safePort.primaryEntity, Text.format("combat.activity.retreating", safePort.name))
+            tracked[fleet.id]?.pendingRetreatPortId = null
+        } else {
+            // Defer retreat navigation until fleeing/battle ends instead of dropping it silently (M11).
+            tracked[fleet.id]?.pendingRetreatPortId = safePort.id
         }
         notifyRetreat(fleet, safePort, reason)
     }
@@ -476,6 +660,20 @@ class CombatReconciler private constructor() : EveryFrameScript, Serializable {
         message.icon = TradeNotifications.ICON
         message.sound = "ui_intel_log_update"
         Text.notify(message, null)
+    }
+
+    private fun pauseForDisband(fleetId: String) {
+        AutoTradeManager.get().pauseForDisband(fleetId)
+        LootDispatchManager.get().pauseForDisband(fleetId)
+        ProcurementManager.get().pauseForDisband(fleetId)
+        TransferManager.get().pauseForDisband(fleetId)
+    }
+
+    private fun resumeFromDisband(fleetId: String) {
+        AutoTradeManager.get().resumeFromDisband(fleetId)
+        LootDispatchManager.get().resumeFromDisband(fleetId)
+        ProcurementManager.get().resumeFromDisband(fleetId)
+        TransferManager.get().resumeFromDisband(fleetId)
     }
 
     private fun pauseForRebuild(fleetId: String) {
@@ -519,68 +717,112 @@ class CombatReconciler private constructor() : EveryFrameScript, Serializable {
             ProcurementManager.get().orderOf(fleetId) != null ||
             TransferManager.get().orderOf(fleetId) != null
 
-    private fun isUnshieldedContract(fleetId: String): Boolean =
-        LootDispatchManager.get().recordOfFleet(fleetId)?.unshieldedContract
-            ?: ProcurementManager.get().orderOf(fleetId)?.unshieldedContract
-            ?: TransferManager.get().orderOf(fleetId)?.unshieldedContract
-            ?: AutoTradeManager.get().agent(fleetId)?.unshieldedContract
-            ?: false
+    private fun isUnshieldedContract(fleetId: String): Boolean {
+        val activeInfo = collectActiveFleets().firstOrNull { it.fleetId == fleetId }
+        if (activeInfo != null && !activeInfo.lotsOnly) return activeInfo.unshielded
+        return AutoTradeManager.get().agent(fleetId)?.unshieldedContract ?: false
+    }
 
-    private data class ActiveFleetInfo(
+    internal enum class OwnerKind { LOTS_ONLY, AUTO_TRADE, DISPATCH, PROCUREMENT, TRANSFER }
+
+    internal data class ActiveFleetInfo(
         val fleetId: String,
         val groupId: String?,
         val carrierEpoch: String?,
         val unshielded: Boolean,
         val lotsOnly: Boolean = false,
+        val ownerKind: OwnerKind = OwnerKind.LOTS_ONLY,
+        val assignmentEpoch: Int = 0,
+        val holdsCurrentNexTask: Boolean = false,
+        val isWaiting: Boolean = false,
     )
 
     private fun collectActiveFleets(): List<ActiveFleetInfo> {
-        val byId = LinkedHashMap<String, ActiveFleetInfo>()
+        val candidates = HashMap<String, MutableList<ActiveFleetInfo>>()
+        fun add(info: ActiveFleetInfo) {
+            if (info.isWaiting) return
+            candidates.getOrPut(info.fleetId) { ArrayList() } += info
+        }
         // Include stopped fleets still holding open lots so destruction settles I* even without an agent (M02).
         for (lot in AutoTradeManager.get().lotLedger().allOpen()) {
-            if (lot.fleetId.isBlank() || lot.fleetId in byId) continue
-            byId[lot.fleetId] = ActiveFleetInfo(
-                fleetId = lot.fleetId,
-                groupId = lot.groupId ?: lot.carrierEpoch?.substringBefore('|'),
-                carrierEpoch = lot.carrierEpoch,
-                unshielded = false,
-                lotsOnly = true,
+            if (lot.fleetId.isBlank()) continue
+            add(
+                ActiveFleetInfo(
+                    fleetId = lot.fleetId,
+                    groupId = lot.groupId ?: lot.carrierEpoch?.substringBefore('|'),
+                    carrierEpoch = lot.carrierEpoch,
+                    unshielded = false,
+                    lotsOnly = true,
+                    ownerKind = OwnerKind.LOTS_ONLY,
+                ),
             )
         }
         for (a in AutoTradeManager.get().allAgents()) {
-            byId[a.fleetId] = ActiveFleetInfo(
-                a.fleetId,
-                a.carrierEpoch?.substringBefore('|'),
-                a.carrierEpoch,
-                a.unshieldedContract,
+            val fleet = Fleets.byId(a.fleetId)
+            val holds = fleet != null && NexBridge.holdsAutoTradeTask(fleet, a.orderId, a.assignmentEpoch.takeIf { it > 0 })
+            add(
+                ActiveFleetInfo(
+                    fleetId = a.fleetId,
+                    groupId = a.carrierEpoch?.substringBefore('|'),
+                    carrierEpoch = a.carrierEpoch,
+                    unshielded = a.unshieldedContract,
+                    ownerKind = OwnerKind.AUTO_TRADE,
+                    assignmentEpoch = a.assignmentEpoch,
+                    holdsCurrentNexTask = holds,
+                ),
             )
         }
         for (r in LootDispatchManager.get().activeCarrierRecords()) {
             val fid = r.fleetId ?: continue
-            byId[fid] = ActiveFleetInfo(
-                fid,
-                r.carrierEpoch?.substringBefore('|'),
-                r.carrierEpoch,
-                r.unshieldedContract,
+            val fleet = Fleets.byId(fid)
+            val holds = r.carrier == theinvisiblehand.core.dispatch.CarrierKind.COURIER ||
+                (fleet != null && NexBridge.holdsHaulTask(fleet, r.id, r.assignmentEpoch.takeIf { it > 0 }))
+            add(
+                ActiveFleetInfo(
+                    fleetId = fid,
+                    groupId = r.carrierEpoch?.substringBefore('|'),
+                    carrierEpoch = r.carrierEpoch,
+                    unshielded = r.unshieldedContract,
+                    ownerKind = OwnerKind.DISPATCH,
+                    assignmentEpoch = r.assignmentEpoch,
+                    holdsCurrentNexTask = holds,
+                ),
             )
         }
+        // Exclude WAITING_FOR_GROUP orders: they do not own the carrier or its combat-avoidance flags (M08).
         for (o in ProcurementManager.get().allOrders()) {
-            byId[o.fleetId] = ActiveFleetInfo(
-                o.fleetId,
-                o.carrierEpoch?.substringBefore('|'),
-                o.carrierEpoch,
-                o.unshieldedContract,
+            if (o.stage == theinvisiblehand.core.procurement.OrderStage.WAITING_FOR_GROUP) continue
+            val fleet = Fleets.byId(o.fleetId)
+            val holds = fleet != null && NexBridge.holdsProcurementTask(fleet, o.id, o.assignmentEpoch.takeIf { it > 0 })
+            add(
+                ActiveFleetInfo(
+                    fleetId = o.fleetId,
+                    groupId = o.carrierEpoch?.substringBefore('|'),
+                    carrierEpoch = o.carrierEpoch,
+                    unshielded = o.unshieldedContract,
+                    ownerKind = OwnerKind.PROCUREMENT,
+                    assignmentEpoch = o.assignmentEpoch,
+                    holdsCurrentNexTask = holds,
+                ),
             )
         }
         for (o in TransferManager.get().allOrders()) {
-            byId[o.fleetId] = ActiveFleetInfo(
-                o.fleetId,
-                o.carrierEpoch?.substringBefore('|'),
-                o.carrierEpoch,
-                o.unshieldedContract,
+            if (o.stage == theinvisiblehand.core.transfer.TransferStage.WAITING_FOR_GROUP) continue
+            val fleet = Fleets.byId(o.fleetId)
+            val holds = fleet != null && NexBridge.holdsTransferTask(fleet, o.id, o.assignmentEpoch.takeIf { it > 0 })
+            add(
+                ActiveFleetInfo(
+                    fleetId = o.fleetId,
+                    groupId = o.carrierEpoch?.substringBefore('|'),
+                    carrierEpoch = o.carrierEpoch,
+                    unshielded = o.unshieldedContract,
+                    ownerKind = OwnerKind.TRANSFER,
+                    assignmentEpoch = o.assignmentEpoch,
+                    holdsCurrentNexTask = holds,
+                ),
             )
         }
-        return byId.values.toList()
+        return candidates.values.mapNotNull { selectActiveOwner(it) }
     }
 
     private fun collectExpectedGoods(fleetId: String): Map<String, Float> {
@@ -593,16 +835,20 @@ class CombatReconciler private constructor() : EveryFrameScript, Serializable {
                 out.merge(TIHCombatListener.encodeKey(line.kind.name, line.id, line.data), line.quantity) { a, b -> a + b }
             }
         }
-        ProcurementManager.get().orderOf(fleetId)?.let { o ->
-            for (line in o.manifest) {
-                out.merge(TIHCombatListener.encodeKey(line.kind.name, line.id, line.data), line.quantity) { a, b -> a + b }
+        ProcurementManager.get().orderOf(fleetId)
+            ?.takeIf { it.stage != theinvisiblehand.core.procurement.OrderStage.WAITING_FOR_GROUP }
+            ?.let { o ->
+                for (line in o.manifest) {
+                    out.merge(TIHCombatListener.encodeKey(line.kind.name, line.id, line.data), line.quantity) { a, b -> a + b }
+                }
             }
-        }
-        TransferManager.get().orderOf(fleetId)?.let { o ->
-            for (line in o.manifest) {
-                out.merge(TIHCombatListener.encodeKey(line.kind.name, line.id, line.data), line.quantity) { a, b -> a + b }
+        TransferManager.get().orderOf(fleetId)
+            ?.takeIf { it.stage != theinvisiblehand.core.transfer.TransferStage.WAITING_FOR_GROUP }
+            ?.let { o ->
+                for (line in o.manifest) {
+                    out.merge(TIHCombatListener.encodeKey(line.kind.name, line.id, line.data), line.quantity) { a, b -> a + b }
+                }
             }
-        }
         return out
     }
 
@@ -628,6 +874,35 @@ class CombatReconciler private constructor() : EveryFrameScript, Serializable {
         private const val TICK_MIN_DAYS = 0.08f
         private const val TICK_MAX_DAYS = 0.15f
         private val log = Global.getLogger(CombatReconciler::class.java)
+
+        /**
+         * Selects the single active owner for one fleet, strictly ignoring WAITING_FOR_GROUP entries (M08).
+         * Prefers the record matching the live Nex task token, then highest assignment epoch among active
+         * carriers, then lots-only open holdings.
+         */
+        internal fun selectActiveOwner(candidates: List<ActiveFleetInfo>): ActiveFleetInfo? {
+            val active = candidates.filterNot { it.isWaiting }
+            if (active.isEmpty()) return null
+            return active.maxWithOrNull(
+                compareBy<ActiveFleetInfo>(
+                    { !it.lotsOnly },
+                    { it.holdsCurrentNexTask },
+                    { it.ownerKind != OwnerKind.AUTO_TRADE && it.ownerKind != OwnerKind.LOTS_ONLY },
+                    { it.assignmentEpoch },
+                ),
+            )
+        }
+
+        /** Keeps pause active across REBUILD/RESUPPLY and the follow-up ASSEMBLE task (M09). */
+        internal fun shouldStayPausedForRebuild(
+            sawRebuild: Boolean,
+            isRebuildOrResupply: Boolean,
+            isAssemble: Boolean,
+        ): Pair<Boolean, Boolean> = when {
+            isRebuildOrResupply -> true to true
+            sawRebuild && isAssemble -> true to true
+            else -> false to false
+        }
 
         fun get(): CombatReconciler {
             val data = Global.getSector().persistentData
