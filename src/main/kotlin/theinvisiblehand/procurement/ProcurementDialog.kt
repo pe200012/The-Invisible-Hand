@@ -13,6 +13,7 @@ import com.fs.starfarer.api.impl.campaign.ids.Commodities
 import com.fs.starfarer.api.ui.TooltipMakerAPI
 import com.fs.starfarer.api.util.Misc
 import org.lwjgl.input.Keyboard
+import theinvisiblehand.autotrade.AutoTradeManager
 import theinvisiblehand.config.ModSettings
 import theinvisiblehand.core.dispatch.CargoKind
 import theinvisiblehand.core.logistics.FuelRangeBlockReason
@@ -24,10 +25,11 @@ import theinvisiblehand.core.procurement.OrderStage
 import theinvisiblehand.core.procurement.PlannedRoute
 import theinvisiblehand.core.procurement.WishQueryBudget
 import theinvisiblehand.core.procurement.WishState
+import theinvisiblehand.core.procurement.WishlistRules
 import theinvisiblehand.dispatch.DispatchPricing
 import theinvisiblehand.game.CampaignClock
-import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.CommLinks
+import theinvisiblehand.game.GameMode
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.PlayerTreasury
 import theinvisiblehand.game.TravelTime
@@ -50,7 +52,7 @@ class ProcurementDialog(
 
     private enum class Option {
         GOODS, DESTINATION, CONFIRM, BACK, MENU, TO_PLAYER, TO_NEAREST, TO_PICK, CANCEL_ORDER, HANDOVER,
-        WISHES, WISH_CREATE_FROM_CART,
+        WISHES, WISH_CREATE_FROM_CART, WISH_ADD_STATIC,
     }
 
     private lateinit var dialog: InteractionDialogAPI
@@ -75,12 +77,20 @@ class ProcurementDialog(
         val kept = manager.draft(fleet.id)
         if (kept == null) dialog.textPanel.addPara(Text.get("proc.dialog.intro"))
         if (kept != null) {
-            // A day-old listing no longer shows what markets have; the cart keeps what is still on sale.
-            val stock = kept.listing?.takeIf { CampaignClock.daysSince(kept.at) < 1f } ?: Stock.scan(fleet)
+            // Actively prune unauthorized/stale snapshots before validating any cached draft or black-market table (M19).
+            if (GameMode.isExtended()) Stock.pruneAllInvalidIntel(manager.portIntel())
+            val curIntelVer = manager.portIntel().version
+            val curDigest = Stock.accessDigest(allowBlackMarkets = true)
+            val draftValid = kept.listing != null &&
+                CampaignClock.daysSince(kept.at) < 1f &&
+                kept.intelVersion == curIntelVer &&
+                kept.accessDigest == curDigest
+            val stock = if (draftValid) kept.listing!! else Stock.scan(fleet)
             allowBlackMarkets = kept.allowBlackMarkets
             val onSale = stock.catalog(allowBlackMarkets).entries.map { it.lineId }.toSet()
+            val maxById = stock.catalog(allowBlackMarkets).entries.associate { it.lineId to if (stock.catalog(allowBlackMarkets).ships.containsKey(it.lineId)) 1 else it.stock }
             listing = stock
-            cart = Cart(kept.cart.lines().filter { it.first in onSale }.toMap())
+            cart = Cart(kept.cart.lines().filter { it.first in onSale }.associate { (id, qty) -> id to minOf(qty, maxById[id] ?: 0) }.filterValues { it > 0 })
             delivery = kept.delivery
             storageMarketId = kept.storageMarketId
             replan()
@@ -116,10 +126,13 @@ class ProcurementDialog(
             }
             Option.WISHES -> showWishes()
             Option.WISH_CREATE_FROM_CART -> createWishesFromCart()
+            Option.WISH_ADD_STATIC -> openWishSpecWindow()
             Option.BACK -> {
-                // An order put together and left waits for the player's return.
+                // An order put together and left waits for the player's return, tagged with intel version & access digest (M19).
                 if (manager.orderOf(fleet.id) == null) {
-                    val draft = ProcurementDraft(CampaignClock.now(), listing, cart.copy(), allowBlackMarkets, delivery, storageMarketId)
+                    val curIntelVer = manager.portIntel().version
+                    val curDigest = Stock.accessDigest(allowBlackMarkets = true)
+                    val draft = ProcurementDraft(CampaignClock.now(), listing, cart.copy(), allowBlackMarkets, delivery, storageMarketId, curIntelVer, curDigest)
                     manager.keepDraft(fleet.id, draft)
                 }
                 back()
@@ -157,9 +170,11 @@ class ProcurementDialog(
         if (problems.isNotEmpty()) options.setEnabled(Option.CONFIRM, false)
         options.setShortcut(Option.CONFIRM, Keyboard.KEY_RETURN, false, false, false, false)
 
-        val activeCount = manager.activeWishes().size
-        val wishLabel = if (activeCount > 0) Text.format("proc.wish.option.openCount", activeCount) else Text.get("proc.wish.option.open")
-        options.addOption(wishLabel, Option.WISHES, Text.get("proc.wish.option.openTip"))
+        if (GameMode.isExtended()) {
+            val activeCount = manager.activeWishes().size
+            val wishLabel = if (activeCount > 0) Text.format("proc.wish.option.openCount", activeCount) else Text.get("proc.wish.option.open")
+            options.addOption(wishLabel, Option.WISHES, Text.get("proc.wish.option.openTip"))
+        }
 
         options.addOption(Text.get("proc.dialog.option.back"), Option.BACK)
         options.setShortcut(Option.BACK, Keyboard.KEY_ESCAPE, false, false, false, true)
@@ -171,7 +186,14 @@ class ProcurementDialog(
     }
 
     private fun openWindow() {
-        val stock = listing ?: Stock.scan(fleet).also { listing = it }
+        if (GameMode.isExtended()) Stock.pruneAllInvalidIntel(manager.portIntel())
+        val curIntelVer = manager.portIntel().version
+        val curDigest = Stock.accessDigest(allowBlackMarkets = true)
+        val stock = listing?.takeIf { it.intelVersion == curIntelVer && it.accessDigest == curDigest }
+            ?: Stock.scan(fleet).also { listing = it }
+        val activeCatalog = stock.catalog(allowBlackMarkets)
+        val onSale = activeCatalog.entries.map { it.lineId }.toSet()
+        cart = Cart(cart.lines().filter { it.first in onSale }.toMap())
         val window = ProcurementWindow(
             fleet.name, stock, Logistics.roomFor(fleet), cart, allowBlackMarkets,
             onDone = { picked, blackMarkets ->
@@ -244,6 +266,13 @@ class ProcurementDialog(
         if (r != null && r.isEmpty) out += Text.get("proc.dialog.problem.nothingPlanned")
         if (delivery == Delivery.STORAGE && Markets.byId(storageMarketId)?.let { Misc.playerHasStorageAccess(it) } != true) {
             out += Text.get("proc.dialog.problem.noStorage")
+        }
+        if (r != null && !r.isEmpty) {
+            val fee = if (delivery == Delivery.PLAYER) CommLinks.handoverQuote(fleet).fee.toFloat() else 0f
+            val freeCash = AutoTradeManager.get().currentBudgetSnapshot().freeCash
+            if (freeCash < r.goodsCost + fee) {
+                out += Text.format("proc.dialog.problem.insufficientPool", Text.credits(r.goodsCost + fee), Text.credits(freeCash))
+            }
         }
         if (delivery == Delivery.PLAYER && !cart.isEmpty()) {
             val quote = CommLinks.handoverQuote(fleet)
@@ -462,7 +491,9 @@ class ProcurementDialog(
                 Option.CANCEL_ORDER, Text.get("proc.intel.cancelConfirm"), Text.get("proc.dialog.option.cancelYes"), Text.get("proc.dialog.option.back"),
             )
         }
-        options.addOption(Text.get("proc.wish.option.open"), Option.WISHES, Text.get("proc.wish.option.openTip"))
+        if (GameMode.isExtended()) {
+            options.addOption(Text.get("proc.wish.option.open"), Option.WISHES, Text.get("proc.wish.option.openTip"))
+        }
         options.addOption(Text.get("proc.dialog.option.back"), Option.BACK)
         options.setShortcut(Option.BACK, Keyboard.KEY_ESCAPE, false, false, false, true)
     }
@@ -471,6 +502,12 @@ class ProcurementDialog(
         val text = dialog.textPanel
         val options = dialog.optionPanel
         options.clearOptions()
+        if (!GameMode.isExtended()) {
+            text.addPara(Text.get("proc.wish.disabledInNormal"), Misc.getGrayColor())
+            options.addOption(Text.get("proc.dialog.option.back"), Option.MENU)
+            options.setShortcut(Option.MENU, Keyboard.KEY_ESCAPE, false, false, false, true)
+            return
+        }
         val now = CampaignClock.now()
         val interval = ModSettings.current.procurement.wishIntervalDays
         val waitDays = manager.wishBudget().remainingDays(now, interval)
@@ -487,12 +524,13 @@ class ProcurementDialog(
                 val stateText = Text.get("proc.wish.state.${w.state.name}")
                 val priceText = if (w.maxAllInPrice > 0f) Text.credits(w.maxAllInPrice) else Text.get("proc.wish.noCap")
                 val expDays = ((w.expiresAt - now).coerceAtLeast(0L).toDouble() / WishQueryBudget.MS_PER_DAY).toFloat()
-                Text.para(text, "proc.wish.line", w.displayName, w.boughtOrCommitted, w.quantity, priceText, stateText, Counts.days(expDays))
+                Text.para(text, "proc.wish.line", w.displayName, w.boughtTotal, w.quantity, priceText, stateText, Counts.days(expDays))
                 if (w.state == WishState.ACTIVE) {
                     options.addOption(Text.format("proc.wish.option.cancel", w.displayName), WISH_CANCEL_DATA_PREFIX + w.id)
                 }
             }
         }
+        options.addOption(Text.get("proc.wish.option.addStatic"), Option.WISH_ADD_STATIC, Text.get("proc.wish.option.addStaticTip"))
         if (!cart.isEmpty()) {
             options.addOption(Text.get("proc.wish.option.createFromCart"), Option.WISH_CREATE_FROM_CART, Text.get("proc.wish.option.createFromCartTip"))
         }
@@ -500,10 +538,39 @@ class ProcurementDialog(
         options.setShortcut(Option.MENU, Keyboard.KEY_ESCAPE, false, false, false, true)
     }
 
+    private fun openWishSpecWindow() {
+        val window = WishSpecWindow(
+            specs = Stock.staticWishSpecs(),
+            defaultAllowBlackMarkets = allowBlackMarkets,
+            onPick = { spec, qty, maxPrice, maxDMods, black ->
+                val created = manager.addWish(
+                    fleetId = fleet.id,
+                    kind = spec.kind,
+                    specIdOrBaseHull = spec.specIdOrBaseHull,
+                    data = spec.data,
+                    displayName = spec.name,
+                    maxDMods = if (spec.kind == null) maxDMods else -1,
+                    quantity = if (spec.kind == null) 1 else qty,
+                    maxAllInPrice = maxPrice,
+                    allowBlackMarkets = black,
+                    delivery = delivery,
+                    storageMarketId = storageMarketId,
+                )
+                if (created != null) {
+                    Text.para(dialog.textPanel, "proc.wish.staticAdded", created.displayName, created.quantity)
+                }
+            },
+            onClose = { showWishes() },
+        )
+        dialog.showCustomDialog(window.width, window.height, window)
+    }
+
     private fun createWishesFromCart() {
+        if (!GameMode.isExtended()) return showWishes()
         val stock = listing?.catalog(allowBlackMarkets) ?: return showWishes()
         val tolerance = ModSettings.current.procurement.priceTolerance
         var created = 0
+        var skippedCommodities = 0
         for ((lineId, qty) in cart.lines()) {
             val goods = stock.goods[lineId]
             val ship = stock.ships[lineId]
@@ -511,7 +578,11 @@ class ProcurementDialog(
             val cap = if (unitPrice > 0f) unitPrice * (1f + tolerance) else 0f
             when {
                 goods != null -> {
-                    manager.addWish(
+                    if (!WishlistRules.isWishKindAllowed(goods.key.kind)) {
+                        skippedCommodities++
+                        continue
+                    }
+                    val wish = manager.addWish(
                         fleetId = fleet.id,
                         kind = goods.key.kind,
                         specIdOrBaseHull = goods.key.id,
@@ -524,10 +595,10 @@ class ProcurementDialog(
                         delivery = delivery,
                         storageMarketId = storageMarketId,
                     )
-                    created++
+                    if (wish != null) created++
                 }
                 ship != null -> {
-                    manager.addWish(
+                    val wish = manager.addWish(
                         fleetId = fleet.id,
                         kind = null,
                         specIdOrBaseHull = ship.baseHullId,
@@ -540,11 +611,12 @@ class ProcurementDialog(
                         delivery = delivery,
                         storageMarketId = storageMarketId,
                     )
-                    created++
+                    if (wish != null) created++
                 }
             }
         }
         if (created > 0) Text.para(dialog.textPanel, "proc.wish.created", created)
+        if (skippedCommodities > 0) Text.para(dialog.textPanel, "proc.wish.skippedCommodities", skippedCommodities)
         showWishes()
     }
 

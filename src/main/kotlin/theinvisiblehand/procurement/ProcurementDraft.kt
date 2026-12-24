@@ -11,4 +11,8 @@ internal class ProcurementDraft(
     val allowBlackMarkets: Boolean,
     val delivery: Delivery,
     val storageMarketId: String?,
+    /** PortIntelStore version when this draft was captured (M19). */
+    val intelVersion: Int = 0,
+    /** Live permission digest when this draft was captured (M19). */
+    val accessDigest: String = "",
 )

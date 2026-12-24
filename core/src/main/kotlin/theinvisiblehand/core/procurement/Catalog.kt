@@ -14,15 +14,52 @@ class CatalogEntry(
     val tab: CatalogTab,
     val name: String,
     val searchText: String,
-    /** The lowest legal price, or the lowest black-market price if that is the only source. */
+    /** The lowest visible price across all currently enabled channels. */
     val unitPrice: Float,
     val stock: Int,
     val markets: Int,
     /** Days from the task group to the nearest market selling it. */
     val days: Float,
+    /** Units observed fresh (or live) across currently enabled channels (m05). */
+    val freshStock: Int = stock,
+    /** Units observed solely in stale intel snapshots (m05). */
+    val staleStock: Int = 0,
+    /** Observation timestamp of the cheapest offer contributing [unitPrice]; -1 for live reads (m05). */
+    val priceSeenAt: Long = -1L,
+    /** True when [unitPrice] comes from a stale intel snapshot (m05). */
+    val priceStale: Boolean = false,
+    /** True when [unitPrice] comes from a black-market offer (m05). */
+    val priceBlackMarket: Boolean = false,
+    val priceMarketId: String? = null,
+    val priceMarketName: String? = null,
+)
+
+data class OfferSummary(
+    val totalStock: Int,
+    val freshStock: Int,
+    val staleStock: Int,
+    val markets: Int,
+    val minDays: Float,
+    val bestOffer: Offer,
 )
 
 object Catalog {
+    /** Recomputes aggregate stock (fresh vs stale) and lowest-price offer metadata across [offers] (m05). */
+    fun summarizeOffers(offers: List<Offer>, daysTo: Map<String, Float>): OfferSummary? {
+        if (offers.isEmpty()) return null
+        val freshStock = offers.filter { !it.stale }.sumOf { it.available }
+        val staleStock = offers.filter { it.stale }.sumOf { it.available }
+        val best = offers.minWith(compareBy<Offer>({ it.unitPrice }, { it.stale }, { it.blackMarket }))
+        return OfferSummary(
+            totalStock = freshStock + staleStock,
+            freshStock = freshStock,
+            staleStock = staleStock,
+            markets = offers.map { it.marketId }.distinct().size,
+            minDays = offers.minOf { daysTo[it.marketId] ?: Float.MAX_VALUE },
+            bestOffer = best,
+        )
+    }
+
     fun tokens(query: String): List<String> = query.lowercase().split(WHITESPACE).filter { it.isNotEmpty() }
 
     /** Every word of the query appears in the entry's search text. */

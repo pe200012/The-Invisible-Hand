@@ -38,10 +38,16 @@ class ProcurementWish(
     val expiresAt: Long,
 ) : Serializable {
     var boughtOrCommitted: Int = 0
+    /** Monotonic total of units actually purchased by settled sub-orders. */
+    var boughtTotal: Int = 0
+    /** Units currently reserved by an in-flight sub-order. */
+    var committedInFlight: Int = 0
+    /** IDs of sub-orders already settled against this wish (ensures idempotence across reloads). */
+    var settledOrderIds: HashSet<String> = HashSet()
     var activeOrderId: String? = null
     var state: WishState = WishState.ACTIVE
 
-    val remaining: Int get() = (quantity - boughtOrCommitted).coerceAtLeast(0)
+    val remaining: Int get() = (quantity - boughtTotal - committedInFlight).coerceAtLeast(0)
 
     val isShip: Boolean get() = kind == null
 
@@ -59,7 +65,8 @@ class ProcurementWish(
         if (state != WishState.ACTIVE || units <= 0) return 0
         val taken = minOf(units, remaining)
         if (taken <= 0) return 0
-        boughtOrCommitted += taken
+        committedInFlight += taken
+        boughtOrCommitted = boughtTotal + committedInFlight
         activeOrderId = orderId
         if (boughtOrCommitted >= quantity) {
             state = WishState.COMPLETED
@@ -68,22 +75,28 @@ class ProcurementWish(
     }
 
     /**
-     * Releases unbought units when a spawned sub-order ends short (sold out, unaffordable, etc.).
-     * Never undoes already-bought units and never cancels an active sub-order.
+     * Idempotently settles [orderId]: records [bought] monotonically into [boughtTotal] and releases
+     * ONLY this order's own [reserved] share from [committedInFlight]. Never deducts shortfall against
+     * previously completed batches (C03).
      */
-    fun settleSubOrder(orderId: String, bought: Int, reserved: Int, now: Long) {
+    fun settleSubOrder(orderId: String, bought: Int, reserved: Int, now: Long): Boolean {
+        if (orderId in settledOrderIds) return false
+        settledOrderIds += orderId
         if (activeOrderId == orderId) activeOrderId = null
-        val unbought = (reserved - bought).coerceAtLeast(0)
-        if (unbought > 0) {
-            boughtOrCommitted = (boughtOrCommitted - unbought).coerceAtLeast(0)
-        }
+        val safeReserved = reserved.coerceAtLeast(0)
+        val releasedReserve = safeReserved.coerceAtMost(committedInFlight)
+        committedInFlight = (committedInFlight - releasedReserve).coerceAtLeast(0)
+        val safeBought = bought.coerceAtLeast(0)
+        boughtTotal += safeBought
+        boughtOrCommitted = boughtTotal + committedInFlight
         when {
-            boughtOrCommitted >= quantity -> state = WishState.COMPLETED
+            boughtTotal >= quantity || boughtOrCommitted >= quantity -> state = WishState.COMPLETED
             state == WishState.COMPLETED && boughtOrCommitted < quantity -> {
                 state = if (isExpired(now)) WishState.EXPIRED else WishState.ACTIVE
             }
             state == WishState.ACTIVE && isExpired(now) -> state = WishState.EXPIRED
         }
+        return true
     }
 
     /**
@@ -111,7 +124,18 @@ class ProcurementWish(
     @Suppress("SENSELESS_COMPARISON")
     private fun readResolve(): Any {
         if (state == null) state = WishState.ACTIVE
+        if (settledOrderIds == null) settledOrderIds = HashSet()
         if (boughtOrCommitted < 0) boughtOrCommitted = 0
+        if (boughtTotal < 0) boughtTotal = 0
+        if (committedInFlight < 0) committedInFlight = 0
+        if (boughtTotal == 0 && committedInFlight == 0 && boughtOrCommitted > 0) {
+            if (activeOrderId != null) {
+                committedInFlight = boughtOrCommitted
+            } else {
+                boughtTotal = boughtOrCommitted
+            }
+        }
+        boughtOrCommitted = boughtTotal + committedInFlight
         if (boughtOrCommitted >= quantity && state == WishState.ACTIVE) state = WishState.COMPLETED
         return this
     }
@@ -182,6 +206,9 @@ class WishQueryBudget : Serializable {
 }
 
 object WishlistRules {
+    /** Rejects bulk commodities since rare-item snapshots never capture them (M22). */
+    fun isWishKindAllowed(kind: CargoKind?): Boolean = kind != CargoKind.COMMODITY
+
     /** Selects the cheapest matching quote (preferring legal over black market), excluding locked ship member IDs. */
     fun pickBestMatch(
         wish: ProcurementWish,

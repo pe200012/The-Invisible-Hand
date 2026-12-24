@@ -13,6 +13,12 @@ data class Offer(
     val blackMarket: Boolean = false,
     val replacement: Boolean = false,
     val exclusiveId: String? = null,
+    /** Snapshot timestamp (ms) when read from intel; -1 for live reads (m05). */
+    val seenAt: Long = -1L,
+    /** True when this offer came from an intel snapshot older than the freshness limit (m05). */
+    val stale: Boolean = false,
+    val intelSource: IntelSource? = null,
+    val marketName: String? = null,
 )
 
 /**

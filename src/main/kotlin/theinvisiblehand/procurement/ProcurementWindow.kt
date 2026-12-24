@@ -25,6 +25,7 @@ import theinvisiblehand.core.procurement.CatalogTab
 import theinvisiblehand.core.procurement.ChannelSnapshot
 import theinvisiblehand.dispatch.DispatchText
 import theinvisiblehand.game.CampaignClock
+import theinvisiblehand.game.GameMode
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.PlayerTreasury
 import theinvisiblehand.text.Text
@@ -159,10 +160,13 @@ class ProcurementWindow(
             }
         }, TooltipLocation.BELOW)
         searchButtons += PolledButton(toggle, switch = true) {
+            if (GameMode.isExtended()) Stock.pruneAllInvalidIntel(ProcurementManager.get().portIntel())
             allowBlackMarkets = toggle.isChecked
+            // Always recompute entries, lowest prices and cart validity after toggling channels or access drift (M19/m05).
             entriesById = entries.associateBy { it.lineId }
-            if (!allowBlackMarkets) {
-                for ((id, quantity) in cart.lines()) cart.set(id, quantity, entriesById[id]?.stock ?: 0)
+            for ((id, quantity) in cart.lines()) {
+                val max = entriesById[id]?.let { if (stock.ships.containsKey(id)) 1 else it.stock } ?: 0
+                cart.set(id, quantity, max)
             }
             applySearch()
             buildCart()
@@ -252,6 +256,16 @@ class ProcurementWindow(
         icon.setForceProcessInput(true) // or the game's own hover card never shows
         if (ship != null && ship.member != null) {
             icon.addShipList(1, 1, ICON_SIZE, Misc.getBasePlayerColor(), listOf(ship.member), 0f)
+        } else if (ship != null) {
+            // Extended Mode snapshot DTO: render static hull sprite without touching live mothballed ships (M18).
+            val sprite = ship.spriteName
+                ?: runCatching { Global.getSettings().getHullSpec(ship.hullId.ifBlank { ship.baseHullId })?.spriteName }.getOrNull()
+            if (!sprite.isNullOrBlank()) {
+                val (w, h) = fit(sprite, ICON_SIZE - 4f)
+                icon.addImage(sprite, w, h, (ROW_HEIGHT - h) / 2f)
+                icon.prev.position.inTL((ICON_SIZE - w) / 2f, (ROW_HEIGHT - h) / 2f)
+                icon.addTooltipToPrevious(SnapshotShipTooltip(ship), TooltipLocation.RIGHT)
+            }
         } else if (goods != null) {
             val stack = goods.sample.stacksCopy.firstOrNull()
             val sprite = stack?.let { ItemTooltip.spriteOf(it) }
@@ -274,6 +288,13 @@ class ProcurementWindow(
             } else {
                 Text.format("proc.window.shipDetailPristine", ship.marketName, Counts.days(entry.days))
             }
+            entry.staleStock > 0 -> Text.format(
+                "proc.window.goodsDetailSplit",
+                Misc.getWithDGS(entry.freshStock.toFloat()),
+                Misc.getWithDGS(entry.staleStock.toFloat()),
+                Counts.markets(entry.markets),
+                Counts.days(entry.days),
+            )
             else -> Text.format("proc.window.goodsDetail", Misc.getWithDGS(entry.stock.toFloat()), Counts.markets(entry.markets), Counts.days(entry.days))
         }
         val source = when {
@@ -281,12 +302,20 @@ class ProcurementWindow(
             goods != null && goods.offers.all { it.blackMarket } -> Text.format("proc.window.blackOnly", detail)
             else -> detail
         }
-        val intelSeenAt = ship?.seenAt ?: goods?.seenAt ?: -1L
-        val intelStale = ship?.stale ?: goods?.stale ?: false
-        val lineText = if (intelSeenAt >= 0L) {
-            val age = Counts.days(((CampaignClock.now() - intelSeenAt).coerceAtLeast(0L).toDouble() / ChannelSnapshot.MS_PER_DAY).toFloat())
-            val tag = if (intelStale) Text.format("proc.intel.stale", age) else Text.format("proc.intel.seenAgo", age)
+        // Attribute the displayed lowest price explicitly to its backing offer's market and freshness (m05).
+        val lineText = if (entry.priceSeenAt >= 0L) {
+            val age = Counts.days(((CampaignClock.now() - entry.priceSeenAt).coerceAtLeast(0L).toDouble() / ChannelSnapshot.MS_PER_DAY).toFloat())
+            val fromBase = entry.priceMarketName ?: entry.priceMarketId ?: "?"
+            val fromLabel = if (entry.priceBlackMarket && ship == null) Text.format("proc.blackMarket", fromBase) else fromBase
+            val tag = if (entry.priceStale) {
+                Text.format("proc.window.priceSourceStale", fromLabel, age)
+            } else {
+                Text.format("proc.window.priceSourceFresh", fromLabel, age)
+            }
             Text.format("proc.window.intelSuffix", source, tag)
+        } else if (entry.priceBlackMarket && goods != null && !goods.offers.all { it.blackMarket }) {
+            val fromLabel = Text.format("proc.blackMarket", entry.priceMarketName ?: entry.priceMarketId ?: "?")
+            Text.format("proc.window.intelSuffix", source, Text.format("proc.window.priceSource", fromLabel))
         } else {
             source
         }
@@ -329,23 +358,56 @@ class ProcurementWindow(
 
     private fun maxUnits(entry: CatalogEntry): Int = if (stock.ships.containsKey(entry.lineId)) 1 else entry.stock
 
-    /** Which markets sell the goods, cheapest first. */
+    /** Static hover card for snapshotted Extended Mode ships without touching live fleet members (M18). */
+    private inner class SnapshotShipTooltip(private val ship: ShipListing) : TooltipCreator {
+        override fun isTooltipExpandable(tooltipParam: Any?): Boolean = false
+
+        override fun getTooltipWidth(tooltipParam: Any?): Float = 360f
+
+        override fun createTooltip(tooltip: TooltipMakerAPI, expanded: Boolean, tooltipParam: Any?) {
+            tooltip.addPara(ship.name, Misc.getHighlightColor(), 0f)
+            Text.para(
+                tooltip, 3f, "proc.window.shipSnapMeta",
+                ship.hullId.ifBlank { ship.baseHullId },
+                ship.dMods,
+                Misc.getRoundedValueMaxOneAfterDecimal(ship.fuelPerLy),
+            )
+            tooltip.addPara(Text.get("proc.window.shipSnapTooltip"), Misc.getGrayColor(), 4f)
+            if (ship.seenAt >= 0L) {
+                val age = Counts.days(((CampaignClock.now() - ship.seenAt).coerceAtLeast(0L).toDouble() / ChannelSnapshot.MS_PER_DAY).toFloat())
+                val tag = if (ship.stale) Text.format("proc.intel.stale", age) else Text.format("proc.intel.seenAgo", age)
+                tooltip.addPara(tag, Misc.getGrayColor(), 2f)
+            }
+        }
+    }
+
+    /** Which markets sell the goods, cheapest first, with per-offer freshness tags (m05). */
     private inner class MarketsTooltip(private val goods: GoodsListing) : TooltipCreator {
         override fun isTooltipExpandable(tooltipParam: Any?): Boolean = false
 
-        override fun getTooltipWidth(tooltipParam: Any?): Float = 420f
+        override fun getTooltipWidth(tooltipParam: Any?): Float = 450f
 
         override fun createTooltip(tooltip: TooltipMakerAPI, expanded: Boolean, tooltipParam: Any?) {
             tooltip.addPara(Text.get("proc.window.marketsTitle"), Misc.getHighlightColor(), 0f)
+            val now = CampaignClock.now()
             val byMarket = goods.offers
-                .groupBy { it.marketId to it.blackMarket }
-                .map { (seller, offers) -> Triple(seller, offers.sumOf { it.available }, offers.minOf { it.unitPrice }) }
-                .sortedBy { it.third }
-            for ((seller, units, price) in byMarket.take(MARKETS_IN_TOOLTIP)) {
-                val (id, black) = seller
-                val name = Markets.byId(id)?.name ?: id
+                .groupBy { Triple(it.marketId, it.blackMarket, it.stale) }
+                .map { (seller, offers) ->
+                    val best = offers.minBy { it.unitPrice }
+                    Triple(seller, offers.sumOf { it.available }, best)
+                }
+                .sortedBy { it.third.unitPrice }
+            for ((seller, units, best) in byMarket.take(MARKETS_IN_TOOLTIP)) {
+                val (id, black, stale) = seller
+                val name = best.marketName ?: Markets.byId(id)?.name ?: id
                 val label = if (black) Text.format("proc.blackMarket", name) else name
-                Text.para(tooltip, 3f, "proc.window.marketLine", label, Misc.getWithDGS(units.toFloat()), Text.credits(price), Counts.days(stock.daysTo[id] ?: 0f))
+                if (best.seenAt >= 0L) {
+                    val age = Counts.days(((now - best.seenAt).coerceAtLeast(0L).toDouble() / ChannelSnapshot.MS_PER_DAY).toFloat())
+                    val tag = if (stale) Text.format("proc.intel.stale", age) else Text.format("proc.intel.seenAgo", age)
+                    Text.para(tooltip, 3f, "proc.window.marketLineIntel", label, Misc.getWithDGS(units.toFloat()), Text.credits(best.unitPrice), Counts.days(stock.daysTo[id] ?: 0f), tag)
+                } else {
+                    Text.para(tooltip, 3f, "proc.window.marketLine", label, Misc.getWithDGS(units.toFloat()), Text.credits(best.unitPrice), Counts.days(stock.daysTo[id] ?: 0f))
+                }
             }
             if (byMarket.size > MARKETS_IN_TOOLTIP) Text.para(tooltip, 3f, "proc.window.marketsMore", byMarket.size - MARKETS_IN_TOOLTIP)
         }

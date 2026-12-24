@@ -90,12 +90,38 @@ class OrderLine(
     /** Why [dropped] units were given up on; the latest reason when there were several. */
     var shortfall: Shortfall? = null
 
+    /** Hard all-in unit price cap from a wish; when > 0, priceTolerance MUST NOT be added (M21). */
+    var hardMaxUnitPrice: Float = 0f
+
+    /** True when [maxDMods] enforces a hard upper bound on replacement ships (M21; avoids XStream 0 default). */
+    var hasMaxDModsLimit: Boolean = false
+
+    /** Maximum allowed d-mods for ship lines when [hasMaxDModsLimit] is true. */
+    var maxDMods: Int = -1
+
+    /** Hard cap on total bought units for a wish sub-order; when > 0, overrides [wanted] during replanning (C03). */
+    var maxBuyQty: Int = 0
+
     val isShip: Boolean get() = kind == null
 
     val key: CargoKey? get() = kind?.let { CargoKey(it, itemId, data) }
 
-    /** Units still to buy. */
-    val open: Int get() = (wanted - bought - dropped).coerceAtLeast(0)
+    /** Units still to buy, clamped to [maxBuyQty] when set by a wish reservation (C03). */
+    val open: Int
+        get() {
+            val cap = if (maxBuyQty > 0) minOf(wanted, maxBuyQty) else wanted
+            return (cap - bought - dropped).coerceAtLeast(0)
+        }
+
+    /** Effective maximum all-in unit price; never applies [tolerance] on top of [hardMaxUnitPrice] (M21). */
+    fun effectiveUnitPriceLimit(tolerance: Float): Float = when {
+        hardMaxUnitPrice > 0f -> hardMaxUnitPrice
+        quotedUnitPrice > 0f -> quotedUnitPrice * (1f + tolerance)
+        else -> Float.MAX_VALUE
+    }
+
+    /** Returns true when a ship with [dMods] satisfies this line's hard d-mod ceiling (M21). */
+    fun allowsShipDMods(dMods: Int): Boolean = !hasMaxDModsLimit || maxDMods < 0 || dMods <= maxDMods
 
     /** The ship picked was sold: [memberId] at [marketId], a ship of the same base hull, is bought instead. */
     fun replaceShip(memberId: String, marketId: String, fuelPerLy: Float, name: String) {
@@ -246,9 +272,48 @@ class ProcurementOrder(
     /** Remote player-handover fee deferred because the fleet was fleeing, in battle or frozen when placed (M07). */
     var pendingHandoverFee: Long = 0L
 
+    /** Owning wishlist entry ID when this order was spawned by a wish (C03). */
+    var wishId: String? = null
+
+    /** Exact quantity reserved on [wishId] for this sub-order; bounds execution and settlement (C03). */
+    var wishReservedQty: Int = 0
+
+    /** True once this sub-order has been settled against its owning wish (C03). */
+    var wishSettled: Boolean = false
+
     fun line(id: String): OrderLine? = lines.firstOrNull { it.id == id }
 
     fun hasOpenLines(): Boolean = lines.any { it.open > 0 }
+
+    /** Unspent goods credits still committed by this order (plus any deferred handover fee) for unified budget checks (M21). */
+    fun unspentGoodsCommitment(): Long {
+        if (stage != OrderStage.WAITING_FOR_GROUP && stage != OrderStage.BUYING) return 0L
+        val plannedByLine = stops.flatMap { it.purchases }.groupBy { it.lineId }
+        var total = 0.0
+        for (line in lines) {
+            val left = line.open
+            if (left <= 0) continue
+            val planned = plannedByLine[line.id]
+            if (!planned.isNullOrEmpty()) {
+                var remaining = left
+                for (p in planned) {
+                    if (remaining <= 0) break
+                    val take = minOf(remaining, p.quantity.coerceAtLeast(0))
+                    val unitCap = if (line.hardMaxUnitPrice > 0f) minOf(p.unitPrice, line.hardMaxUnitPrice) else p.unitPrice
+                    total += take * unitCap.coerceAtLeast(0f).toDouble()
+                    remaining -= take
+                }
+                if (remaining > 0) {
+                    val estUnit = if (line.hardMaxUnitPrice > 0f) line.hardMaxUnitPrice else line.quotedUnitPrice
+                    total += remaining * estUnit.coerceAtLeast(0f).toDouble()
+                }
+            } else {
+                val estUnit = if (line.hardMaxUnitPrice > 0f) line.hardMaxUnitPrice else line.quotedUnitPrice
+                total += left * estUnit.coerceAtLeast(0f).toDouble()
+            }
+        }
+        return Math.round(total).coerceAtLeast(0L) + pendingHandoverFee.coerceAtLeast(0L)
+    }
 
     /** Adds a purchase of [quantity] units of [line] and the goods to the manifest. */
     fun recordPurchase(line: OrderLine, quantity: Int, cost: Float, marketName: String, now: Long, blackMarket: Boolean = false) {
@@ -290,6 +355,7 @@ class ProcurementOrder(
         if (handoverFeePaid < 0L) handoverFeePaid = 0L
         if (pendingHandoverFee < 0L) pendingHandoverFee = 0L
         if (intentVersion < 0) intentVersion = 0
+        if (wishReservedQty < 0) wishReservedQty = 0
         if (pursuitDeadlineAt == 0L) pursuitDeadlineAt = NEVER
         if (followStartedAt == 0L) followStartedAt = NEVER
         if (followDeadlineAt == 0L) followDeadlineAt = NEVER

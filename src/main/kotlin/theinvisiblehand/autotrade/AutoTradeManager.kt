@@ -27,6 +27,8 @@ import theinvisiblehand.core.logistics.DutyMode
 import theinvisiblehand.core.logistics.FleetDutyRules
 import theinvisiblehand.core.time.NEVER
 import theinvisiblehand.dispatch.LootDispatchManager
+import theinvisiblehand.procurement.ProcurementManager
+import theinvisiblehand.core.trade.BudgetSnapshot
 import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.CombatReconciler
 import theinvisiblehand.game.Economy
@@ -205,6 +207,7 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
             fleetName = { intels[it]?.fleetName },
             lotLedgerProvider = { lotLedger },
             reserveFloorProvider = { reserveFloorCredits() },
+            hardCommitmentsProvider = { ProcurementManager.get().hardCommitmentsCredits() },
             carrierEpochProvider = { agents[it]?.carrierEpoch },
             groupIdProvider = { id ->
                 agents[id]?.carrierEpoch?.substringBefore('|')
@@ -226,6 +229,9 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
     fun agent(fleetId: String): AutoTradeAgent? = agents[fleetId]
 
     fun allAgents(): Collection<AutoTradeAgent> = agents.values
+
+    /** Unified spendable cash snapshot shared by auto-trade and procurement orders (M21). */
+    fun currentBudgetSnapshot(): BudgetSnapshot = runtime().ledger.budgetSnapshot(agents.values)
 
     fun isTrading(fleetId: String): Boolean = fleetId in agents
 
