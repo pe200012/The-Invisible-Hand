@@ -16,6 +16,52 @@ import theinvisiblehand.procurement.CodexVisibility
 class IceFireFeedbackGameTest {
 
     @Test
+    fun `uninitialized Codex hides gated items but keeps ordinary catalog entries`() {
+        assertFalse(CodexVisibility.lockedOrPending(null, emptySet()))
+        assertTrue(CodexVisibility.lockedOrPending(null, setOf("codex_unlockable")))
+        assertTrue(CodexVisibility.lockedOrPending(null, setOf("codex_require_related")))
+        assertFalse(CodexVisibility.lockedOrPending(false, setOf("codex_unlockable")))
+        assertTrue(CodexVisibility.lockedOrPending(true, emptySet()))
+    }
+
+    @Test
+    fun `direct handover requires full premium before touching cargo and refunds only failed handoffs`() {
+        var wallet = 108L
+        var attempts = 0
+        fun book(cost: Long, success: Boolean) = LootDispatchManager.withDirectPremium(
+            cost,
+            withdraw = { if (it > wallet) false else { wallet -= it; true } },
+            refund = { wallet += it },
+            handoff = {
+                attempts++
+                assertEquals(108L - cost, wallet)
+                success
+            },
+        )
+        assertFalse(book(109, true))
+        assertEquals(0, attempts)
+        assertFalse(book(108, false))
+        assertEquals(108L, wallet)
+        assertTrue(book(0, true))
+        assertEquals(108L, wallet)
+        assertTrue(book(108, true))
+        assertEquals(0L, wallet)
+        assertEquals(3, attempts)
+    }
+
+    @Test
+    fun `a stale queued arrival callback invalidates a passive hold`() {
+        assertEquals(
+            Fleets.GoToAction.RESET,
+            Fleets.decideGoToAction(
+                com.fs.starfarer.api.campaign.FleetAssignment.ORBIT_PASSIVE,
+                sameTarget = true, hasCompletionScript = false, hasTrailingOrbitHold = false,
+                hasUnexpectedQueued = true, withinHoldDistance = true,
+            ),
+        )
+    }
+
+    @Test
     fun `CodexVisibility hides locked or hidden entries unless player already knows them`() {
         assertTrue(CodexVisibility.isEntryAllowed(codexLocked = false, hiddenInCodex = false, playerKnows = false))
         assertFalse(CodexVisibility.isEntryAllowed(codexLocked = true, hiddenInCodex = false, playerKnows = false))

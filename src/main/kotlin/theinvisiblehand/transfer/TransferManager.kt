@@ -54,7 +54,6 @@ import theinvisiblehand.game.Economy
 import theinvisiblehand.game.FleetDutyPolicy
 import theinvisiblehand.game.FleetEscort
 import theinvisiblehand.game.Fleets
-import theinvisiblehand.game.GameMode
 import theinvisiblehand.game.TradeOrigin
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.NexBridge
@@ -1216,6 +1215,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
             insuredValue = insuredValue,
             cargoSpace = space,
             alreadyPaid = order.insurancePaid,
+            unshielded = order.unshieldedContract,
             label = "transfer:${order.id}",
         )
         if (delta > 0L) order.insurancePaid += delta

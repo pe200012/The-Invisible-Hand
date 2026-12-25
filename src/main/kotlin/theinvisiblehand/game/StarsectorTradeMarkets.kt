@@ -173,7 +173,7 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
         Markets.byId(marketId)?.hasCondition(Conditions.BLOCKADED) == true
 
     override fun chargeInsurance(fleet: TradeFleet, amount: Long): Boolean {
-        if (BalancePolicy.unshieldedFleets() || amount <= 0L) return true
+        if (amount <= 0L) return true
         val ok = PlayerTreasury.withdrawCredits(amount)
         if (!ok) {
             log.warn("Insurance surcharge skipped (insufficient credits) for ${fleet.name}[${fleet.id}] amount=$amount")

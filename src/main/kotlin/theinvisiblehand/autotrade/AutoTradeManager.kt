@@ -35,7 +35,6 @@ import theinvisiblehand.game.CombatReconciler
 import theinvisiblehand.game.Economy
 import theinvisiblehand.game.FleetDutyPolicy
 import theinvisiblehand.game.Fleets
-import theinvisiblehand.game.GameMode
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.NexBridge
 import theinvisiblehand.game.StarsectorTradeFleet
@@ -112,6 +111,7 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
 
     fun onSettingsChanged() {
         budgetFloorDirty = true
+        TradeReport.recomputeOperatingFee()
     }
 
     /**
@@ -237,12 +237,12 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
     fun isTrading(fleetId: String): Boolean = fleetId in agents
 
     private fun dutyModeFor(agent: AutoTradeAgent): DutyMode {
-        val protectedLeg = agent.phase == AgentPhase.TO_DEST && agent.leg != null && !agent.unshieldedContract
+        val loaded = agent.phase == AgentPhase.TO_DEST && agent.leg != null
         val unshielded = FleetDutyRules.contractUnshielded(
             extendedMode = BalancePolicy.unshieldedFleets(),
             insurancePaid = agent.leg?.insurancePaid ?: 0L,
             existingUnshielded = agent.unshieldedContract,
-            hasActiveProtectedLeg = protectedLeg,
+            hasActiveProtectedLeg = loaded,
         )
         return if (unshielded) DutyMode.UNSHIELDED else DutyMode.SHIELDED
     }

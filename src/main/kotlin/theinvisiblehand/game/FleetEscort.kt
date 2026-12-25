@@ -16,7 +16,7 @@ import theinvisiblehand.core.trade.RouteInsurance
 
 /**
  * Shared normal-mode escort DP, cargo valuation and route-insurance helpers.
- * Never charges insurance in Extended Mode (real off-screen encounters apply instead).
+ * Existing orders keep their protection terms across settings changes.
  */
 object FleetEscort {
     private val log = Global.getLogger(FleetEscort::class.java)
@@ -93,6 +93,7 @@ object FleetEscort {
         market != null && (market.hasCondition(Conditions.BLOCKADED) || faction.isHostileTo(market.faction))
 
     /** Pure positive-delta quote helper shared by automatic charging and manual redirect previews. */
+    @JvmOverloads
     fun quoteIncremental(
         fleet: CampaignFleetAPI?,
         destEntity: SectorEntityToken?,
@@ -101,8 +102,9 @@ object FleetEscort {
         insuredValue: Double,
         cargoSpace: Float,
         alreadyPaid: Long,
+        unshielded: Boolean = BalancePolicy.unshieldedFleets(),
     ): Long {
-        if (fleet == null || destEntity == null || BalancePolicy.unshieldedFleets()) return 0L
+        if (fleet == null || destEntity == null || unshielded) return 0L
         if (!insuredValue.isFinite() || insuredValue <= 0.0 || !cargoSpace.isFinite() || cargoSpace <= 0f) return 0L
         if (fleet.containingLocation != null && fleet.containingLocation === destEntity.containingLocation &&
             Misc.getDistance(fleet.location, destEntity.location) <= destEntity.radius + ModSettings.current.behavior.arrivalDistance * 3f
@@ -123,12 +125,7 @@ object FleetEscort {
         return RouteInsurance.incrementalPremium(detail.premium, alreadyPaid)
     }
 
-    /**
-     * Quotes and withdraws only the positive normal-mode surcharge above [alreadyPaid].
-     * Always returns `0L` in Extended Mode, for empty loads, or for same-port legs (`ly <= 0`).
-     * When [allowUnpaidEscape] is true (emergency reroute/stop-loss), insufficient funds logs a
-     * warning and returns `0L` instead of blocking escape.
-     */
+    /** A defensive reroute may proceed even if the surcharge cannot be paid. */
     fun chargeIncremental(
         fleet: CampaignFleetAPI?,
         destMarket: MarketAPI?,
@@ -136,6 +133,7 @@ object FleetEscort {
         cargoSpace: Float,
         alreadyPaid: Long,
         label: String,
+        unshielded: Boolean = BalancePolicy.unshieldedFleets(),
     ): Long = chargeIncrementalAt(
         fleet = fleet,
         destEntity = destMarket?.primaryEntity,
@@ -146,8 +144,10 @@ object FleetEscort {
         cargoSpace = cargoSpace,
         alreadyPaid = alreadyPaid,
         label = label,
+        unshielded = unshielded,
     )
 
+    @JvmOverloads
     fun chargeIncrementalAt(
         fleet: CampaignFleetAPI?,
         destEntity: SectorEntityToken?,
@@ -158,8 +158,9 @@ object FleetEscort {
         cargoSpace: Float,
         alreadyPaid: Long,
         label: String,
+        unshielded: Boolean = BalancePolicy.unshieldedFleets(),
     ): Long {
-        val delta = quoteIncremental(fleet, destEntity, disrupted, knownHostileThreat, insuredValue, cargoSpace, alreadyPaid)
+        val delta = quoteIncremental(fleet, destEntity, disrupted, knownHostileThreat, insuredValue, cargoSpace, alreadyPaid, unshielded)
         if (delta <= 0L || fleet == null) return 0L
         return if (PlayerTreasury.withdrawCredits(delta)) {
             log.info(

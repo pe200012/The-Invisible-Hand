@@ -72,10 +72,9 @@ object FleetDutyRules {
         existingUnshielded: Boolean,
         hasActiveProtectedLeg: Boolean,
     ): Boolean {
-        if (!extendedMode) return false
         if (insurancePaid > 0L) return false
-        if (hasActiveProtectedLeg && !existingUnshielded) return false
-        return true
+        // The contract is fixed at loading, including a zero-premium or unshielded leg.
+        return if (hasActiveProtectedLeg) existingUnshielded else extendedMode
     }
 
     /** Four managers never overwrite assignments while a fleet is fleeing or actively engaged in battle. */

@@ -29,12 +29,10 @@ import theinvisiblehand.core.dispatch.DispatchMenuState
 import theinvisiblehand.core.dispatch.DispatchMode
 import theinvisiblehand.core.dispatch.DispatchRules
 import theinvisiblehand.core.dispatch.MarketChoice
-import theinvisiblehand.game.BalancePolicy
 import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.CombatReconciler
 import theinvisiblehand.game.CommLinks
-import theinvisiblehand.game.FleetEscort
 import theinvisiblehand.game.GameMode
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.PlayerTreasury
@@ -307,7 +305,7 @@ class LootDispatchDialog(
                     }
                     Text.para(dialog.textPanel, "dispatch.dialog.cargoSelected", units(selection))
                     doesNotFit()?.let { dialog.textPanel.addPara(it, Misc.getNegativeHighlightColor()) }
-                    showCacheCost(items(selection, state.mode))
+                    if (isDirect) showDirectPremium() else showCacheCost(items(selection, state.mode))
                     showOptions()
                 }
 
@@ -378,7 +376,7 @@ class LootDispatchDialog(
 
     /** Markets for the destination submenu, priced for the chosen carrier and cargo. */
     private inner class Destinations : DestinationMenu.Source {
-        override val costKey = "dispatch.dialog.tripCost"
+        override val costKey = if (isDirect) "dispatch.dialog.directInsurance" else "dispatch.dialog.tripCost"
 
         override fun quotes(mode: DispatchMode): List<DestinationQuote> {
             val c = carrier ?: return emptyList()
@@ -391,7 +389,11 @@ class LootDispatchDialog(
                 }
             }
             return markets.filter { it.primaryEntity != null }.map {
-                DestinationQuote(it, tripDays(c, it.primaryEntity), tripCost(c, it.primaryEntity, mode), null)
+                val selected = state.selection
+                val cost = if (isDirect && selected != null) {
+                    LootDispatchManager.directPremium(c.fleet, it, items(selected, mode)).toFloat()
+                } else tripCost(c, it.primaryEntity, mode)
+                DestinationQuote(it, tripDays(c, it.primaryEntity), cost, null)
             }
         }
 
@@ -411,6 +413,7 @@ class LootDispatchDialog(
                 net == null -> Text.para(panel, "dispatch.dialog.destination.sell", market.name)
                 else -> Text.para(panel, "dispatch.dialog.destination.sellNet", listOf(market.name to Misc.getHighlightColor(), Text.credits(net) to netColor(net)))
             }
+            if (isDirect) showDirectPremium()
             showOptions()
         }
 
@@ -423,7 +426,7 @@ class LootDispatchDialog(
         val c = carrier ?: return emptyList()
         // A site's cargo keeps protected goods, which a sale leaves for storage.
         val sellable = items(check.selection, DispatchMode.SELL).filterKeys { rules.allows(it, DispatchMode.SELL) }
-        return DispatchPricing.rankMarkets(c, pickup, sellable)
+        return DispatchPricing.rankMarkets(c, pickup, sellable, direct = isDirect)
     }
 
     /** What selling the chosen cargo at [market] brings in, or null when nothing can be estimated or the market buys none of it. */
@@ -440,25 +443,15 @@ class LootDispatchDialog(
 
     // --- the order -------------------------------------------------------------------------------
 
-    private fun directInsuranceEstimate(market: MarketAPI, selection: CargoSelection): Long {
-        val fleet = directFleet ?: return 0L
-        if (BalancePolicy.unshieldedFleets()) return 0L
-        val chosen = items(selection, state.mode)
-        if (chosen.isEmpty()) return 0L
-        val load = CargoRules.load(chosen)
-        val space = load.cargo + load.fuel + load.personnel
-        val lines = chosen.map { (k, q) -> theinvisiblehand.core.dispatch.ManifestLine(k.kind, k.id, k.data, q) }
-        val insuredValue = FleetEscort.estimateManifestValue(lines)
-        return FleetEscort.quoteIncremental(
-            fleet = fleet,
-            destEntity = market.primaryEntity,
-            disrupted = FleetEscort.isDisrupted(market),
-            knownHostileThreat = FleetEscort.hasKnownHostileThreat(market, fleet.faction),
-            insuredValue = insuredValue,
-            cargoSpace = space,
-            alreadyPaid = 0L,
-        )
+    private fun showDirectPremium() {
+        val market = Markets.byId(state.targetMarketId) ?: return
+        val selection = state.selection?.takeUnless { it.isEmpty() } ?: return
+        val premium = directInsuranceEstimate(market, selection)
+        if (premium > 0L) Text.para(dialog.textPanel, "dispatch.dialog.directInsurance", Text.credits(premium.toFloat()))
     }
+
+    private fun directInsuranceEstimate(market: MarketAPI, selection: CargoSelection): Long =
+        LootDispatchManager.directPremium(requireNotNull(directFleet), market, items(selection, state.mode))
 
     /** Everything that keeps the order from going out now; empty when Confirm may be pressed. */
     private fun problems(): List<String> {
@@ -488,7 +481,7 @@ class LootDispatchDialog(
             CacheRules.unaffordable(CacheRules.cost(items), player.cargo, items)?.let { out += it }
         }
         if (selection != null && market != null) {
-            val cost = tripCost(c, market.primaryEntity, state.mode)
+            val cost = if (isDirect) directInsuranceEstimate(market, selection).toFloat() else tripCost(c, market.primaryEntity, state.mode)
             if (PlayerTreasury.credits() < cost) {
                 val key = if (c is Carrier.Courier && c.escortFP > 0) "dispatch.dialog.cannotAffordTripEscort" else "dispatch.dialog.cannotAffordTrip"
                 out += Text.format(key, Text.credits(cost))
@@ -601,10 +594,17 @@ class LootDispatchDialog(
         val direct = directFleet
         if (direct != null) {
             if (!Hauls.nextToPlayer(direct)) return warn("command.option.handoverTooFar")
-            val booked = manager.bookDirect(items, direct, market.id, check.mode) != null
-            if (!booked) return warn("dispatch.dialog.transferFailed")
-            val launched = if (check.mode == DispatchMode.STORE) "dispatch.dialog.launchedStore" else "dispatch.dialog.launched"
+            val premium = LootDispatchManager.directPremium(direct, market, items)
+            if (PlayerTreasury.creditsLong() < premium) {
+                Text.para(dialog.textPanel, "dispatch.dialog.cannotAffordTrip", Text.credits(premium.toFloat()))
+                return showOptions()
+            }
+            val order = manager.bookDirect(items, direct, market.id, check.mode) ?: return warn("dispatch.dialog.transferFailed")
+            val launched = if (check.mode == DispatchMode.STORE) "dispatch.dialog.directStore" else "dispatch.dialog.directSell"
             Text.para(dialog.textPanel, launched, c.name, market.name)
+            if (order.insurancePaid > 0L) {
+                Text.para(dialog.textPanel, "dispatch.dialog.directInsurancePaid", Text.credits(order.insurancePaid.toFloat()))
+            }
             leave()
             return
         }

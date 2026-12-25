@@ -144,10 +144,16 @@ sealed class Carrier {
             return Courier(origin, fleet, escortFP.coerceAtLeast(0))
         }
 
+        /** Delayed launches revalidate the escort and the final price together. */
+        internal fun escortForLaunch(booked: Int): Int =
+            if (BalancePolicy.unshieldedFleets()) {
+                booked.takeIf { it > 0 } ?: ModSettings.current.dispatch.courierEscortFP.coerceAtLeast(0)
+            } else 0
+
         private fun courier(pickup: SectorEntityToken): Courier? {
             val origin = Markets.tradeable(Global.getSector().playerFaction)
                 .minByOrNull { RouteLocationCalculator.getTravelDays(it.primaryEntity, pickup) } ?: return null
-            val escortFP = if (BalancePolicy.unshieldedFleets()) ModSettings.current.dispatch.courierEscortFP.coerceAtLeast(0) else 0
+            val escortFP = escortForLaunch(0)
             val fleet = assembleCourier(origin, escortFP) ?: return null
             return Courier(origin, fleet, escortFP)
         }

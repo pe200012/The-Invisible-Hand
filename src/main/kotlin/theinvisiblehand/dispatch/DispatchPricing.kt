@@ -125,7 +125,12 @@ object DispatchPricing {
         storageMarkets().minByOrNull { RouteLocationCalculator.getTravelDays(from, it.primaryEntity) }
 
     /** Markets ranked by what the player keeps from selling [items] picked up at [pickup] by [carrier]. */
-    fun rankMarkets(carrier: Carrier, pickup: SectorEntityToken, items: Map<CargoKey, Float>): List<MarketChoice> {
+    fun rankMarkets(
+        carrier: Carrier,
+        pickup: SectorEntityToken,
+        items: Map<CargoKey, Float>,
+        direct: Boolean = false,
+    ): List<MarketChoice> {
         val markets = Markets.tradeable(Global.getSector().playerFaction).associateBy { it.id }
         val samples = items.keys.associateWith { sampleStack(it) }
         val units = items.values.sum()
@@ -135,7 +140,11 @@ object DispatchPricing {
             marketIds = markets.keys,
             revenueAt = { id -> revenue(markets.getValue(id), items, samples) },
             daysTo = { id -> toPickup + RouteLocationCalculator.getTravelDays(pickup, markets.getValue(id).primaryEntity) * scale },
-            tripCostTo = { id -> carrier.tripCost(pickup, markets.getValue(id).primaryEntity, DispatchMode.SELL, units) },
+            tripCostTo = { id ->
+                val market = markets.getValue(id)
+                if (direct) LootDispatchManager.directPremium(carrier.fleet, market, items).toFloat()
+                else carrier.tripCost(pickup, market.primaryEntity, DispatchMode.SELL, units)
+            },
             feeRate = carrier.feeRate,
         ).filter { it.estimatedRevenue > 0f }
     }

@@ -1012,14 +1012,16 @@ class AutoTradeAgent(
                 val prevTotalProfit = totalProfit
                 val prevBestTrade = bestTrade
                 try {
-                    if (useLots) {
+                    // Keep history on the same posted credits and FIFO costs as the monthly report.
+                    val postedCosts = if (useLots) LongArray(sales.size) else null
+                    if (postedCosts != null) {
                         val periodId = ctx.ledger.currentPeriodId()
                         val grouped = LinkedHashMap<LotGroupKey, Pair<Long, Long>>()
                         val blackGrouped = HashMap<LotGroupKey, Long>()
                         var unmatchedRev = 0L
                         var unmatchedBlack = 0L
                         var consumedSoldCost = 0L
-                        for (sale in sales) {
+                        for ((index, sale) in sales.withIndex()) {
                             val saleRev = Math.round(sale.revenue).toLong().coerceAtLeast(0L)
                             val slices = lotBook!!.consume(fleetId, sale.lot.commodityId, sale.quantity)
                             val matchedQty = slices.sumOf { it.quantity }
@@ -1027,6 +1029,7 @@ class AutoTradeAgent(
                                 val matchedRev = if (matchedQty >= sale.quantity) saleRev else Math.round(saleRev.toDouble() * matchedQty / sale.quantity).coerceIn(0L, saleRev)
                                 val revShares = LotBasis.allocateCosts(slices.map { it.quantity.toDouble() }, matchedRev)
                                 slices.forEachIndexed { idx, slice ->
+                                    postedCosts[index] += slice.cost
                                     consumedSoldCost += slice.cost
                                     val key = LotGroupKey(slice.basis.orderId, slice.basis.fundingKind, sale.blackMarket, periodId)
                                     val prev = grouped[key] ?: (0L to 0L)
@@ -1095,9 +1098,9 @@ class AutoTradeAgent(
                         ctx.ledger.deposit(totalRevLong.toFloat())
                     }
                     blackMarketSales += blackSales
-                    for (sale in sales) {
+                    for ((index, sale) in sales.withIndex()) {
                         remember(ctx, RecentTrade(l.destId, sale.lot.commodityId, sale.quantity, sale = true, timestamp = now))
-                        record(ctx, l, sale)
+                        record(ctx, l, sale, postedCosts?.get(index))
                     }
                     cargoCost = 0f
                     costOnAccount = false
@@ -1289,8 +1292,9 @@ class AutoTradeAgent(
         insuredValue: Double,
         lots: List<PlannedLot>,
         ly: Float,
+        unshielded: Boolean = ctx.markets.isExtendedMode(),
     ): Long {
-        if (ctx.markets.isExtendedMode() || insuredValue <= 0.0) return 0L
+        if (unshielded || insuredValue <= 0.0) return 0L
         return RouteInsurance.quote(
             extendedMode = false,
             settings = ctx.settings.insurance,
@@ -1475,10 +1479,11 @@ class AutoTradeAgent(
             insuredValue = insuredValueBase,
             lots = lots.mapNotNull { lot -> held[lot.commodityId]?.let { q -> lot.copy(quantity = q) } },
             ly = rerouteLy,
+            unshielded = unshieldedContract,
         )
         val surcharge = RouteInsurance.incrementalPremium(rerouteQuote, l.insurancePaid)
         var paidExposure = l.insurancePaid
-        if (surcharge > 0L && !ctx.markets.isExtendedMode()) {
+        if (surcharge > 0L) {
             // Never block a defensive reroute or escape if the player cannot afford the surcharge.
             if (ctx.markets.chargeInsurance(fleet, surcharge)) {
                 paidExposure += surcharge
@@ -1487,6 +1492,7 @@ class AutoTradeAgent(
         }
         leg = PlannedLeg(l.sourceId, best.marketId, lots, best.revenue, expectedNet, best.days).also {
             it.insurancePaid = paidExposure
+            it.unshieldedContract = unshieldedContract
             it.insuranceValueBase = insuredValueBase
         }
         legStartedAt = lastReroute
@@ -1619,15 +1625,16 @@ class AutoTradeAgent(
         cost > 0f && revenue - cost < -cost * LOSS_TOLERANCE
 
     /** Adds one commodity's sale to the history and statistics; each commodity sold counts as a trade. */
-    private fun record(ctx: AgentContext, l: PlannedLeg, sale: Sale) {
-        val profit = sale.revenue - sale.cost
+    private fun record(ctx: AgentContext, l: PlannedLeg, sale: Sale, postedCost: Long?) {
+        val revenue = if (postedCost == null) sale.revenue else Math.round(sale.revenue).toFloat()
+        val profit = revenue - (postedCost?.toFloat() ?: sale.cost)
         val entry = TradeHistoryEntry(
             timestamp = ctx.clock.now(),
             commodityId = sale.lot.commodityId,
             sourceName = ctx.markets.marketName(l.sourceId),
             destName = ctx.markets.marketName(l.destId),
             quantity = sale.quantity,
-            revenue = sale.revenue,
+            revenue = revenue,
             profit = profit,
             blackMarketBuy = sale.lot.blackMarketBuy,
             blackMarketSale = sale.blackMarket,

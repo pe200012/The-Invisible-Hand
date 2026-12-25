@@ -263,7 +263,7 @@ object Fleets {
                 else -> GoToAction.APPEND_HOLD
             }
             FleetAssignment.ORBIT_PASSIVE ->
-                if (withinHoldDistance) GoToAction.KEEP_HOLD else GoToAction.RESET
+                if (withinHoldDistance && !hasUnexpectedQueued) GoToAction.KEEP_HOLD else GoToAction.RESET
             else -> GoToAction.RESET
         }
     }

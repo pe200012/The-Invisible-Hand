@@ -28,7 +28,6 @@ import theinvisiblehand.core.time.isRecordedTime
 import theinvisiblehand.dispatch.DispatchText
 import theinvisiblehand.game.BalancePolicy
 import theinvisiblehand.game.CampaignClock
-import theinvisiblehand.game.GameMode
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.PlayerTreasury
 import theinvisiblehand.text.Text

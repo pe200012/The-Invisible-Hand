@@ -1272,6 +1272,9 @@
     "dispatch.dialog.greetingDirect": "Your logistics officers stand ready to transfer cargo directly into %1$s's holds, with no cargo cache required.",
     "dispatch.option.carrierDirect": "Carrier: %1$s (direct handover)",
     "dispatch.receipt.directHandover": "Direct transfer into the task group's holds (no cache materials or site required).",
+    "dispatch.dialog.directSell": "%1$s has the cargo and will sell it at %2$s.",
+    "dispatch.dialog.directStore": "%1$s has the cargo and will deliver it to storage at %2$s.",
+    "dispatch.dialog.directInsurancePaid": "Route insurance paid: %1$s",
     "dispatch.dialog.directInsurance": "Estimated route insurance: %1$s"
   }
 }

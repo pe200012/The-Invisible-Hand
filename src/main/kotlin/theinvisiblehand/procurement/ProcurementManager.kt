@@ -66,7 +66,6 @@ import theinvisiblehand.game.Economy
 import theinvisiblehand.game.FleetDutyPolicy
 import theinvisiblehand.game.FleetEscort
 import theinvisiblehand.game.Fleets
-import theinvisiblehand.game.GameMode
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.NexBridge
 import theinvisiblehand.game.PlayerTreasury
@@ -1246,6 +1245,7 @@ class ProcurementManager private constructor() : EveryFrameScript, Serializable 
             insuredValue = insuredValue,
             cargoSpace = space,
             alreadyPaid = order.insurancePaid,
+            unshielded = order.unshieldedContract,
             label = "procurement:${order.id}",
         )
         if (delta > 0L) order.insurancePaid += delta

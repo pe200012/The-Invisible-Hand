@@ -43,7 +43,6 @@ import theinvisiblehand.game.BalancePolicy
 import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.Economy
-import theinvisiblehand.game.GameMode
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.StarsectorTradeMarkets
 import theinvisiblehand.game.TradeBooks

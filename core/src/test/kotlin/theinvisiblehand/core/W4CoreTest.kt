@@ -36,6 +36,15 @@ import theinvisiblehand.core.trade.RouteInsurance
 
 class W4CoreTest {
 
+    @Test
+    fun `live settings apply to the next trade leg in both directions`() {
+        for (unshielded in listOf(false, true)) {
+            assertEquals(unshielded, FleetDutyRules.contractUnshielded(!unshielded, 0, unshielded, true))
+            assertEquals(!unshielded, FleetDutyRules.contractUnshielded(!unshielded, 0, unshielded, false))
+            assertFalse(FleetDutyRules.contractUnshielded(!unshielded, 108, unshielded, true))
+        }
+    }
+
     // --- Block A: FleetDutyRules ---------------------------------------------------------------
 
     @Test

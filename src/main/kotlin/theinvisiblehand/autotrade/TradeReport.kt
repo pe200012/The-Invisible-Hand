@@ -16,7 +16,6 @@ import theinvisiblehand.core.autotrade.SaleSettlement
 import theinvisiblehand.core.trade.BudgetSnapshot
 import theinvisiblehand.game.BalancePolicy
 import theinvisiblehand.game.Fleets
-import theinvisiblehand.game.GameMode
 import theinvisiblehand.game.NexBridge
 import theinvisiblehand.game.PlayerTreasury
 import theinvisiblehand.text.Text

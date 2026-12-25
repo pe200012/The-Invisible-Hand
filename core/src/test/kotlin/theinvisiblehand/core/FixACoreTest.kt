@@ -117,6 +117,38 @@ class FixACoreTest {
     }
 
     @Test
+    fun `Intel and sale notice use the same rounded revenue and actual lot basis`() {
+        val world = FakeWorld(testSettings())
+        world.market("b", x = 0f, y = 0f)
+        world.quote("b", "food", buy = 160f, sell = 150.08f, deficit = 100, demanded = true, shelf = 100)
+        val lots = LotLedger().apply {
+            add(listOf(LotBasis("ord1", 1L, "tx1", "food", 10, 999L, fundingKind = FundingKind.PREPAID_MONTHLY, fleetId = "f1")))
+        }
+        val events = ArrayList<AgentEvent>()
+        val fleet = FakeFleet("f1", world, x = 0f, y = 0f, cargoCapacity = 200f, fuelCapacity = 100f)
+        fleet.addCargo("food", 10f)
+        val leg = PlannedLeg("a", "b", listOf(PlannedLot("food", 10, 1_000f)), 1_500f, 500f, 2f)
+        val agent = AutoTradeAgent("f1", AgentPhase.TO_DEST, world.now()).apply {
+            orderId = "ord1"
+            carrierEpoch = "g1|f1|1"
+            markLotLedgerMigrated()
+        }
+        setField(agent, "leg", leg)
+        setField(agent, "cargoCost", 1_000f)
+        val ledger = object : Ledger by world {
+            override fun lotLedger(): LotLedger = lots
+        }
+        agent.tick(fleet, AgentContext(world, testSettings(), world, ledger, FixedCoordinator(50_000f), { _, e -> events += e }))
+
+        val sold = events.filterIsInstance<AgentEvent.Sold>().single()
+        assertEquals(1_501f, sold.revenue)
+        assertEquals(502f, sold.profit)
+        assertEquals(sold.revenue, agent.tradeHistory.single().revenue)
+        assertEquals(sold.profit, agent.tradeHistory.single().profit)
+        assertEquals(502.0, agent.totalProfit)
+    }
+
+    @Test
     fun `C01 sell rolls back LotLedger and phase when settlement throws inside onCommitted`() {
         val world = FakeWorld(testSettings())
         world.market("b", x = 0f, y = 0f)

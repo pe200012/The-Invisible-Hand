@@ -31,7 +31,6 @@ import theinvisiblehand.dispatch.DispatchPricing
 import theinvisiblehand.game.BalancePolicy
 import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.CommLinks
-import theinvisiblehand.game.GameMode
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.PlayerTreasury
 import theinvisiblehand.game.TravelTime

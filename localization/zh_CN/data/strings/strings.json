@@ -1272,6 +1272,9 @@
     "dispatch.dialog.greetingDirect": "你的后勤军官已就绪，可直接把货物装入 %1$s 的货舱，无需建造临时货栈。",
     "dispatch.option.carrierDirect": "承运方：%1$s（面对面直接交货）",
     "dispatch.receipt.directHandover": "面对面直接装入特遣队货舱（免货栈材料与地形限制）。",
+    "dispatch.dialog.directSell": "%1$s 已接收货物，将前往 %2$s 出售。",
+    "dispatch.dialog.directStore": "%1$s 已接收货物，将运至 %2$s 的仓库。",
+    "dispatch.dialog.directInsurancePaid": "已支付航线保费 %1$s。",
     "dispatch.dialog.directInsurance": "预计航线保费：%1$s"
   }
 }
