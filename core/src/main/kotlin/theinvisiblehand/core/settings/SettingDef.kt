@@ -109,6 +109,30 @@ class IdListSetting(
     }
 }
 
+/** A string constrained to a fixed lowercase set of [choices] (also accepts boolean true/false when on/off exist). */
+class ChoiceSetting(
+    path: String,
+    default: String,
+    val choices: List<String>,
+    tab: SettingTab,
+    lunaId: String = defaultLunaId(path),
+) : SettingDef<String>(path, default.lowercase(), tab, lunaId) {
+    init {
+        require(default.lowercase() in choices) { "$path default '$default' not in $choices" }
+    }
+
+    override fun normalize(raw: String): String {
+        val norm = raw.trim().lowercase()
+        return if (norm in choices) norm else default
+    }
+
+    override fun coerce(raw: Any?): String? = when (raw) {
+        is String -> raw.trim().lowercase().takeIf { it in choices }
+        is Boolean -> (if (raw) "on" else "off").takeIf { it in choices }
+        else -> null
+    }
+}
+
 private fun defaultLunaId(path: String): String = "tih_" + path.substringAfterLast('.')
 
 /** Raw values keyed by [SettingDef.path], e.g. a parsed JSON file. Missing keys mean "use the default". */

@@ -11,6 +11,8 @@ import theinvisiblehand.core.settings.SettingTab.PROCUREMENT
  * defaults test are all driven by [ALL]; add a setting here and nowhere else.
  */
 object SettingDefs {
+    private val MODE_RULE_CHOICES = listOf("auto", "on", "off")
+
     // --- General -------------------------------------------------------------------------------
     val MIN_PROFIT_PER_DAY = DoubleSetting("minProfitPerDay", 100.0, 0.0, 100_000.0, GENERAL)
     val MIN_MARGIN_PER_DAY_PERCENT = DoubleSetting("minMarginPerDayPercent", 1.0, 0.0, 100.0, GENERAL)
@@ -66,6 +68,7 @@ object SettingDefs {
     // --- Procurement ---------------------------------------------------------------------------
     val PROCUREMENT_PRICE_TOLERANCE_PERCENT = DoubleSetting("procurement.priceTolerancePercent", 10.0, 0.0, 1000.0, PROCUREMENT)
     val PROCUREMENT_DETOUR_COST_PER_DAY = DoubleSetting("procurement.detourCostPerDay", 1000.0, 0.0, 1_000_000.0, PROCUREMENT)
+    val PROCUREMENT_RARE_INTEL_GATING = ChoiceSetting("procurement.rareIntelGating", "auto", MODE_RULE_CHOICES, PROCUREMENT)
     val PROCUREMENT_INTEL_FRESH_DAYS = DoubleSetting("procurement.intelFreshDays", 7.0, 1.0, 90.0, PROCUREMENT)
     val PROCUREMENT_WISH_INTERVAL_DAYS = DoubleSetting("procurement.wishIntervalDays", 3.0, 1.0, 30.0, PROCUREMENT)
     val PROCUREMENT_WISH_EXPIRY_DAYS = DoubleSetting("procurement.wishExpiryDays", 30.0, 3.0, 180.0, PROCUREMENT)
@@ -100,10 +103,12 @@ object SettingDefs {
     val DEFICIT_BONUS_MAX = DoubleSetting("economyScoring.deficitBonusMax", 0.075, 0.0, 2.0, ADVANCED)
     val DISRUPTION_BONUS = DoubleSetting("economyScoring.disruptionBonus", 0.2, 0.0, 2.0, ADVANCED)
 
-    // --- Advanced: route insurance (normal mode) -----------------------------------------------
+    // --- Advanced: route insurance & mode balance overrides ------------------------------------
     val INSURANCE_BASE_PERCENT = DoubleSetting("insurance.basePercent", 0.5, 0.0, 15.0, ADVANCED)
     val INSURANCE_RISK_PERCENT = DoubleSetting("insurance.riskPercent", 4.5, 0.0, 15.0, ADVANCED)
     val INSURANCE_ESCORT_DISCOUNT_PERCENT = DoubleSetting("insurance.escortDiscountPercent", 65.0, 0.0, 90.0, ADVANCED)
+    val BALANCE_UNSHIELDED_FLEETS = ChoiceSetting("balance.unshieldedFleets", "auto", MODE_RULE_CHOICES, ADVANCED)
+    val BALANCE_NETWORK_OPERATING_FEE = ChoiceSetting("balance.networkOperatingFee", "auto", MODE_RULE_CHOICES, ADVANCED)
 
     // --- Advanced: history and fleet behaviour -------------------------------------------------
     val HISTORY_MAX_SIZE = IntSetting("history.maxSize", 50, 1, 1000, ADVANCED, "tih_maxHistorySize")
@@ -127,6 +132,7 @@ object SettingDefs {
         DISPATCH_COURIER_ESCORT_FP, DISPATCH_USE_TRADING_GROUPS,
         PROCUREMENT_PRICE_TOLERANCE_PERCENT,
         PROCUREMENT_DETOUR_COST_PER_DAY,
+        PROCUREMENT_RARE_INTEL_GATING,
         PROCUREMENT_INTEL_FRESH_DAYS,
         PROCUREMENT_WISH_INTERVAL_DAYS,
         PROCUREMENT_WISH_EXPIRY_DAYS,
@@ -136,6 +142,7 @@ object SettingDefs {
         REPLAN_COOLDOWN_DAYS, PLANNING_SLOT_SPACING_DAYS,
         QUANTITY_QUADRATIC, QUANTITY_LINEAR, EXCESS_BONUS_MAX, DEFICIT_BONUS_MAX, DISRUPTION_BONUS,
         INSURANCE_BASE_PERCENT, INSURANCE_RISK_PERCENT, INSURANCE_ESCORT_DISCOUNT_PERCENT,
+        BALANCE_UNSHIELDED_FLEETS, BALANCE_NETWORK_OPERATING_FEE,
         HISTORY_MAX_SIZE, HISTORY_DISPLAY_COUNT, ARRIVAL_DISTANCE, TASK_TIME_LIMIT,
     )
 }

@@ -20,7 +20,7 @@ theinvisiblehand.core.dispatch.CargoKind = COMMODITY WEAPON FIGHTER SPECIAL
 theinvisiblehand.core.procurement.ProcurementOrder: id fleetId placedAt +allowBlackMarkets stage delivery storageMarketId lines stops manifest towedShipIds purchases spent towFuel towFeePaid lastHyperX lastHyperY trackingHyper handedUnits handedShips storedUnits storedShips storedAtName +hailed +assignmentEpoch +carrierEpoch +pausedReason +returnReassigned +insurancePaid +unshieldedContract +retreatMarketId +handoverFeePaid +rendezvousSystemId +rendezvousHyperX +rendezvousHyperY +hasRendezvous +pursuitDeadlineAt +followStartedAt +followDeadlineAt +intentVersion +pendingIntent +pendingHandoverFee +wishId +wishReservedQty +wishSettled
 theinvisiblehand.core.procurement.OrderStage = WAITING_FOR_GROUP BUYING DELIVERING WITH_PLAYER RETURNING
 theinvisiblehand.core.procurement.Delivery = STORAGE PLAYER
-theinvisiblehand.core.procurement.OrderLine: id kind data name wanted quotedUnitPrice itemId marketId fuelPerLy replacementName bought spent dropped shortfall +hardMaxUnitPrice +hasMaxDModsLimit +maxDMods +maxBuyQty
+theinvisiblehand.core.procurement.OrderLine: id kind data name wanted quotedUnitPrice itemId marketId fuelPerLy replacementName bought spent dropped shortfall +hardMaxUnitPrice +hasMaxDModsLimit +maxDMods +minDMods +maxBuyQty
 theinvisiblehand.core.procurement.Stop: marketId purchases
 theinvisiblehand.core.procurement.Purchase: timestamp marketName lineId quantity cost +blackMarket
 theinvisiblehand.core.procurement.Shortfall = SOLD_OUT TOO_EXPENSIVE UNAFFORDABLE NO_ROOM CANCELLED NOT_ALLOWED
@@ -50,6 +50,8 @@ theinvisiblehand.core.procurement.PortIntelStore: snapshots version
 theinvisiblehand.core.procurement.ChannelSnapshot: marketId submarketId seenAt source factionId requiresCommission blackMarket quotes +submarketFactionId +hadCommission +hasCapturedRep +capturedRepOrdinal
 theinvisiblehand.core.procurement.RareQuote: lineId kind itemId data name searchText quantity unitPrice dMods fuelPerLy blackMarket marketName tabName cargoSpace fuelSpace personnelSpace +hullId +spriteName +hullSizeName +hasRequiredRep +requiredRepOrdinal +requiresCommission
 theinvisiblehand.core.procurement.IntelSource = PLAYER_VISIT FLEET_DOCK WISH_CONTACT
-theinvisiblehand.core.procurement.ProcurementWish: id fleetId kind specIdOrBaseHull data displayName maxDMods quantity maxAllInPrice allowBlackMarkets delivery storageMarketId createdAt expiresAt boughtOrCommitted activeOrderId state +boughtTotal +committedInFlight +settledOrderIds
+theinvisiblehand.core.procurement.ProcurementWish: id fleetId kind specIdOrBaseHull data displayName maxDMods quantity maxAllInPrice allowBlackMarkets delivery storageMarketId createdAt expiresAt boughtOrCommitted activeOrderId state +boughtTotal +committedInFlight +settledOrderIds +minDMods +nearMisses
 theinvisiblehand.core.procurement.WishState = ACTIVE COMPLETED EXPIRED CANCELLED
+theinvisiblehand.core.procurement.NearMissReason = BLACK_MARKET TOO_MANY_DMODS TOO_FEW_DMODS OVER_PRICE_CAP
+theinvisiblehand.core.procurement.WishNearMiss: marketId marketName reason detail seenAt
 theinvisiblehand.core.procurement.WishQueryBudget: lastQueryAt cursorIndex

@@ -162,7 +162,7 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
 
     override fun marketName(marketId: String): String = Markets.byId(marketId)?.name ?: marketId
 
-    override fun isExtendedMode(): Boolean = GameMode.isExtended()
+    override fun isExtendedMode(): Boolean = BalancePolicy.unshieldedFleets()
 
     override fun marketDisrupted(marketId: String): Boolean = FleetEscort.isDisrupted(Markets.byId(marketId))
 
@@ -173,7 +173,7 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
         Markets.byId(marketId)?.hasCondition(Conditions.BLOCKADED) == true
 
     override fun chargeInsurance(fleet: TradeFleet, amount: Long): Boolean {
-        if (GameMode.isExtended() || amount <= 0L) return true
+        if (BalancePolicy.unshieldedFleets() || amount <= 0L) return true
         val ok = PlayerTreasury.withdrawCredits(amount)
         if (!ok) {
             log.warn("Insurance surcharge skipped (insufficient credits) for ${fleet.name}[${fleet.id}] amount=$amount")
@@ -422,7 +422,7 @@ class StarsectorTradeMarkets private constructor(private val factionId: String) 
             var unknown = false
             receipts.forEach { receipt ->
                 val result = TradeBooks.report(receipt, origin)
-                if (GameMode.isExtended() && result != TradeBooks.ReportResult.PLUGIN_FAILED) {
+                if (BalancePolicy.rareIntelGating() && result != TradeBooks.ReportResult.PLUGIN_FAILED) {
                     // Only capture the exact submarket this fleet physically traded at; never unlock military/black markets.
                     runCatching { theinvisiblehand.procurement.ProcurementManager.get().recordFleetDock(market, receipt.submarket) }
                 }

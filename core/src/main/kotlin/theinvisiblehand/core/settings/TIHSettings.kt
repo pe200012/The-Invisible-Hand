@@ -59,17 +59,40 @@ data class NotificationSettings(
     val transfer: Boolean,
 )
 
+/** Three-state rule switch: follows Extended Mode by default (`auto`), or forces `on`/`off`. */
+enum class ModeRule(val wire: String) {
+    AUTO("auto"),
+    ON("on"),
+    OFF("off");
+
+    fun isEnabled(extendedMode: Boolean): Boolean = when (this) {
+        AUTO -> extendedMode
+        ON -> true
+        OFF -> false
+    }
+
+    companion object {
+        fun parse(raw: String): ModeRule = when (raw.trim().lowercase()) {
+            "on", "true" -> ON
+            "off", "false" -> OFF
+            else -> AUTO
+        }
+    }
+}
+
 data class ProcurementSettings(
     /** A task group skips goods whose price rose more than this share above the price it planned with. */
     val priceTolerance: Float,
     /** Credits a day of travel counts as when the planner weighs a cheaper market against a nearer one. */
     val detourCostPerDay: Float,
-    /** Days a rare-item channel snapshot stays marked fresh in Extended Mode. */
+    /** Days a rare-item channel snapshot stays marked fresh when rare intel gating is active. */
     val intelFreshDays: Float = 7f,
     /** Days between player-wide rotating wishlist contact polls (up to 5 channels per poll). */
     val wishIntervalDays: Float = 3f,
     /** Default expiration window (days) for newly created procurement wishes. */
     val wishExpiryDays: Float = 30f,
+    /** Whether rare procurement uses port snapshots + finite wishlists (`auto` = Extended Mode only). */
+    val rareIntelGating: ModeRule = ModeRule.AUTO,
 )
 
 data class DispatchSettings(
@@ -133,11 +156,17 @@ data class BudgetSettings(
     val suppressAutoTradeXP: Boolean,
 )
 
-/** Normal-mode route insurance parameters (inactive in Extended Mode). */
+/** Normal-mode route insurance parameters (inactive while fleets run unshielded). */
 data class InsuranceSettings(
     val baseRate: Float,
     val riskRate: Float,
     val escortDiscount: Float,
+)
+
+/** Configurable mode-dependent balance rules (`auto` follows Extended Mode, `on`/`off` overrides). */
+data class BalanceSettings(
+    val unshieldedFleets: ModeRule = ModeRule.AUTO,
+    val networkOperatingFee: ModeRule = ModeRule.AUTO,
 )
 
 /** Typed, cross-validated view of a [SettingsSnapshot]. */
@@ -160,6 +189,7 @@ data class TIHSettings(
         riskRate = 0.045f,
         escortDiscount = 0.65f,
     ),
+    val balance: BalanceSettings = BalanceSettings(),
 ) {
     companion object {
         val DEFAULTS: TIHSettings = from(SettingsSnapshot.DEFAULTS)
@@ -242,6 +272,7 @@ data class TIHSettings(
                     intelFreshDays = s[D.PROCUREMENT_INTEL_FRESH_DAYS].toFloat(),
                     wishIntervalDays = s[D.PROCUREMENT_WISH_INTERVAL_DAYS].toFloat(),
                     wishExpiryDays = s[D.PROCUREMENT_WISH_EXPIRY_DAYS].toFloat(),
+                    rareIntelGating = ModeRule.parse(s[D.PROCUREMENT_RARE_INTEL_GATING]),
                 ),
                 behavior = BehaviorSettings(
                     payTariffs = s[D.PAY_TARIFFS],
@@ -261,6 +292,10 @@ data class TIHSettings(
                     baseRate = (s[D.INSURANCE_BASE_PERCENT] / 100.0).toFloat(),
                     riskRate = (s[D.INSURANCE_RISK_PERCENT] / 100.0).toFloat(),
                     escortDiscount = (s[D.INSURANCE_ESCORT_DISCOUNT_PERCENT] / 100.0).toFloat(),
+                ),
+                balance = BalanceSettings(
+                    unshieldedFleets = ModeRule.parse(s[D.BALANCE_UNSHIELDED_FLEETS]),
+                    networkOperatingFee = ModeRule.parse(s[D.BALANCE_NETWORK_OPERATING_FEE]),
                 ),
             )
         }

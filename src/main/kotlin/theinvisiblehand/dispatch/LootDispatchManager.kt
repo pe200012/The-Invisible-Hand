@@ -30,6 +30,7 @@ import theinvisiblehand.core.logistics.DutyMode
 import theinvisiblehand.core.logistics.PendingIntentKind
 import theinvisiblehand.core.time.NEVER
 import theinvisiblehand.core.time.daysSinceOrInfinity
+import theinvisiblehand.game.BalancePolicy
 import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.CombatReconciler
@@ -43,6 +44,7 @@ import theinvisiblehand.game.Markets
 import theinvisiblehand.game.NexBridge
 import theinvisiblehand.game.PlayerTreasury
 import theinvisiblehand.game.TIHCombatListener
+import theinvisiblehand.logistics.Hauls
 import theinvisiblehand.logistics.Logistics
 import theinvisiblehand.text.Text
 import java.io.Serializable
@@ -182,6 +184,119 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
         runCatching { LootDispatchIntel.add(record.id) }
         runCatching { notifyLaunched(carrier, targetMarketId, tripCost) }
         return record
+    }
+
+    /**
+     * Direct face-to-face cargo handover to a nearby player task group without building a cache or drop.
+     * Enforces [DispatchSettings.maxActive], proximity, carrier eligibility, and hold capacity; atomically
+     * transfers cargo straight from the player's fleet into [fleet], assigns the haul task, charges
+     * normal-mode route insurance if applicable, and starts [DispatchStage.TRAVELING] immediately.
+     * Does not trigger the cache-ability cooldown ([lastBookedAt]).
+     */
+    fun bookDirect(
+        items: Map<CargoKey, Float>,
+        fleet: CampaignFleetAPI,
+        targetMarketId: String,
+        mode: DispatchMode,
+    ): DispatchRecord? {
+        val dispatchSettings = ModSettings.current.dispatch
+        val eligible = canAcceptDirectHandover(
+            activeDispatches = activeCount(),
+            maxActive = dispatchSettings.maxActive,
+            nextToPlayer = Hauls.nextToPlayer(fleet),
+            canAcceptDispatch = Logistics.canAcceptDispatch(fleet),
+            isTrading = AutoTradeManager.get().isTrading(fleet.id),
+            useTradingGroups = dispatchSettings.useTradingTaskGroups,
+            hasItems = items.isNotEmpty(),
+        )
+        if (!eligible) return null
+        val targetMarket = Markets.byId(targetMarketId)?.takeIf { it.primaryEntity != null } ?: return null
+        val player = Global.getSector().playerFleet ?: return null
+        val carrier = Carrier.TaskGroup(fleet)
+        if (!carrier.room().holds(CargoRules.load(items))) return null
+
+        val manifest = CargoRules.take(player.cargo, items)
+        if (manifest.isEmpty()) return null
+
+        val record = DispatchRecord("tih_dispatch_${Misc.genUID()}", CampaignClock.now())
+        record.manifest = manifest
+        record.bookedManifest = manifest.mapTo(ArrayList()) { ManifestLine(it.kind, it.id, it.data, it.quantity) }
+        val epoch = AutoTradeManager.get().nextEpoch()
+        val unshielded = BalancePolicy.unshieldedFleets()
+        val activityText = Text.format(
+            if (mode == DispatchMode.STORE) "dispatch.activity.storing" else "dispatch.activity.traveling",
+            targetMarket.name,
+        )
+        var taskAssigned = false
+        val carrierCargo = Fleets.cargo(fleet)
+        val lines = record.manifest.filter { it.quantity.isFinite() && it.quantity > 0f }
+        val committed = try {
+            executeSiteHandoff(
+                lines = lines,
+                addLine = { line -> CargoRules.addActual(carrierCargo, line.key, line.quantity) },
+                removeAdded = { line, qty -> CargoRules.removeActual(carrierCargo, line.key, qty) },
+                commit = {
+                    if (!NexBridge.assignHaulTask(fleet, taskTimeLimit(), activityText, record.id, epoch)) {
+                        throw IllegalStateException("Failed to assign direct haul task for ${fleet.id}")
+                    }
+                    taskAssigned = true
+                    record.carrier = CarrierKind.TASK_GROUP
+                    record.feeRate = 0f
+                    record.targetMarketId = targetMarket.id
+                    record.mode = mode
+                    record.fleetId = fleet.id
+                    record.siteId = null
+                    record.originMarketId = null
+                    record.siteLy = Misc.getDistanceLY(fleet, targetMarket.primaryEntity)
+                    record.storeFreightPaid = 0f
+                    record.assignmentEpoch = epoch
+                    record.carrierEpoch = NexBridge.carrierEpoch(fleet, epoch)
+                    record.unshieldedContract = unshielded && record.insurancePaid == 0L
+                    record.escortFP = 0
+                    record.escortFeePaid = 0f
+                    record.stage = DispatchStage.TRAVELING
+                    record.pausedReason = null
+                    FleetDutyPolicy.reconcile(fleet, dutyModeOf(record), holdsOurTask = true)
+                    CombatReconciler.get().trackFleet(
+                        fleet = fleet,
+                        groupId = NexBridge.groupId(fleet),
+                        carrierEpoch = record.carrierEpoch,
+                        unshieldedContract = record.unshieldedContract,
+                    )
+                    records[record.id] = record
+                },
+                onAfterCommit = {
+                    chargeTaskGroupInsurance(record, fleet)
+                    go(record, fleet, targetMarket.primaryEntity, activityText)
+                    runCatching { LootDispatchIntel.add(record.id) }
+                    runCatching { notifyLaunched(carrier, targetMarketId, 0f) }
+                },
+                onRollbackError = { e ->
+                    log.error("Direct handover failed for ${record.id}; rolling back cargo to player.", e)
+                    if (taskAssigned) {
+                        rollbackLaunchedCarrier(
+                            spawnedCourier = false,
+                            assignedTaskGroup = true,
+                            retireListener = { runCatching { TIHCombatListener.retireAll(fleet) } },
+                            releaseFlags = { runCatching { FleetDutyPolicy.release(fleet, hasOurTaskOrLegacyOwnership = true) } },
+                            despawnCourier = {},
+                            restoreTaskGroup = {
+                                runCatching { NexBridge.endHaul(fleet, Markets.nearest(fleet)?.primaryEntity, record.id, epoch) }
+                            },
+                        )
+                    }
+                    CargoRules.put(manifest, player.cargo)
+                },
+                onAfterCommitError = { e ->
+                    log.error("Post-commit insurance/notification failed for direct handover ${record.id}; handoff stays committed.", e)
+                },
+            )
+        } catch (e: RuntimeException) {
+            log.error("Direct handover aborted for ${record.id}; restoring cargo to player.", e)
+            CargoRules.put(manifest, player.cargo)
+            false
+        }
+        return if (committed) record else null
     }
 
     /**
@@ -426,7 +541,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
      */
     fun redirectCost(record: DispatchRecord, mode: DispatchMode, market: MarketAPI): Float {
         if (record.carrier == CarrierKind.TASK_GROUP) {
-            if (!hasCargoAboard(record) || GameMode.isExtended() || record.manifest.isEmpty()) return 0f
+            if (!hasCargoAboard(record) || BalancePolicy.unshieldedFleets() || record.manifest.isEmpty()) return 0f
             val fleet = Fleets.byId(record.fleetId) ?: return 0f
             val load = CargoRules.load(record.manifest)
             val space = load.cargo + load.fuel + load.personnel
@@ -724,7 +839,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
     ): Boolean {
         val fleet = carrier.fleet
         val epoch = AutoTradeManager.get().nextEpoch()
-        val extended = GameMode.isExtended()
+        val unshielded = BalancePolicy.unshieldedFleets()
         val courierEscortFP = if (carrier is Carrier.Courier) carrier.escortFP else 0
         val courierEscortFee = if (carrier is Carrier.Courier) carrier.escortFee(site, targetMarket.primaryEntity) else 0f
         var spawnedCourier: CampaignFleetAPI? = null
@@ -770,7 +885,7 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
             } else {
                 CarrierIdentity.format("courier", fleet.id, epoch)
             }
-            record.unshieldedContract = extended && record.insurancePaid == 0L
+            record.unshieldedContract = unshielded && record.insurancePaid == 0L
             record.escortFP = courierEscortFP
             record.escortFeePaid = courierEscortFee
             record.stage = DispatchStage.TO_SITE
@@ -1893,6 +2008,21 @@ class LootDispatchManager private constructor() : EveryFrameScript, Serializable
             if (spawnedCourier) despawnCourier()
             if (assignedTaskGroup) restoreTaskGroup()
         }
+
+        internal fun canAcceptDirectHandover(
+            activeDispatches: Int,
+            maxActive: Int,
+            nextToPlayer: Boolean,
+            canAcceptDispatch: Boolean,
+            isTrading: Boolean,
+            useTradingGroups: Boolean,
+            hasItems: Boolean,
+        ): Boolean =
+            hasItems &&
+                activeDispatches < maxActive &&
+                nextToPlayer &&
+                canAcceptDispatch &&
+                (!isTrading || useTradingGroups)
 
         internal fun canLoadWholeManifest(room: theinvisiblehand.core.dispatch.CargoRoom, load: theinvisiblehand.core.dispatch.CargoRoom): Boolean =
             room.holds(load)

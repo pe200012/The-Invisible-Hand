@@ -13,6 +13,28 @@ enum class WishState {
     CANCELLED,
 }
 
+/** Why a polled rare-item quote matched the wished target but did not meet the wish's filter. */
+enum class NearMissReason {
+    BLACK_MARKET,
+    TOO_MANY_DMODS,
+    TOO_FEW_DMODS,
+    OVER_PRICE_CAP,
+}
+
+/** One near-miss observation captured strictly from channels polled by the rotating [WishQueryBudget]. */
+class WishNearMiss(
+    val marketId: String,
+    val marketName: String,
+    val reason: NearMissReason,
+    /** Context number: d-mod count for D-mod misses, or rounded unit price for price-cap misses. */
+    val detail: Int = 0,
+    val seenAt: Long = NEVER,
+) : Serializable {
+    companion object {
+        private const val serialVersionUID = 1L
+    }
+}
+
 /**
  * Finite-quantity procurement wish polled via the player-wide rotating [WishQueryBudget].
  * Closes permanently as [WishState.COMPLETED] once [boughtOrCommitted] reaches [quantity]
@@ -36,6 +58,8 @@ class ProcurementWish(
     val storageMarketId: String?,
     val createdAt: Long,
     val expiresAt: Long,
+    /** Min required d-mods for ship wishes (0 = no minimum). Ignored for goods. */
+    var minDMods: Int = 0,
 ) : Serializable {
     var boughtOrCommitted: Int = 0
     /** Monotonic total of units actually purchased by settled sub-orders. */
@@ -46,6 +70,8 @@ class ProcurementWish(
     var settledOrderIds: HashSet<String> = HashSet()
     var activeOrderId: String? = null
     var state: WishState = WishState.ACTIVE
+    /** Recent near misses observed during rotating polls (deduplicated by market + reason). */
+    var nearMisses: ArrayList<WishNearMiss> = ArrayList()
 
     val remaining: Int get() = (quantity - boughtTotal - committedInFlight).coerceAtLeast(0)
 
@@ -109,22 +135,58 @@ class ProcurementWish(
         return true
     }
 
-    /** True when [quote] satisfies this wish's category, d-mod, black-market and all-in price criteria. */
-    fun matchesQuote(quote: RareQuote): Boolean {
+    /** True when [quote] is the same wished item/hull regardless of black-market, d-mod, or price filters. */
+    fun matchesTarget(quote: RareQuote): Boolean {
         if (quote.quantity < 1) return false
-        if (quote.blackMarket && !allowBlackMarkets) return false
-        if (maxAllInPrice > 0f && quote.unitPrice > maxAllInPrice + PRICE_EPSILON) return false
         return if (kind == null) {
-            quote.isShip && quote.data == specIdOrBaseHull && (maxDMods < 0 || quote.dMods <= maxDMods)
+            quote.isShip && quote.data == specIdOrBaseHull
         } else {
             quote.kind == kind && quote.itemId == specIdOrBaseHull && (data == null || quote.data == data)
         }
+    }
+
+    /** True when [quote] satisfies this wish's category, d-mod range, black-market and all-in price criteria. */
+    fun matchesQuote(quote: RareQuote): Boolean {
+        if (!matchesTarget(quote)) return false
+        if (quote.blackMarket && !allowBlackMarkets) return false
+        if (maxAllInPrice > 0f && quote.unitPrice > maxAllInPrice + PRICE_EPSILON) return false
+        return if (kind == null) {
+            quote.dMods >= minDMods && (maxDMods < 0 || quote.dMods <= maxDMods)
+        } else {
+            true
+        }
+    }
+
+    /**
+     * Returns `(reason, detail)` when [quote] is the wished target but rejected by a filter, or null when
+     * it either matches or is an unrelated item.
+     */
+    fun classifyNearMiss(quote: RareQuote): Pair<NearMissReason, Int>? {
+        if (!matchesTarget(quote)) return null
+        if (quote.blackMarket && !allowBlackMarkets) return NearMissReason.BLACK_MARKET to 0
+        if (kind == null) {
+            if (maxDMods >= 0 && quote.dMods > maxDMods) return NearMissReason.TOO_MANY_DMODS to quote.dMods
+            if (minDMods > 0 && quote.dMods < minDMods) return NearMissReason.TOO_FEW_DMODS to quote.dMods
+        }
+        if (maxAllInPrice > 0f && quote.unitPrice > maxAllInPrice + PRICE_EPSILON) {
+            return NearMissReason.OVER_PRICE_CAP to Math.round(quote.unitPrice)
+        }
+        return null
+    }
+
+    /** Records a near miss observed on a polled channel, deduplicating by `(marketId, reason)` and capping size. */
+    fun recordNearMiss(marketId: String, marketName: String, reason: NearMissReason, detail: Int, seenAt: Long) {
+        nearMisses.removeAll { it.marketId == marketId && it.reason == reason }
+        nearMisses.add(0, WishNearMiss(marketId, marketName, reason, detail, seenAt))
+        while (nearMisses.size > MAX_NEAR_MISSES) nearMisses.removeAt(nearMisses.lastIndex)
     }
 
     @Suppress("SENSELESS_COMPARISON")
     private fun readResolve(): Any {
         if (state == null) state = WishState.ACTIVE
         if (settledOrderIds == null) settledOrderIds = HashSet()
+        if (nearMisses == null) nearMisses = ArrayList()
+        if (minDMods < 0) minDMods = 0
         if (boughtOrCommitted < 0) boughtOrCommitted = 0
         if (boughtTotal < 0) boughtTotal = 0
         if (committedInFlight < 0) committedInFlight = 0
@@ -143,6 +205,7 @@ class ProcurementWish(
     companion object {
         private const val serialVersionUID = 1L
         private const val PRICE_EPSILON = 0.5f
+        private const val MAX_NEAR_MISSES = 5
     }
 }
 

@@ -12,6 +12,7 @@ import com.fs.starfarer.api.ui.PositionAPI
 import com.fs.starfarer.api.ui.TextFieldAPI
 import com.fs.starfarer.api.ui.TooltipMakerAPI
 import com.fs.starfarer.api.util.Misc
+import theinvisiblehand.core.dispatch.CargoKind
 import theinvisiblehand.core.procurement.Catalog
 import theinvisiblehand.core.procurement.CatalogTab
 import theinvisiblehand.text.Text
@@ -27,7 +28,7 @@ import theinvisiblehand.ui.WindowKit
 class WishSpecWindow(
     private val specs: List<StaticWishSpec>,
     defaultAllowBlackMarkets: Boolean,
-    private val onPick: (StaticWishSpec, Int, Float, Int, Boolean) -> Unit,
+    private val onPick: (StaticWishSpec, Int, Float, Int, Int, Boolean) -> Unit,
     private val onClose: () -> Unit,
 ) : BaseCustomDialogDelegate() {
 
@@ -36,6 +37,8 @@ class WishSpecWindow(
     private var query = ""
     private var sinceTyping = -1f
     private var allowBlackMarkets = defaultAllowBlackMarkets
+    private var hideKnownHullmods = false
+    private var minDMods = 0
     private var maxDMods = -1
     private var statusText = Text.get("proc.wish.staticHint")
 
@@ -44,6 +47,7 @@ class WishSpecWindow(
     private var priceField: TextFieldAPI? = null
     private var headerElement: TooltipMakerAPI? = null
     private var controlsElement: TooltipMakerAPI? = null
+    private var dmodControlsElement: TooltipMakerAPI? = null
     private var tabsElement: TooltipMakerAPI? = null
     private var listElement: TooltipMakerAPI? = null
     private var statusElement: TooltipMakerAPI? = null
@@ -54,7 +58,7 @@ class WishSpecWindow(
 
     val width: Float = minOf(MAX_WIDTH, Global.getSettings().screenWidth - 80f)
     val height: Float = minOf(MAX_HEIGHT, Global.getSettings().screenHeight - 200f)
-    private val bodyTop = HEADER_HEIGHT + CONTROLS_HEIGHT + TABS_HEIGHT + GAP
+    private val bodyTop = HEADER_HEIGHT + CONTROLS_HEIGHT * 2 + TABS_HEIGHT + GAP
     private val bodyHeight = height - bodyTop - STATUS_HEIGHT
 
     override fun createCustomDialog(panel: CustomPanelAPI, callback: CustomDialogCallback?) {
@@ -113,11 +117,17 @@ class WishSpecWindow(
         buildList()
     }
 
+    private fun isVisibleSpec(spec: StaticWishSpec): Boolean {
+        if (!hideKnownHullmods) return true
+        if (spec.kind != CargoKind.SPECIAL || spec.specIdOrBaseHull != Stock.MODSPEC_ITEM_ID || spec.data.isNullOrEmpty()) return true
+        return Global.getSector().playerFaction?.knowsHullMod(spec.data) != true
+    }
+
     private fun countsByTab(): Map<CatalogTab, Int> {
         val tokens = Catalog.tokens(query)
         val out = tabsOrder.associateWith { 0 }.toMutableMap()
         for (spec in specs) {
-            if (tokens.all { it in spec.searchText }) out[spec.tab] = out.getValue(spec.tab) + 1
+            if (isVisibleSpec(spec) && tokens.all { it in spec.searchText }) out[spec.tab] = out.getValue(spec.tab) + 1
         }
         return out
     }
@@ -159,23 +169,54 @@ class WishSpecWindow(
         topButtons += PolledButton(bm, switch = true) { allowBlackMarkets = bm.isChecked }
         x += 145f + GAP
 
-        val dmodText = Text.get("proc.wish.staticDModLabel")
-        val dmodLbl = row.addPara(dmodText, Misc.getGrayColor(), 0f)
-        val dmodW = row.computeStringWidth(dmodText) + 6f
-        dmodLbl.position.inTL(x, 6f)
-        x += dmodW
-        val dmodChoices = listOf(-1 to Text.get("proc.wish.staticDModAny"), 0 to "0", 1 to "1", 2 to "2")
-        for ((value, label) in dmodChoices) {
-            val btn = checkbox(row, label, maxDMods == value, if (value == -1) 54f else 32f)
-            btn.position.inTL(x, 0f)
-            x += (if (value == -1) 54f else 32f) + 3f
-            topButtons += PolledButton(btn, switch = true) {
-                maxDMods = value
-                rebuildHeader()
-            }
+        val hideHm = checkbox(row, Text.get("proc.window.hideKnownHullmods"), hideKnownHullmods, 180f)
+        hideHm.position.inTL(x, 0f)
+        topButtons += PolledButton(hideHm, switch = true) {
+            hideKnownHullmods = hideHm.isChecked
+            buildTabs()
+            buildList()
         }
         panel.addUIElement(row).inTL(0f, HEADER_HEIGHT)
         controlsElement = row
+
+        val dRow = panel.createUIElement(width, CONTROLS_HEIGHT, false)
+        dRow.setForceProcessInput(true)
+        var dx = 0f
+        val minText = Text.get("proc.wish.staticMinDModLabel")
+        val minLbl = dRow.addPara(minText, Misc.getGrayColor(), 0f)
+        val minW = dRow.computeStringWidth(minText) + 6f
+        minLbl.position.inTL(dx, 6f)
+        dx += minW
+        for (value in listOf(0, 1, 2, 3)) {
+            val btn = checkbox(dRow, value.toString(), minDMods == value, 32f)
+            btn.position.inTL(dx, 0f)
+            dx += 35f
+            topButtons += PolledButton(btn, switch = true) {
+                minDMods = value
+                if (maxDMods in 0 until minDMods) maxDMods = minDMods
+                rebuildHeader()
+            }
+        }
+        dx += GAP
+        val maxText = Text.get("proc.wish.staticDModLabel")
+        val maxLbl = dRow.addPara(maxText, Misc.getGrayColor(), 0f)
+        val maxW = dRow.computeStringWidth(maxText) + 6f
+        maxLbl.position.inTL(dx, 6f)
+        dx += maxW
+        val dmodChoices = listOf(-1 to Text.get("proc.wish.staticDModAny"), 0 to "0", 1 to "1", 2 to "2", 3 to "3", 4 to "4", 5 to "5")
+        for ((value, label) in dmodChoices) {
+            val w = if (value == -1) 54f else 32f
+            val btn = checkbox(dRow, label, maxDMods == value, w)
+            btn.position.inTL(dx, 0f)
+            dx += w + 3f
+            topButtons += PolledButton(btn, switch = true) {
+                maxDMods = value
+                if (maxDMods in 0 until minDMods) minDMods = maxDMods
+                rebuildHeader()
+            }
+        }
+        panel.addUIElement(dRow).inTL(0f, HEADER_HEIGHT + CONTROLS_HEIGHT)
+        dmodControlsElement = dRow
     }
 
     private fun rebuildHeader() {
@@ -184,6 +225,7 @@ class WishSpecWindow(
         topButtons.clear()
         headerElement?.let { panel.removeComponent(it) }
         controlsElement?.let { panel.removeComponent(it) }
+        dmodControlsElement?.let { panel.removeComponent(it) }
         buildHeaderAndControls()
         searchField?.text = currentQuery
         priceField?.text = currentPrice
@@ -208,7 +250,7 @@ class WishSpecWindow(
                 buildList()
             }
         }
-        panel.addUIElement(element).inTL(0f, HEADER_HEIGHT + CONTROLS_HEIGHT + 2f)
+        panel.addUIElement(element).inTL(0f, HEADER_HEIGHT + CONTROLS_HEIGHT * 2 + 2f)
         tabsElement = element
     }
 
@@ -218,7 +260,7 @@ class WishSpecWindow(
         val element = panel.createUIElement(width, bodyHeight, true)
         element.setForceProcessInput(true)
         val tokens = Catalog.tokens(query)
-        val hits = specs.filter { it.tab == tab && tokens.all { tok -> tok in it.searchText } }
+        val hits = specs.filter { it.tab == tab && isVisibleSpec(it) && tokens.all { tok -> tok in it.searchText } }
         if (hits.isEmpty()) element.addPara(Text.get("proc.window.none"), Misc.getGrayColor(), 0f)
         for (spec in hits.take(MAX_ROWS)) row(element, spec)
         if (hits.size > MAX_ROWS) element.addPara(Text.format("proc.window.more", MAX_ROWS, hits.size), Misc.getGrayColor(), GAP)
@@ -267,7 +309,7 @@ class WishSpecWindow(
             buildStatus()
             return
         }
-        onPick(spec, qty, parsed, maxDMods, allowBlackMarkets)
+        onPick(spec, qty, parsed, minDMods, maxDMods, allowBlackMarkets)
         statusText = Text.format("proc.wish.staticAdded", spec.name, if (spec.kind == null) 1 else qty)
         buildStatus()
     }

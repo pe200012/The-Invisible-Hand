@@ -99,6 +99,9 @@ class OrderLine(
     /** Maximum allowed d-mods for ship lines when [hasMaxDModsLimit] is true. */
     var maxDMods: Int = -1
 
+    /** Minimum required d-mods for ship lines (0 = no minimum). */
+    var minDMods: Int = 0
+
     /** Hard cap on total bought units for a wish sub-order; when > 0, overrides [wanted] during replanning (C03). */
     var maxBuyQty: Int = 0
 
@@ -120,8 +123,9 @@ class OrderLine(
         else -> Float.MAX_VALUE
     }
 
-    /** Returns true when a ship with [dMods] satisfies this line's hard d-mod ceiling (M21). */
-    fun allowsShipDMods(dMods: Int): Boolean = !hasMaxDModsLimit || maxDMods < 0 || dMods <= maxDMods
+    /** Returns true when a ship with [dMods] satisfies this line's hard d-mod bounds (M21). */
+    fun allowsShipDMods(dMods: Int): Boolean =
+        dMods >= minDMods && (!hasMaxDModsLimit || maxDMods < 0 || dMods <= maxDMods)
 
     /** The ship picked was sold: [memberId] at [marketId], a ship of the same base hull, is bought instead. */
     fun replaceShip(memberId: String, marketId: String, fuelPerLy: Float, name: String) {

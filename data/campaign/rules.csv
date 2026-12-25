@@ -20,4 +20,5 @@ $entity.nex_sfIntel != null score:1000
 !$tih_commLinkInner
 TIH_CommLink applies",TIH_CommLink show,,,
 tih_commandSF_dispatch,DialogOptionSelected,$option == tih_dispatch_orders,TIH_LootDispatch orders,,,
+tih_commandSF_handoverToGroup,DialogOptionSelected,$option == tih_handover_to_group,TIH_LootDispatch direct,,,
 tih_commandSF_handover,DialogOptionSelected,$option == tih_handover,TIH_Handover,,,

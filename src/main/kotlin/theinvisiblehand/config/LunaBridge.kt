@@ -3,6 +3,7 @@ package theinvisiblehand.config
 import lunalib.lunaSettings.LunaSettings
 import lunalib.lunaSettings.LunaSettingsListener
 import theinvisiblehand.core.settings.BooleanSetting
+import theinvisiblehand.core.settings.ChoiceSetting
 import theinvisiblehand.core.settings.DoubleSetting
 import theinvisiblehand.core.settings.IdListSetting
 import theinvisiblehand.core.settings.IntSetting
@@ -37,6 +38,7 @@ internal object LunaBridge {
                 is IntSetting -> LunaSettings.getInt(MOD_ID, def.lunaId)
                 is BooleanSetting -> LunaSettings.getBoolean(MOD_ID, def.lunaId)
                 is IdListSetting -> LunaSettings.getString(MOD_ID, def.lunaId)
+                is ChoiceSetting -> LunaSettings.getString(MOD_ID, def.lunaId)
             }
         }
     }
@@ -58,6 +60,7 @@ internal object LunaBridge {
                 is IntSetting -> creator.addInt(MOD_ID, def.lunaId, name, desc, defaults[def], def.min, def.max, tab)
                 is BooleanSetting -> creator.addBoolean(MOD_ID, def.lunaId, name, desc, defaults[def], tab)
                 is IdListSetting -> creator.addString(MOD_ID, def.lunaId, name, desc, defaults[def].joinToString(", "), tab)
+                is ChoiceSetting -> creator.addString(MOD_ID, def.lunaId, name, desc, defaults[def], tab)
             }
         }
         creator.refresh(MOD_ID)

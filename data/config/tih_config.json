@@ -62,6 +62,7 @@
   "procurement": {
     "priceTolerancePercent": 10,
     "detourCostPerDay": 1000,
+    "rareIntelGating": "auto",
     "intelFreshDays": 7,
     "wishIntervalDays": 3,
     "wishExpiryDays": 30
@@ -105,6 +106,12 @@
     "basePercent": 0.5,
     "riskPercent": 4.5,
     "escortDiscountPercent": 65
+  },
+
+  # --- Balance rules ("auto" follows Extended Mode; "on" / "off" overrides) ---
+  "balance": {
+    "unshieldedFleets": "auto",
+    "networkOperatingFee": "auto"
   },
 
   # --- History and fleet behaviour ---

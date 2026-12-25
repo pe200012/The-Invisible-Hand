@@ -14,6 +14,7 @@ import theinvisiblehand.core.autotrade.LotLedger
 import theinvisiblehand.core.autotrade.NetworkOperatingFee
 import theinvisiblehand.core.autotrade.SaleSettlement
 import theinvisiblehand.core.trade.BudgetSnapshot
+import theinvisiblehand.game.BalancePolicy
 import theinvisiblehand.game.Fleets
 import theinvisiblehand.game.GameMode
 import theinvisiblehand.game.NexBridge
@@ -267,22 +268,33 @@ internal object TradeReport {
      * overwrite. Never touches `OUTPOSTS` and never writes to `previousReport`.
      */
     fun recomputeOperatingFee() {
-        if (!GameMode.isExtended()) return
         val sector = Global.getSector() ?: return
         val shared = SharedData.getData() ?: return
         val current = shared.currentReport ?: return
+        val existingNode = operatingFeeNode(current)
+        if (!BalancePolicy.networkOperatingFee()) {
+            if (existingNode != null) {
+                existingNode.income = 0f
+                existingNode.upkeep = 0f
+                (existingNode.custom as? NetworkOperatingFeeLine)?.let {
+                    it.feeApplied = 0L
+                    it.shadowOnly = true
+                }
+            }
+            return
+        }
         val clock = sector.clock ?: return
         val currentPeriodId = NetworkOperatingFee.formatPeriodId(clock.cycle, clock.month)
         val previousLine = shared.previousReport?.let { operatingFeeNode(it)?.custom as? NetworkOperatingFeeLine }
-        val existingNode = operatingFeeNode(current)
         val reportLines = current.allNodes.mapNotNull { it.custom as? TradeReportLine }
+        val (threshold, exponent) = BalancePolicy.operatingFeeParams()
         val calc = computeOperatingFeeState(
             currentLines = reportLines,
             previousLine = previousLine,
             currentPeriodId = currentPeriodId,
             startPeriodId = AutoTradeManager.get().operatingFeeStartPeriod,
-            threshold = GameMode.corruptionThreshold().toDouble(),
-            exponent = GameMode.corruptionExponent().toDouble(),
+            threshold = threshold,
+            exponent = exponent,
             extendedMode = true,
         ) ?: return
         if (existingNode == null && calc.profitBase == 0L && calc.openingLoss == 0L && calc.fee == 0L && reportLines.none { it.prepaidProfit > 0f || it.absorbedLoss > 0f || it.cargoLoss > 0f || it.directFees > 0f }) {

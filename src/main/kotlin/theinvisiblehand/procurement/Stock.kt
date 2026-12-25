@@ -39,6 +39,7 @@ import theinvisiblehand.core.procurement.PurchasePlanner
 import theinvisiblehand.core.procurement.RareQuote
 import theinvisiblehand.core.time.NEVER
 import theinvisiblehand.game.BlackMarketTariff
+import theinvisiblehand.game.BalancePolicy
 import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.Economy
@@ -154,7 +155,7 @@ class StockCatalog(
 /** Open, military and optional black-market offers at the prices the player pays with the transponder on. */
 object Stock {
     /** String value shared by 0.98a and 0.98.5a (`Items.MODSPEC` constant only exists on 0.98.5a). */
-    private const val MODSPEC_ITEM_ID = "modspec"
+    internal const val MODSPEC_ITEM_ID = "modspec"
     private val playerFaction get() = Global.getSector().playerFaction
     private val log = Global.getLogger(Stock::class.java)
 
@@ -263,7 +264,7 @@ object Stock {
     fun accessDigest(allowBlackMarkets: Boolean): String {
         val commission = Misc.getCommissionFactionId().orEmpty()
         val sb = StringBuilder()
-        sb.append(if (GameMode.isExtended()) "ext" else "std")
+        sb.append(if (BalancePolicy.rareIntelGating()) "gated" else "open")
         sb.append('|').append(if (allowBlackMarkets) "bm1" else "bm0")
         sb.append('|').append(commission)
         for (market in markets().sortedBy { it.id }) {
@@ -474,7 +475,7 @@ object Stock {
 
     /** Refreshes open and military stock only when due (normal mode) and measures travel from [fleet] once. */
     fun scan(fleet: CampaignFleetAPI): StockListing {
-        val extended = GameMode.isExtended()
+        val extended = BalancePolicy.rareIntelGating()
         val portIntel = if (extended) ProcurementManager.get().portIntel() else null
         if (extended && portIntel != null) pruneAllInvalidIntel(portIntel)
         val markets = markets()
@@ -698,6 +699,7 @@ object Stock {
         val seenHulls = HashSet<String>()
         for (hull in settings.allShipHullSpecs) {
             if (!isStaticHullAllowed(hull.hullId, hull.baseHullId, hull.baseValue, hull.hints, hull.isDHull, hull.isDefaultDHull)) continue
+            if (!CodexVisibility.canListShip(hull)) continue
             if (!seenHulls.add(hull.baseHullId)) continue
             val name = hull.hullNameWithDashClass
             val text = listOf(name, hull.hullId, hull.baseHullId, hull.manufacturer.orEmpty(), hull.hullSize.name, Text.get("proc.hullSize.${hull.hullSize.name}")).joinToString(" ").lowercase()
@@ -715,6 +717,7 @@ object Stock {
         for (weapon in settings.allWeaponSpecs) {
             if (weapon.weaponId.isNullOrBlank() || weapon.baseValue <= 0f) continue
             if (AIHints.SYSTEM in weapon.aiHints || weapon.hasTag("no_drop") || weapon.hasTag("hidden")) continue
+            if (!CodexVisibility.canListWeapon(weapon)) continue
             val key = CargoKey(CargoKind.WEAPON, weapon.weaponId, null)
             val text = listOf(weapon.weaponName, weapon.weaponId, weapon.manufacturer.orEmpty(), weapon.size.displayName, weapon.type.displayName, Text.get("proc.weaponSize.${weapon.size.name}"), Text.get("proc.weaponType.${weapon.type.name}")).joinToString(" ").lowercase()
             out += StaticWishSpec(
@@ -731,6 +734,7 @@ object Stock {
         for (wing in settings.allFighterWingSpecs) {
             if (wing.id.isNullOrBlank() || wing.baseValue <= 0f) continue
             if (wing.hasTag("no_drop") || wing.hasTag("hidden")) continue
+            if (!CodexVisibility.canListFighter(wing)) continue
             val key = CargoKey(CargoKind.FIGHTER, wing.id, null)
             val text = listOf(wing.wingName, wing.id, wing.roleDesc.orEmpty()).joinToString(" ").lowercase()
             out += StaticWishSpec(
@@ -746,6 +750,7 @@ object Stock {
         }
         for (mod in settings.allHullModSpecs) {
             if (mod.id.isNullOrBlank() || mod.isHidden || mod.isHiddenEverywhere || mod.baseValue <= 0f) continue
+            if (!CodexVisibility.canListHullMod(mod)) continue
             val key = CargoKey(CargoKind.SPECIAL, MODSPEC_ITEM_ID, mod.id)
             val text = listOf(mod.displayName, mod.id, mod.manufacturer.orEmpty()).joinToString(" ").lowercase()
             out += StaticWishSpec(
@@ -762,6 +767,7 @@ object Stock {
         for (spec in settings.allSpecialItemSpecs) {
             if (spec.id.isNullOrBlank() || spec.id == MODSPEC_ITEM_ID) continue
             if (spec.hasTag("no_drop") || spec.hasTag("hidden") || spec.name.isNullOrBlank()) continue
+            if (!CodexVisibility.canListSpecialItem(spec)) continue
             val key = CargoKey(CargoKind.SPECIAL, spec.id, null)
             val text = listOf(spec.name, spec.id, spec.manufacturer.orEmpty()).joinToString(" ").lowercase()
             out += StaticWishSpec(
@@ -846,7 +852,7 @@ object Stock {
         lines: Collection<OrderLine>,
         room: CargoRoom,
         allowBlackMarkets: Boolean,
-        extendedMode: Boolean = GameMode.isExtended(),
+        extendedMode: Boolean = BalancePolicy.rareIntelGating(),
         portIntel: PortIntelStore? = if (extendedMode) ProcurementManager.get().portIntel() else null,
         lockedMemberIds: Set<String> = emptySet(),
     ): List<Offer> {
@@ -982,7 +988,7 @@ object Stock {
     fun listedShip(
         line: OrderLine,
         allowBlackMarkets: Boolean,
-        extendedMode: Boolean = GameMode.isExtended(),
+        extendedMode: Boolean = BalancePolicy.rareIntelGating(),
         portIntel: PortIntelStore? = if (extendedMode) ProcurementManager.get().portIntel() else null,
         dockedAtMarketId: String? = null,
     ): Pair<SubmarketAPI, FleetMemberAPI>? {
@@ -1015,7 +1021,7 @@ object Stock {
         line: OrderLine,
         picked: Set<String>,
         limit: Int = Int.MAX_VALUE,
-        extendedMode: Boolean = GameMode.isExtended(),
+        extendedMode: Boolean = BalancePolicy.rareIntelGating(),
         portIntel: PortIntelStore? = if (extendedMode) ProcurementManager.get().portIntel() else null,
         dockedAtMarketId: String? = null,
     ): List<Pair<FleetMemberAPI, Float>> {
@@ -1038,7 +1044,7 @@ object Stock {
         sub: SubmarketAPI,
         line: OrderLine,
         picked: Set<String>,
-        extendedMode: Boolean = GameMode.isExtended(),
+        extendedMode: Boolean = BalancePolicy.rareIntelGating(),
         portIntel: PortIntelStore? = if (extendedMode) ProcurementManager.get().portIntel() else null,
         dockedAtMarketId: String? = null,
     ): Pair<FleetMemberAPI, Float>? =

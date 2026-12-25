@@ -133,6 +133,9 @@ procurement.priceTolerancePercent  (default: 10)
 procurement.detourCostPerDay  (default: 1000)
   Detour Cost per Day: A task group buys at a cheaper market farther away only if that saves at least this many credits for each day it adds to the trip. Lower it to save credits, raise it for faster deliveries.
 
+procurement.rareIntelGating  (default: auto)
+  Rare Intel Gating (auto/on/off): Gate rare procurement items (ships, weapons, fighters, hullmods, special items) behind visited port snapshots and finite wishlists. auto enables this in Extended Mode only; on or off overrides it in any mode.
+
 procurement.intelFreshDays  (default: 7)
   Rare Intel Freshness (days): Days a rare-item channel snapshot stays marked fresh in Extended Mode before showing as an outdated lead.
 
@@ -216,6 +219,12 @@ insurance.riskPercent  (default: 4.5)
 
 insurance.escortDiscountPercent  (default: 65)
   Escort Insurance Discount (percent): Maximum share of the risk portion waived when active combat escorts meet the cargo demand.
+
+balance.unshieldedFleets  (default: auto)
+  Unshielded Logistics Fleets (auto/on/off): Remove artificial anti-engagement flags from trade and logistics fleets (real encounters, 0 route insurance, courier combat escorts). auto enables this in Extended Mode only; on or off overrides it in any mode.
+
+balance.networkOperatingFee  (default: auto)
+  Auto-Trade Network Operating Fee (auto/on/off): Apply the standalone diminishing-returns monthly operating fee on realized auto-trade profit. auto enables this in Extended Mode only; on or off overrides it in any mode (falls back to 200k threshold, exponent 2 outside Extended).
 
 history.maxSize  (default: 50)
   Trade History Size: Number of trades remembered per fleet. Trades of the last 90 days are kept regardless, for the average profit per day.

@@ -44,6 +44,7 @@ import theinvisiblehand.core.transfer.TransferShipState
 import theinvisiblehand.core.transfer.TransferShortfall
 import theinvisiblehand.core.transfer.TransferStage
 import theinvisiblehand.dispatch.DispatchPricing
+import theinvisiblehand.game.BalancePolicy
 import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.CombatReconciler
@@ -1020,7 +1021,7 @@ class TransferManager private constructor() : EveryFrameScript, Serializable {
         }
         order.assignmentEpoch = epoch
         order.carrierEpoch = NexBridge.carrierEpoch(fleet, epoch)
-        order.unshieldedContract = GameMode.isExtended() && order.insurancePaid == 0L
+        order.unshieldedContract = BalancePolicy.unshieldedFleets() && order.insurancePaid == 0L
         // Record confirmed rendezvous (if unset) and freeze pursuit deadline immediately on departure (M15).
         if (order.destination == TransferDestination.PLAYER) {
             if (!order.hasRendezvous) {

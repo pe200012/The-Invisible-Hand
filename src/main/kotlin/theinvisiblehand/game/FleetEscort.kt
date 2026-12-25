@@ -102,7 +102,7 @@ object FleetEscort {
         cargoSpace: Float,
         alreadyPaid: Long,
     ): Long {
-        if (fleet == null || destEntity == null || GameMode.isExtended()) return 0L
+        if (fleet == null || destEntity == null || BalancePolicy.unshieldedFleets()) return 0L
         if (!insuredValue.isFinite() || insuredValue <= 0.0 || !cargoSpace.isFinite() || cargoSpace <= 0f) return 0L
         if (fleet.containingLocation != null && fleet.containingLocation === destEntity.containingLocation &&
             Misc.getDistance(fleet.location, destEntity.location) <= destEntity.radius + ModSettings.current.behavior.arrivalDistance * 3f

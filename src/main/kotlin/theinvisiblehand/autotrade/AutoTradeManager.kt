@@ -29,6 +29,7 @@ import theinvisiblehand.core.time.NEVER
 import theinvisiblehand.dispatch.LootDispatchManager
 import theinvisiblehand.procurement.ProcurementManager
 import theinvisiblehand.core.trade.BudgetSnapshot
+import theinvisiblehand.game.BalancePolicy
 import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.CombatReconciler
 import theinvisiblehand.game.Economy
@@ -238,7 +239,7 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
     private fun dutyModeFor(agent: AutoTradeAgent): DutyMode {
         val protectedLeg = agent.phase == AgentPhase.TO_DEST && agent.leg != null && !agent.unshieldedContract
         val unshielded = FleetDutyRules.contractUnshielded(
-            extendedMode = GameMode.isExtended(),
+            extendedMode = BalancePolicy.unshieldedFleets(),
             insurancePaid = agent.leg?.insurancePaid ?: 0L,
             existingUnshielded = agent.unshieldedContract,
             hasActiveProtectedLeg = protectedLeg,
@@ -267,7 +268,7 @@ class AutoTradeManager private constructor() : EveryFrameScript, Serializable {
         agent.orderId = orderId
         agent.assignmentEpoch = epoch
         agent.carrierEpoch = NexBridge.carrierEpoch(fleet, epoch)
-        agent.unshieldedContract = GameMode.isExtended()
+        agent.unshieldedContract = BalancePolicy.unshieldedFleets()
         agent.markLotLedgerMigrated()
         adopt(fleet, agent, intel = null)
         // Lock a fresh reserve snapshot when auto-trade begins a run.

@@ -19,6 +19,7 @@ import theinvisiblehand.core.dispatch.DispatchMode
 import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.Fleets
 import theinvisiblehand.game.GameMode
+import theinvisiblehand.game.BalancePolicy
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.NexBridge
 import theinvisiblehand.game.StarsectorTradeMarkets
@@ -77,11 +78,11 @@ sealed class Carrier {
             )
         }
 
-        /** Non-refundable escort hiring fee in Extended Mode (`max(5000, burnCost * 0.25)`); always 0 in normal mode. */
+        /** Non-refundable escort hiring fee when fleets fly unshielded (`max(5000, burnCost * 0.25)`). */
         fun escortFee(pickup: SectorEntityToken, target: SectorEntityToken): Float =
-            DispatchEstimates.courierEscortCost(GameMode.isExtended(), escortFP, burnCost(pickup, target))
+            DispatchEstimates.courierEscortCost(BalancePolicy.unshieldedFleets(), escortFP, burnCost(pickup, target))
 
-        /** Fuel and supplies for both legs, storage freight when storing, plus Extended escort hire fee. */
+        /** Fuel and supplies for both legs, storage freight when storing, plus unshielded escort hire fee. */
         override fun tripCost(pickup: SectorEntityToken, target: SectorEntityToken, mode: DispatchMode, units: Float): Float {
             val deliveryLy = Misc.getDistanceLY(pickup, target)
             val burn = burnCost(pickup, target)
@@ -90,7 +91,7 @@ sealed class Carrier {
             } else {
                 0f
             }
-            return burn + freight + DispatchEstimates.courierEscortCost(GameMode.isExtended(), escortFP, burn)
+            return burn + freight + DispatchEstimates.courierEscortCost(BalancePolicy.unshieldedFleets(), escortFP, burn)
         }
 
         /** Puts the freighters into the sector next to [origin]. */
@@ -146,7 +147,7 @@ sealed class Carrier {
         private fun courier(pickup: SectorEntityToken): Courier? {
             val origin = Markets.tradeable(Global.getSector().playerFaction)
                 .minByOrNull { RouteLocationCalculator.getTravelDays(it.primaryEntity, pickup) } ?: return null
-            val escortFP = if (GameMode.isExtended()) ModSettings.current.dispatch.courierEscortFP.coerceAtLeast(0) else 0
+            val escortFP = if (BalancePolicy.unshieldedFleets()) ModSettings.current.dispatch.courierEscortFP.coerceAtLeast(0) else 0
             val fleet = assembleCourier(origin, escortFP) ?: return null
             return Courier(origin, fleet, escortFP)
         }

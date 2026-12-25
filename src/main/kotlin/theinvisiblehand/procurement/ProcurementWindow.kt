@@ -16,6 +16,7 @@ import com.fs.starfarer.api.ui.TooltipMakerAPI.TooltipCreator
 import com.fs.starfarer.api.ui.TooltipMakerAPI.TooltipLocation
 import com.fs.starfarer.api.util.Misc
 import theinvisiblehand.config.ModSettings
+import theinvisiblehand.core.dispatch.CargoKind
 import theinvisiblehand.core.dispatch.CargoRoom
 import theinvisiblehand.core.procurement.Cart
 import theinvisiblehand.core.procurement.Catalog
@@ -25,6 +26,7 @@ import theinvisiblehand.core.procurement.CatalogTab
 import theinvisiblehand.core.procurement.ChannelSnapshot
 import theinvisiblehand.core.time.isRecordedTime
 import theinvisiblehand.dispatch.DispatchText
+import theinvisiblehand.game.BalancePolicy
 import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.GameMode
 import theinvisiblehand.game.Markets
@@ -56,8 +58,20 @@ class ProcurementWindow(
     private var entriesById = entries.associateBy { it.lineId }
     private var tab = CatalogTab.entries.firstOrNull { t -> entries.any { it.tab == t } } ?: CatalogTab.WEAPONS
     private var sort = CatalogSort.PRICE
+    private var hideKnownHullmods = false
     private var query = ""
     private var sinceTyping = -1f
+
+    private fun visibleEntries(): List<CatalogEntry> =
+        if (!hideKnownHullmods) entries else entries.filterNot { isKnownHullmod(it) }
+
+    private fun isKnownHullmod(entry: CatalogEntry): Boolean {
+        val key = stock.goods[entry.lineId]?.key ?: return false
+        return key.kind == CargoKind.SPECIAL &&
+            key.id == Stock.MODSPEC_ITEM_ID &&
+            !key.data.isNullOrEmpty() &&
+            Global.getSector().playerFaction?.knowsHullMod(key.data) == true
+    }
 
     private lateinit var panel: CustomPanelAPI
     private var field: TextFieldAPI? = null
@@ -132,7 +146,7 @@ class ProcurementWindow(
 
     private fun applySearch() {
         sinceTyping = -1f
-        val counts = Catalog.counts(entries, query)
+        val counts = Catalog.counts(visibleEntries(), query)
         if (counts.getValue(tab) == 0) CatalogTab.entries.firstOrNull { counts.getValue(it) > 0 }?.let { tab = it }
         buildTabs()
         buildList(keepScroll = false)
@@ -161,7 +175,7 @@ class ProcurementWindow(
             }
         }, TooltipLocation.BELOW)
         searchButtons += PolledButton(toggle, switch = true) {
-            if (GameMode.isExtended()) Stock.pruneAllInvalidIntel(ProcurementManager.get().portIntel())
+            if (BalancePolicy.rareIntelGating()) Stock.pruneAllInvalidIntel(ProcurementManager.get().portIntel())
             allowBlackMarkets = toggle.isChecked
             // Always recompute entries, lowest prices and cart validity after toggling channels or access drift (M19/m05).
             entriesById = entries.associateBy { it.lineId }
@@ -172,8 +186,24 @@ class ProcurementWindow(
             applySearch()
             buildCart()
         }
+        val hideHm = checkbox(element, Text.get("proc.window.hideKnownHullmods"), hideKnownHullmods, HIDE_HULLMODS_WIDTH)
+        hideHm.position.inTL(SEARCH_LABEL_WIDTH + SEARCH_FIELD_WIDTH + BLACK_MARKETS_WIDTH + GAP * 2, 0f)
+        element.addTooltipToPrevious(object : TooltipCreator {
+            override fun isTooltipExpandable(tooltipParam: Any?) = false
+
+            override fun getTooltipWidth(tooltipParam: Any?) = 320f
+
+            override fun createTooltip(tooltip: TooltipMakerAPI, expanded: Boolean, tooltipParam: Any?) {
+                tooltip.addPara(Text.get("proc.window.hideKnownHullmodsTip"), 0f)
+            }
+        }, TooltipLocation.BELOW)
+        searchButtons += PolledButton(hideHm, switch = true) {
+            hideKnownHullmods = hideHm.isChecked
+            buildTabs()
+            buildList(keepScroll = false)
+        }
         val who = element.addPara(Text.format("proc.window.buyingFor", fleetName), Misc.getGrayColor(), 0f)
-        who.position.inTL(SEARCH_LABEL_WIDTH + SEARCH_FIELD_WIDTH + BLACK_MARKETS_WIDTH + GAP * 2, 6f)
+        who.position.inTL(SEARCH_LABEL_WIDTH + SEARCH_FIELD_WIDTH + BLACK_MARKETS_WIDTH + HIDE_HULLMODS_WIDTH + GAP * 3, 6f)
         panel.addUIElement(element).inTL(0f, 0f)
     }
 
@@ -182,7 +212,7 @@ class ProcurementWindow(
         tabButtons.clear()
         val element = panel.createUIElement(width, TABS_HEIGHT, false)
         element.setForceProcessInput(true)
-        val counts = Catalog.counts(entries, query)
+        val counts = Catalog.counts(visibleEntries(), query)
         val sortText = Text.get("proc.window.sortLabel")
         val sortBlock = CatalogSort.entries.size * (SORT_WIDTH + 4f) + element.computeStringWidth(sortText) + 12f
         val tabs = CatalogTab.entries.size
@@ -238,7 +268,7 @@ class ProcurementWindow(
         listButtons.clear()
         val element = panel.createUIElement(listWidth, bodyHeight, true)
         element.setForceProcessInput(true)
-        val hits = Catalog.select(entries, tab, query, sort)
+        val hits = Catalog.select(visibleEntries(), tab, query, sort)
         if (hits.isEmpty()) element.addPara(Text.get("proc.window.none"), Misc.getGrayColor(), 0f)
         for (entry in hits.take(MAX_ROWS)) row(element, entry)
         if (hits.size > MAX_ROWS) element.addPara(Text.format("proc.window.more", MAX_ROWS, hits.size), Misc.getGrayColor(), GAP)
@@ -509,8 +539,9 @@ class ProcurementWindow(
         const val GAP = 10f
         const val SEARCH_HEIGHT = 28f
         const val SEARCH_LABEL_WIDTH = 70f
-        const val SEARCH_FIELD_WIDTH = 300f
-        const val BLACK_MARKETS_WIDTH = 150f
+        const val SEARCH_FIELD_WIDTH = 280f
+        const val BLACK_MARKETS_WIDTH = 145f
+        const val HIDE_HULLMODS_WIDTH = 180f
         const val TABS_HEIGHT = 30f
         const val TAB_WIDTH = 150f
         const val SORT_WIDTH = 90f

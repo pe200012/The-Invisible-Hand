@@ -1,6 +1,7 @@
 package theinvisiblehand.dispatch
 
 import com.fs.starfarer.api.Global
+import com.fs.starfarer.api.campaign.CampaignFleetAPI
 import com.fs.starfarer.api.campaign.CargoAPI
 import com.fs.starfarer.api.campaign.CargoPickerListener
 import com.fs.starfarer.api.campaign.CargoStackAPI
@@ -28,14 +29,17 @@ import theinvisiblehand.core.dispatch.DispatchMenuState
 import theinvisiblehand.core.dispatch.DispatchMode
 import theinvisiblehand.core.dispatch.DispatchRules
 import theinvisiblehand.core.dispatch.MarketChoice
+import theinvisiblehand.game.BalancePolicy
 import theinvisiblehand.game.CampaignClock
 import theinvisiblehand.game.CargoRules
 import theinvisiblehand.game.CombatReconciler
 import theinvisiblehand.game.CommLinks
+import theinvisiblehand.game.FleetEscort
 import theinvisiblehand.game.GameMode
 import theinvisiblehand.game.Markets
 import theinvisiblehand.game.PlayerTreasury
 import theinvisiblehand.game.TravelTime
+import theinvisiblehand.logistics.Hauls
 import theinvisiblehand.text.Text
 import theinvisiblehand.ui.UiSounds
 
@@ -52,11 +56,17 @@ class LootDispatchDialog(
     private val orphanId: String? = null,
     private val onLeave: (() -> Unit)? = null,
     private val introduced: Boolean = false,
+    /** When non-null, hands cargo directly to this nearby task group without building a cache. */
+    private val directFleet: CampaignFleetAPI? = null,
+    /** Replaces dialog.dismiss() when embedded inside another interaction dialog (such as Logistics & trade). */
+    private val back: (() -> Unit)? = null,
 ) : InteractionDialogPlugin {
 
     private enum class Option { CARRIER, CARGO, DESTINATION, DISPATCH, LEAVE, BACK }
 
     private class PickCarrier(val index: Int)
+
+    private val isDirect: Boolean get() = directFleet != null
 
     private lateinit var dialog: InteractionDialogAPI
     private lateinit var pickup: SectorEntityToken
@@ -77,20 +87,31 @@ class LootDispatchDialog(
         destinations = DestinationMenu(dialog, Destinations())
         DispatchOfficer.show(dialog)
         val record = orphan
-        pickup = record?.let { CargoSites.byId(it.siteId) } ?: player
+        val direct = directFleet
+        pickup = direct ?: record?.let { CargoSites.byId(it.siteId) } ?: player
         if (record != null) {
             state.selectCargo(CargoSelection(record.manifest.associate { it.key to it.quantity }))
             Markets.byId(record.targetMarketId)?.let { state.selectTarget(it.id, it.name, record.mode) }
         }
-        carriers = Carrier.available(pickup)
-        cachedCourier = carriers.filterIsInstance<Carrier.Courier>().firstOrNull()
-        carrier = carriers.firstOrNull { it.isAvailable() } ?: carriers.firstOrNull()
-        if (!introduced) {
-            val site = record?.let { CargoSites.byId(it.siteId) }
-            dialog.textPanel.addPara(site?.let { Text.format("dispatch.dialog.greetingSite", CargoSites.where(it)) } ?: Text.get("dispatch.dialog.greeting"))
-            describeSite()
+        if (direct != null) {
+            val tg = Carrier.TaskGroup(direct)
+            carriers = listOf(tg)
+            carrier = tg
+        } else {
+            carriers = Carrier.available(pickup)
+            cachedCourier = carriers.filterIsInstance<Carrier.Courier>().firstOrNull()
+            carrier = carriers.firstOrNull { it.isAvailable() } ?: carriers.firstOrNull()
         }
-        if (carrier == null) warn("dispatch.dialog.noCarrier", refresh = false) else describeCarrier()
+        if (!introduced) {
+            if (direct != null) {
+                Text.para(dialog.textPanel, "dispatch.dialog.greetingDirect", direct.name)
+            } else {
+                val site = record?.let { CargoSites.byId(it.siteId) }
+                dialog.textPanel.addPara(site?.let { Text.format("dispatch.dialog.greetingSite", CargoSites.where(it)) } ?: Text.get("dispatch.dialog.greeting"))
+                describeSite()
+            }
+        }
+        if (carrier == null) warn("dispatch.dialog.noCarrier", refresh = false) else if (!isDirect) describeCarrier()
         showOptions()
     }
 
@@ -120,7 +141,10 @@ class LootDispatchDialog(
         val options = dialog.optionPanel
         options.clearOptions()
         val c = carrier
-        if (c != null) {
+        if (isDirect && c != null) {
+            options.addOption(Text.format("dispatch.option.carrierDirect", c.name), Option.CARRIER, carrierTerms(c))
+            options.setEnabled(Option.CARRIER, false)
+        } else if (c != null) {
             val tip = carrierTerms(c) + "\n\n" + Text.get("dispatch.option.carrierTip")
             options.addOption(Text.format("dispatch.option.carrier", c.name, Text.days(c.daysTo(pickup))), Option.CARRIER, tip)
         } else {
@@ -156,7 +180,10 @@ class LootDispatchDialog(
         if (problems.isNotEmpty()) options.setEnabled(Option.DISPATCH, false)
         options.setShortcut(Option.DISPATCH, Keyboard.KEY_RETURN, false, false, false, false)
 
-        options.addOption(Text.get("dispatch.option.leave"), Option.LEAVE, Text.get("dispatch.option.leaveTip"))
+        val leaveKey = if (back != null) "command.option.back" else "dispatch.option.leave"
+        val leaveTip = if (back != null) null else Text.get("dispatch.option.leaveTip")
+        if (leaveTip != null) options.addOption(Text.get(leaveKey), Option.LEAVE, leaveTip)
+        else options.addOption(Text.get(leaveKey), Option.LEAVE)
         options.setShortcut(Option.LEAVE, Keyboard.KEY_ESCAPE, false, false, false, true)
     }
 
@@ -302,7 +329,7 @@ class LootDispatchDialog(
                             highlight = if (room.holds(load)) Misc.getHighlightColor() else Misc.getNegativeHighlightColor(),
                         )
                     }
-                    if (orphan == null) {
+                    if (orphan == null && !isDirect) {
                         val cost = CacheCost.of(load.totalSpace, dispatchSettings)
                         val materials = CacheRules.describe(cost)
                         if (materials.isNotEmpty()) Text.para(panel, 10f, "dispatch.receipt.materials", materials)
@@ -413,12 +440,41 @@ class LootDispatchDialog(
 
     // --- the order -------------------------------------------------------------------------------
 
+    private fun directInsuranceEstimate(market: MarketAPI, selection: CargoSelection): Long {
+        val fleet = directFleet ?: return 0L
+        if (BalancePolicy.unshieldedFleets()) return 0L
+        val chosen = items(selection, state.mode)
+        if (chosen.isEmpty()) return 0L
+        val load = CargoRules.load(chosen)
+        val space = load.cargo + load.fuel + load.personnel
+        val lines = chosen.map { (k, q) -> theinvisiblehand.core.dispatch.ManifestLine(k.kind, k.id, k.data, q) }
+        val insuredValue = FleetEscort.estimateManifestValue(lines)
+        return FleetEscort.quoteIncremental(
+            fleet = fleet,
+            destEntity = market.primaryEntity,
+            disrupted = FleetEscort.isDisrupted(market),
+            knownHostileThreat = FleetEscort.hasKnownHostileThreat(market, fleet.faction),
+            insuredValue = insuredValue,
+            cargoSpace = space,
+            alreadyPaid = 0L,
+        )
+    }
+
     /** Everything that keeps the order from going out now; empty when Confirm may be pressed. */
     private fun problems(): List<String> {
         val c = carrier ?: return listOf(Text.get("dispatch.dialog.noCarrier"))
         val out = ArrayList<String>()
         if (c is Carrier.TaskGroup && c.carryingTradeCargo) out += Text.get("dispatch.dialog.carrierCarryingTrade")
-        if (orphan == null) {
+        if (isDirect) {
+            val fleet = directFleet!!
+            if (!Hauls.nextToPlayer(fleet)) out += Text.get("command.option.handoverTooFar")
+            if (manager.activeCount() >= dispatchSettings.maxActive) out += Text.get("command.option.handoverMaxActive")
+            if (c is Carrier.TaskGroup && c.trading && !dispatchSettings.useTradingTaskGroups) {
+                out += Text.get("command.option.handoverTradingDisabled")
+            } else if (!c.isAvailable() && !(c is Carrier.TaskGroup && c.carryingTradeCargo)) {
+                out += Text.get("command.option.handoverBusy")
+            }
+        } else if (orphan == null) {
             (CacheRules.site(player) as? CacheRules.Site.Unavailable)?.let { out += it.reason }
             CacheRules.watched(player)?.let { out += it }
         }
@@ -427,7 +483,7 @@ class LootDispatchDialog(
         if (selection == null) out += Text.get("dispatch.dialog.selectCargoFirst")
         if (market == null) out += Text.get("dispatch.dialog.selectTargetFirst")
         doesNotFit()?.let { out += it }
-        if (orphan == null) {
+        if (orphan == null && !isDirect) {
             val items = selection?.let { items(it, state.mode) }.orEmpty()
             CacheRules.unaffordable(CacheRules.cost(items), player.cargo, items)?.let { out += it }
         }
@@ -449,7 +505,9 @@ class LootDispatchDialog(
         val faction = Global.getSector().playerFaction
         info.addSectionHeading(Text.get("dispatch.receipt.title"), faction.baseUIColor, faction.darkUIColor, Alignment.MID, 0f)
         val r = orphan
-        if (r != null) {
+        if (isDirect) {
+            info.addPara(Text.get("dispatch.receipt.directHandover"), PARAGRAPH)
+        } else if (r != null) {
             manager.daysUntilLooted(r)?.let { Text.para(info, PARAGRAPH, "dispatch.site.lootedIn", Text.days(it)) }
         } else {
             val site = CacheRules.site(player)
@@ -466,10 +524,12 @@ class LootDispatchDialog(
         val market = Markets.byId(state.targetMarketId)
         val selection = state.selection?.takeUnless { it.isEmpty() }
         if (c != null) {
-            val delayTarget = (c as? Carrier.Courier)?.origin?.primaryEntity ?: c.fleet
-            if (!CommLinks.isInstant(delayTarget)) {
-                val delay = CommLinks.delayDays(delayTarget)
-                warnings += Text.format("dispatch.dialog.offlineWarning", Text.days(delay))
+            if (!isDirect) {
+                val delayTarget = (c as? Carrier.Courier)?.origin?.primaryEntity ?: c.fleet
+                if (!CommLinks.isInstant(delayTarget)) {
+                    val delay = CommLinks.delayDays(delayTarget)
+                    warnings += Text.format("dispatch.dialog.offlineWarning", Text.days(delay))
+                }
             }
             tooLate(c)?.let { warnings += it }
             if (market?.starSystem != null && CombatReconciler.get().defeatWarningFor(c.fleet.id, market.starSystem.id)) {
@@ -480,7 +540,12 @@ class LootDispatchDialog(
             val key = if (state.mode == DispatchMode.STORE) "dispatch.receipt.store" else "dispatch.receipt.sell"
             Text.para(info, PARAGRAPH, key, market.name, Text.days(tripDays(c, market.primaryEntity)))
             if (selection != null) {
-                Text.para(info, LINE, "dispatch.dialog.tripCost", Text.credits(tripCost(c, market.primaryEntity, state.mode)))
+                if (isDirect) {
+                    val ins = directInsuranceEstimate(market, selection)
+                    if (ins > 0L) Text.para(info, LINE, "dispatch.dialog.directInsurance", Text.credits(ins.toFloat()))
+                } else {
+                    Text.para(info, LINE, "dispatch.dialog.tripCost", Text.credits(tripCost(c, market.primaryEntity, state.mode)))
+                }
                 if (c is Carrier.Courier && c.escortFP > 0) {
                     val escortFee = c.escortFee(pickup, market.primaryEntity)
                     if (escortFee > 0f) {
@@ -502,7 +567,7 @@ class LootDispatchDialog(
                 }
             }
         }
-        if (r == null && selection != null) {
+        if (r == null && !isDirect && selection != null) {
             val cost = CacheRules.cost(items(selection, state.mode))
             if (!cost.isEmpty) Text.para(info, PARAGRAPH, "dispatch.receipt.materials", CacheRules.describe(cost))
         }
@@ -533,6 +598,16 @@ class LootDispatchDialog(
         if (!c.isAvailable()) return warn("dispatch.dialog.carrierGone")
         val items = items(check.selection, check.mode)
         if (items.isEmpty()) return warn("dispatch.dialog.transferFailed")
+        val direct = directFleet
+        if (direct != null) {
+            if (!Hauls.nextToPlayer(direct)) return warn("command.option.handoverTooFar")
+            val booked = manager.bookDirect(items, direct, market.id, check.mode) != null
+            if (!booked) return warn("dispatch.dialog.transferFailed")
+            val launched = if (check.mode == DispatchMode.STORE) "dispatch.dialog.launchedStore" else "dispatch.dialog.launched"
+            Text.para(dialog.textPanel, launched, c.name, market.name)
+            leave()
+            return
+        }
         val cost = c.tripCost(pickup, market.primaryEntity, check.mode, items.values.sum())
         val delayTarget = (c as? Carrier.Courier)?.origin?.primaryEntity ?: c.fleet
         val offline = !CommLinks.isInstant(delayTarget)
@@ -599,7 +674,7 @@ class LootDispatchDialog(
 
     /** What building the cache for [items] uses up, and what is missing once [items] have left the holds. */
     private fun showCacheCost(items: Map<CargoKey, Float>) {
-        if (orphan != null) return
+        if (orphan != null || isDirect) return
         val cost = CacheRules.cost(items)
         val needed = CacheRules.MATERIALS.zip(CacheRules.quantities(cost).toList()).filter { it.second > 0 }
         if (needed.isEmpty()) return
@@ -615,8 +690,13 @@ class LootDispatchDialog(
     // --- helpers -------------------------------------------------------------------------------
 
     private fun leave() {
-        dialog.dismiss()
-        onLeave?.invoke()
+        val returnFn = back
+        if (returnFn != null) {
+            returnFn()
+        } else {
+            dialog.dismiss()
+            onLeave?.invoke()
+        }
     }
 
     private fun warn(key: String, refresh: Boolean = true) {

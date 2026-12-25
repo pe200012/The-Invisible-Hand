@@ -18,7 +18,9 @@ import theinvisiblehand.autotrade.AutoTradeManager
 import theinvisiblehand.autotrade.AutoTradeManager.StartResult
 import theinvisiblehand.config.ModSettings
 import theinvisiblehand.dispatch.DispatchPricing
+import theinvisiblehand.dispatch.LootDispatchManager
 import theinvisiblehand.game.Markets
+import theinvisiblehand.logistics.Hauls
 import theinvisiblehand.logistics.Logistics
 import theinvisiblehand.procurement.ProcurementManager
 import theinvisiblehand.text.Text
@@ -173,6 +175,7 @@ class TIH_AutoTrade : BaseCommandPlugin() {
         private const val OPTION_TRANSFER = "tih_transfer_menu"
         private const val OPTION_STORAGES = "tih_storages_menu"
         private const val OPTION_STANDING = "tih_standing_menu"
+        private const val OPTION_HANDOVER_TO_GROUP = "tih_handover_to_group"
 
         /** Nexerelin's "Give orders" option and the trigger that fills its menu. */
         private const val NEX_COMMAND_MENU = "nex_commandSF_main"
@@ -238,6 +241,19 @@ class TIH_AutoTrade : BaseCommandPlugin() {
             if (!stocked) {
                 options.setEnabled(OPTION_STORAGES, false)
                 options.setTooltip(OPTION_STORAGES, Text.get("xfer.dialog.noSource"))
+            }
+            options.addOption(Text.get("command.option.handoverToGroup"), OPTION_HANDOVER_TO_GROUP, Text.get("command.option.handoverToGroupTip"))
+            val handoverBlock = when {
+                !Hauls.nextToPlayer(fleet) -> "command.option.handoverTooFar"
+                LootDispatchManager.get().activeCount() >= ModSettings.current.dispatch.maxActive -> "command.option.handoverMaxActive"
+                Logistics.sellingTradeCargo(fleet) -> "dispatch.dialog.carrierCarryingTrade"
+                manager.isTrading(fleet.id) && !ModSettings.current.dispatch.useTradingTaskGroups -> "command.option.handoverTradingDisabled"
+                !Logistics.canAcceptDispatch(fleet) -> "command.option.handoverBusy"
+                else -> null
+            }
+            if (handoverBlock != null) {
+                options.setEnabled(OPTION_HANDOVER_TO_GROUP, false)
+                options.setTooltip(OPTION_HANDOVER_TO_GROUP, Text.get(handoverBlock))
             }
             options.addOption(Text.get("command.option.back"), NEX_COMMAND_MENU)
             options.setShortcut(NEX_COMMAND_MENU, Keyboard.KEY_ESCAPE, false, false, false, true)
