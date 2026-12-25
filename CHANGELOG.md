@@ -1,5 +1,53 @@
 # Changelog
 
+## v2.3.0
+
+### Added
+- **Optional black market trading.**
+  - Auto-trade: each task group's intel entry has a "Black markets" toggle (off by default). When on, locally banned goods are bought and sold on the black market while legal goods stay on the open market. Trades count as your own, raise suspicion at that market and affect faction standing at month-end; in Extended Mode, black market bribes apply as usual.
+  - Procurement: toggle black markets in the procurement window to include black market ships and goods, and to allow black market replacements when a picked ship is sold before arrival.
+- **LTV-Economy support.** When LTV-Economy is enabled, auto-trade, procurement and colony stockpile deliveries read live LTV prices, shelves and holdings directly, and pause ticks while LTV's background economy loop is running.
+- **Starsector 0.98.5a and Extended Mode support**, with three `auto / on / off` balance switches in LunaLib and `data/config/tih_config.json` (`auto` enables each rule in Extended Mode only; `on` and `off` override it in any mode):
+  - **Rare intel gating and finite wishlists (`procurement.rareIntelGating`).** Rare procurement items (ships, weapons, fighters, hullmods and special items) are served only from channel snapshots recorded when you or your task groups dock at a port, marked stale after `intelFreshDays` (7 days by default). Bulk commodities stay visible everywhere. Add finite-quantity wishes from your cart or from a Codex-filtered static catalog (locked Codex entries are not spoiled) with price caps, black market toggle, and ship min/max D-mod bounds. A shared rotating contact quota checks up to 5 channels every 3 days, spawns sub-orders on matches, and records near misses (black market, D-mod mismatch, or over price cap).
+  - **Unshielded fleets and real encounters (`balance.unshieldedFleets`).** Trade and logistics fleets no longer fly with artificial anti-engagement flags. Damaged or low-CR groups retreat to a friendly port to repair while quarantining battle spoils, and destroyed fleets accurately settle cargo and towed-ship losses. Hired couriers bring a configurable combat escort (20 FP by default).
+  - **Auto-trade network operating fee (`balance.networkOperatingFee`).** A standalone monthly diminishing-returns fee under `Fleet` in the income report, separate from colony `OUTPOSTS`. In Extended Mode it reads `ext_corruptionThreshold` and `ext_corruptionExponent` (falling back to 200,000 and exponent 2 if forced on outside Extended Mode). The first partial month is a shadow summary only, and a net monthly loss carries forward once to offset the next month.
+- **Normal-mode route insurance.** While fleets fly shielded, loaded task-group legs pay route insurance based on cargo value, distance and market risk. Bringing combat escorts cuts up to 65% of the risk portion; mid-trip redirects pay only any positive difference. Never charged when fleets fly unshielded or on hired couriers.
+- **Direct face-to-face handover to a task group.** "Hand over cargo..." in `Logistics & trade` transfers cargo straight from your fleet into a nearby task group to sell or store, with no cache materials, site restrictions, sensor checks or ability cooldown.
+- **Comm-relay delays and remote handover windows.**
+  - Outside comm relay range, new orders, redirects and cancellations queue by distance and transmit as soon as relay coverage returns. Loot Dispatch caches can be sealed offline and launch once the queued dispatch transmits.
+  - Delivering procurement or transfer cargo to your fleet outside the local system charges a handover fee, locks your confirmed rendezvous system and sets pursuit and follow deadlines (7 days follow in normal mode, 3 days in Extended Mode, shown in intel). If a deadline expires, the group flies the cargo back to storage. You can pay the fee delta from intel to move the rendezvous to your current location. In Extended Mode, remote fuel handovers also reserve outbound, return and safety fuel.
+- **Multi-stop milk-run transfers and procurement polish.**
+  - Standing transfers can collect across several storages in one trip and use a reorder ratio threshold so small dips do not launch constant runs.
+  - Added a "Hide known hullmods" toggle (off by default) to the procurement window and static wish picker.
+  - Auto-trade intel entries now show why an idle fleet found no route, plus estimated monthly upkeep and net income; dispatch previews show the opportunity cost of borrowing an auto-trading group.
+
+### Changed
+- **Auto-trade buys with your credits up front, and pays profits monthly.**
+  - Purchases deduct cargo cost from your credits right away and return the cost (up to actual sale revenue) on sale. Profits still book to each task group's "Auto-trade" line in the monthly income report on the 1st; losses are already covered at purchase and are not charged twice at month-end. Legacy cargo bought before updating settles under the old on-account rules.
+  - Auto-trade and procurement share one spendable cash pool with optional fixed cash reserve and half-month upkeep reserve floor (`cashReserveCredits`, `reserveHalfMonthUpkeep`).
+  - Auto-trade trades on verified vanilla, Nexerelin and LTV submarkets no longer grant direct trading profit XP by default (`suppressAutoTradeXP`), while keeping normal market updates and full trade reputation.
+  - Sale, cargo-loss and offload notices drop the principal-refund and settlement-channel boilerplate; the settlement rule now appears once in each fleet's intel entry.
+- **Better trade planning and multi-fleet coordination.**
+  - Task groups buy from actual market stock, calibrate travel times to each fleet's burn level, and share marginal prices and shadow budget pricing across fleets.
+  - Mixed cargo packing jointly optimizes hold room and capital; in-flight legs check live margins and can divert to better markets; idle relocation weighs market size, imbalances and distance with en-route backhauls.
+  - Procurement routing prioritizes scarce items and avoids resetting slow-restocking submarkets when browsing.
+- **Loot Dispatch cache costs and lifetime.**
+  - Cache materials now use a sublinear square-root curve (15 heavy machinery and 15 base supplies, plus 30 metals and 25 supplies at 1,000 cargo space scaling with the square root of space).
+  - Cache lifetime (120 days normal, 60 days Extended) tracks cumulative ground time so repeatedly cancelling and dropping cargo cannot reset the timer.
+  - Calling off a procurement or transfer order flies cargo and towed ships physically back to storage instead of moving them instantly.
+- **Version metadata.** `mod_info.json` and `the_invisible_hand.version` now declare `0.98.5a-RC10`; the jar is still compiled against the 0.98a API so the same download works on both 0.98.5a and 0.98a.
+
+### Fixed
+- Supported Starsector 0.98.5a's updated officer salary API.
+- Fixed auto-trade arrival checks that could match coordinates across different star systems.
+- Fixed military submarket legality checks, Loot Dispatch and Clear Stock sell-price multipliers (weapons, fighters, personnel, and 0.98.5a commodity multipliers), and open-market legality filtering on sales.
+- Fixed auto-trade offloading moving unsellable items into unauthorized storages.
+- Fixed task groups losing their order to autonomous Nexerelin patrols when a `WAIT_ORBIT` hold segment was treated as a travel segment.
+- Fixed delivery-to-player task groups parking on the rendezvous star and spamming Nexerelin "Arrived at ..." notices instead of homing in on you inside the confirmed system.
+- Fixed negative pre-epoch campaign timestamps preventing handover deadlines from firing and distorting rare-item snapshot age and stale flags.
+- Fixed race conditions against LTV-Economy's background loop that could cause false "sale would lose money" reroutes, while keeping clean compatibility when LTV-Economy is absent.
+- Fixed replacement-ship locks across concurrent orders, wish sub-orders overbuying on replan, and repeated battle-reconciliation log spam.
+
 ## v2.2.0
 
 ### Added

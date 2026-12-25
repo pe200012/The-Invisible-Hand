@@ -2,11 +2,11 @@
 
 A Starsector mod that gives Nexerelin special task groups work to do:
 
-- **Auto-trade**. The group buys from the same stock you see at the market. Groups reserve goods while en route and buy only what remains on arrival. Their trades count as yours and settle with your monthly income.
-- **Logistics**. The group buys ships, weapons, fighters, hullmods, items and commodities at markets across the sector, and moves what the player's storages hold: to another storage, to the player, into a colony's resource stockpile, or to a market for sale, once or on a schedule.
-- **Loot Dispatch**. The ability seals the loot the player chooses into a cache. A hired courier or one of the player's task groups collects it, then sells it at a market or takes it to one of the player's storages.
+- **Auto-trade**. The group buys from the same stock you see at the market, including optional per-fleet black market trading for contraband. Purchases are paid from your credits and returned on sale, while profits settle with your monthly income. Groups reserve goods while en route, coordinate budgets and market stock, and integrate directly with LTV-Economy when enabled.
+- **Logistics**. The group buys ships, weapons, fighters, hullmods, items and commodities at markets across the sector (with port-intel snapshots and finite wishlists in Extended Mode, or whenever enabled in settings), and moves what your storages hold: to another storage, to you, into a colony's resource stockpile, or to a market for sale, once or on a schedule. You can also hand cargo directly to a nearby task group to sell or store.
+- **Loot Dispatch**. The ability seals the loot you choose into a cache on an uncolonized planet or asteroid. A hired courier or one of your task groups collects it, then sells it at a market or takes it to one of your storages.
 
-The mod requires Starsector 0.98a, Nexerelin and LazyLib; LunaLib is optional. Forum thread: <https://fractalsoftworks.com/forum/index.php?topic=34932>.
+The mod targets Starsector 0.98.5a (including Extended Mode) and remains compatible with 0.98a. It requires Nexerelin and LazyLib; LunaLib and LTV-Economy are optional. Forum thread: <https://fractalsoftworks.com/forum/index.php?topic=34932>.
 
 ## Building
 

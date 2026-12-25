@@ -2,7 +2,7 @@
     "id": "the_invisible_hand",
     "name": "The Invisible Hand",
     "author": "pe200012",
-    "version": {"major": 2, "minor": 2, "patch": 0},
+    "version": {"major": 2, "minor": 3, "patch": 0},
     "description": "Nexerelin special task groups that trade on their own, buy goods and ships across the sector, and move what your storages hold; plus loot caches that a courier or task group collects to sell or store.",
     "gameVersion": "0.98.5a-RC10",
     "jars": ["jars/TheInvisibleHand.jar"],

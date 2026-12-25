@@ -4,9 +4,9 @@
   "modThreadId":34932,
   "modVersion": {
     "major": 2,
-    "minor": 2,
+    "minor": 3,
     "patch": 0
   },
-  "starsectorVersion": "0.98a-RC8",
+  "starsectorVersion": "0.98.5a-RC10",
   "changelogURL": "https://raw.githubusercontent.com/pe200012/The-Invisible-Hand/refs/heads/master/CHANGELOG.md"
 }
